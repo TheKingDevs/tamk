@@ -259,10 +259,6 @@ func newInstallCmd(projRepo *repoFS.ProjectRepository) *cobra.Command {
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 
-			if !projRepo.Exists(ctx, cwd) {
-				return fmt.Errorf("no project found in current directory: %w", errors.ErrProjectNotFound)
-			}
-
 			port := 9090
 			if len(args) > 0 {
 				parsed, err := strconv.Atoi(args[0])
@@ -270,6 +266,10 @@ func newInstallCmd(projRepo *repoFS.ProjectRepository) *cobra.Command {
 					return fmt.Errorf("invalid port %q: use a number between 1 and 65535", args[0])
 				}
 				port = parsed
+			}
+
+			if !projRepo.Exists(ctx, cwd) {
+				return fmt.Errorf("no project found in current directory: %w", errors.ErrProjectNotFound)
 			}
 
 			_, err := installUC.Serve(ctx, cwd, port)
