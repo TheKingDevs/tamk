@@ -31,7 +31,7 @@ var kotlinZip []byte
 const (
 	aapt2DownloadURL       = "https://dl.google.com/android/maven2/com/android/tools/build/aapt2/8.4.1/aapt2-8.4.1-windows.zip"
 	zipalignDownloadURL    = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
-	bundletoolDownloadURL  = "https://github.com/google/bundletool/releases/download/1.17.1/bundletool-all-1.17.1.jar"
+	bundletoolDownloadURL  = "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar"
 	bundletoolDownloadFile = "bundletool.jar"
 )
 
