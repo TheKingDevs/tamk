@@ -141,31 +141,20 @@ func (env *buildEnvironment) classesJars() []string {
 	return jars
 }
 
-// mergedManifestPath writes the app manifest merged with library
-// manifests into a scratch directory and returns its path. Without
-// libraries the original manifest is used untouched.
-func (env *buildEnvironment) mergedManifestPath(projectPath string) (string, error) {
+// mergedManifestTree returns the app manifest merged with library
+// manifests as a node tree, ready for the hardening policy in
+// hardening.go. The caller serializes it into the scratch directory.
+func (env *buildEnvironment) mergedManifestTree(projectPath string) (*manifestNode, error) {
 	manifestPath := filepath.Join(projectPath, "AndroidManifest.xml")
-	if len(env.aarLibs) == 0 {
-		return manifestPath, nil
-	}
 	appData, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return "", fmt.Errorf("read AndroidManifest.xml: %w", err)
+		return nil, fmt.Errorf("read AndroidManifest.xml: %w", err)
 	}
-	merged, err := mergeManifests(appData, env.aarLibs)
+	merged, err := mergeManifestTree(appData, env.aarLibs)
 	if err != nil {
-		return "", fmt.Errorf("merge library manifests: %w", err)
+		return nil, fmt.Errorf("merge library manifests: %w", err)
 	}
-	scratch := filepath.Join(projectPath, ".tamk-build")
-	if err := os.MkdirAll(scratch, 0o755); err != nil {
-		return "", err
-	}
-	mergedPath := filepath.Join(scratch, "AndroidManifest.xml")
-	if err := os.WriteFile(mergedPath, merged, 0o644); err != nil {
-		return "", err
-	}
-	return mergedPath, nil
+	return merged, nil
 }
 
 // compileLibraryResources runs aapt2 compile over each AAR's res/
@@ -214,7 +203,7 @@ func dirHasFiles(dir string) bool {
 // linkArgs assembles the aapt2 link command shared by APK and AAB.
 // Library resource zips and the app zip are overlays (-R) in
 // increasing priority order so app resources win conflicts.
-func (env *buildEnvironment) linkArgs(proto bool, sdkPath, manifestPath, outputPath, genDir, appResZip string, libResZips []string, assetsDirs []string) []string {
+func (env *buildEnvironment) linkArgs(proto bool, sdkPath, manifestPath, outputPath, genDir, appResZip string, libResZips []string, assetsDirs []string, proguardOut, injectedResZip string, nonFinalIDs bool) []string {
 	args := []string{"link"}
 	if proto {
 		args = append(args, "--proto-format")
@@ -225,6 +214,22 @@ func (env *buildEnvironment) linkArgs(proto bool, sdkPath, manifestPath, outputP
 		"-o", outputPath,
 		"--java", genDir,
 	)
+	if nonFinalIDs {
+		// Non-final R IDs: with final constants the compiler inlines
+		// resource IDs as literals and the R8 resource shrinker cannot
+		// see that e.g. a layout is referenced, so it removes it.
+		args = append(args, "--non-final-ids")
+	}
+	if proguardOut != "" {
+		// Keep rules for everything resources reference by name
+		// (manifest components, custom views, layout onClick handlers).
+		args = append(args, "--proguard", proguardOut)
+	}
+	if injectedResZip != "" {
+		// Hardening resources at the lowest overlay priority: a project
+		// resource with the same name wins.
+		args = append(args, "-R", injectedResZip)
+	}
 	for _, assets := range assetsDirs {
 		args = append(args, "-A", assets)
 	}

@@ -379,6 +379,17 @@ func escapeXMLText(s string) string {
 //     android:exported gets exported="false" so targetSdk 31+ builds
 //     do not fail on old libraries.
 func mergeManifests(appData []byte, libs []*aarLibrary) ([]byte, error) {
+	app, err := mergeManifestTree(appData, libs)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+	app.writeXML(&buf, "")
+	return buf.Bytes(), nil
+}
+
+func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error) {
 	app, err := parseManifest(appData)
 	if err != nil {
 		return nil, err
@@ -477,11 +488,7 @@ func mergeManifests(appData []byte, libs []*aarLibrary) ([]byte, error) {
 		}
 	}
 	app.NSDecls = decls
-
-	var buf bytes.Buffer
-	buf.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
-	app.writeXML(&buf, "")
-	return buf.Bytes(), nil
+	return app, nil
 }
 
 func elementKey(n *manifestNode) string {
@@ -583,7 +590,9 @@ type resourceSymbol struct {
 var (
 	rJavaClassPattern = regexp.MustCompile(`public static final class (\w+) \{`)
 	// int[] (styleable) initializers span multiple lines inside braces.
-	rJavaFieldPattern = regexp.MustCompile(`(?s)public static final (int\[\]|int) (\w+)\s*=\s*(\{.*?\}|[^;]+);`)
+	// Release links use --non-final-ids so the resource shrinker can
+	// track R references; debug links keep final IDs. Accept both.
+	rJavaFieldPattern = regexp.MustCompile(`(?s)public static (?:final )?(int\[\]|int) (\w+)\s*=\s*(\{.*?\}|[^;]+);`)
 	rTxtPattern       = regexp.MustCompile(`^(int\[\]|int) (\w+) (\S+)`)
 )
 

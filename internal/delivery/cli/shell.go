@@ -244,10 +244,13 @@ func (s *shellState) doBuild(args []string) error {
 	}
 
 	pwd := password
+	debugBuild := false
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-p" && i+1 < len(args) {
 			pwd = args[i+1]
-			break
+		}
+		if args[i] == "--debug" {
+			debugBuild = true
 		}
 	}
 
@@ -257,6 +260,7 @@ func (s *shellState) doBuild(args []string) error {
 
 	result, err := s.buildUC.FullBuild(ctx, usecase.BuildInput{
 		ProjectPath: s.cwd,
+		Debug:       debugBuild,
 		Password:    pwd,
 	})
 	if err != nil {

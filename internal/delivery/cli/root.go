@@ -26,6 +26,7 @@ var (
 	password string
 	guardian bool
 	optimize bool
+	debug    bool
 )
 
 func NewRootCmd() *cobra.Command {
@@ -65,7 +66,8 @@ func NewRootCmd() *cobra.Command {
 	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "V", false, "Debug-level logging")
 	cmd.PersistentFlags().StringVarP(&password, "password", "p", "", "Keystore password")
 	cmd.PersistentFlags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
-	cmd.PersistentFlags().BoolVar(&optimize, "optimize", false, "Use R8 for optimized DEX output (replaces D8)")
+	cmd.PersistentFlags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and obfuscated with R8")
+	cmd.PersistentFlags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
 
 	cmd.AddCommand(newCreateCmd(createUC))
 	cmd.AddCommand(newBuildCmd(buildUC, projRepo))
@@ -120,7 +122,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 
 	cmd := &cobra.Command{
 		Use:   "build",
-		Short: "Build APK or AAB from current project",
+		Short: "Build APK or AAB from current project (hardened distribution build by default; --debug for a debuggable build)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			ctx := cmd.Context()
@@ -149,6 +151,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 				Targets:     targets,
 				Guardian:    guardian,
 				Optimize:    optimize,
+				Debug:       debug,
 			})
 			if err != nil {
 				return err

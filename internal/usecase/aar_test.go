@@ -185,6 +185,19 @@ func TestMergeManifestsToolsRemove(t *testing.T) {
 	}
 }
 
+// Release links use --non-final-ids (so the resource shrinker can
+// track R references); the parser must accept non-final fields too.
+func TestParseAppRJavaNonFinalIDs(t *testing.T) {
+	appR := []byte("package com.example.app;\npublic final class R {\n" +
+		"  public static final class layout {\n" +
+		"    public static int activity_main=0x7f020000;\n  }\n}\n")
+	symbols := parseAppRJava(appR)
+	sym, ok := symbols["layout/activity_main"]
+	if !ok || sym.Value != "0x7f020000" {
+		t.Fatalf("symbols = %v, want layout/activity_main=0x7f020000", symbols)
+	}
+}
+
 func TestGenerateLibraryRJava(t *testing.T) {
 	appR := []byte(`package com.example.app;
 public final class R {
@@ -227,7 +240,7 @@ public final class R {
 func TestLinkArgsOverlayOrder(t *testing.T) {
 	env := &buildEnvironment{}
 	args := env.linkArgs(false, "/sdk/android.jar", "/proj/AndroidManifest.xml", "/proj/app.apk",
-		"/proj/gen", "/proj/res.zip", []string{"/lib/deep.zip", "/lib/direct.zip"}, []string{"/proj/assets", "/lib/assets"})
+		"/proj/gen", "/proj/res.zip", []string{"/lib/deep.zip", "/lib/direct.zip"}, []string{"/proj/assets", "/lib/assets"}, "/proj/aapt2-rules.pro", "/proj/tamk-res.zip", true)
 	joined := strings.Join(args, " ")
 	// App overlay last (wins), direct library before app, transitive first.
 	deep := strings.Index(joined, "-R /lib/deep.zip")
@@ -239,7 +252,7 @@ func TestLinkArgsOverlayOrder(t *testing.T) {
 	if !strings.Contains(joined, "-A /proj/assets") || !strings.Contains(joined, "-A /lib/assets") {
 		t.Errorf("assets dirs missing: %s", joined)
 	}
-	proto := env.linkArgs(true, "/sdk", "/m", "/o", "/g", "/r.zip", nil, nil)
+	proto := env.linkArgs(true, "/sdk", "/m", "/o", "/g", "/r.zip", nil, nil, "", "", true)
 	if proto[1] != "--proto-format" {
 		t.Errorf("proto link args = %v", proto)
 	}

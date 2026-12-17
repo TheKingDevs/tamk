@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -72,31 +73,33 @@ func toolArgv(tool string) []string {
 // does not put them in the DEX, which produced APKs that referenced the
 // Kotlin runtime without shipping it. Only android.jar (provided by the
 // platform at runtime) stays a --lib.
-func buildDexArgs(optimize bool, sdkPath, outputDir, minAPI, pgConf string, classFiles, libJars []string) []string {
-	args := []string{"--lib", sdkPath, "--release", "--output", outputDir, "--min-api", minAPI}
-	if optimize && pgConf != "" {
-		args = append(args, "--pg-conf", pgConf)
+//
+// Release (the default) is R8 in full mode: --release with the generated
+// keep rules, mapping written outside the package, and resource
+// shrinking over the aapt2-linked package. Debug is D8 with debug info
+// and no shrinking or renaming, only when explicitly requested.
+func buildDexArgs(debug bool, sdkPath, outputDir, minAPI, pgConf, mapOutput, resourceIn, resourceOut string, classFiles, libJars []string) []string {
+	args := []string{"--lib", sdkPath, "--output", outputDir, "--min-api", minAPI}
+	if debug {
+		args = append(args, "--debug")
+	} else {
+		// Generic SourceFile instead of the default r8-map-id string;
+		// debug info is stripped from the DEX after R8 (dex_strip.go).
+		args = append(args, "--release", "--source-file-template", "SourceFile")
+		if pgConf != "" {
+			args = append(args, "--pg-conf", pgConf)
+		}
+		if mapOutput != "" {
+			args = append(args, "--pg-map-output", mapOutput)
+		}
+		if resourceIn != "" && resourceOut != "" {
+			args = append(args, "--android-resources", resourceIn, resourceOut)
+		}
 	}
 	args = append(args, classFiles...)
 	args = append(args, libJars...)
 	return args
 }
-
-// r8KeepRules keeps the entry points Android instantiates by name from
-// the manifest. Without keep rules R8 shrinks the whole program away and
-// produces no DEX at all.
-const r8KeepRules = `-keep class * extends android.app.Activity { *; }
--keep class * extends android.app.Application { *; }
--keep class * extends android.app.Service { *; }
--keep class * extends android.content.BroadcastReceiver { *; }
--keep class * extends android.content.ContentProvider { *; }
--keep class * extends androidx.activity.ComponentActivity { *; }
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
--dontwarn org.jetbrains.annotations.**
--dontwarn kotlin.**
--dontwarn androidx.**
--dontwarn org.jspecify.**
-`
 
 // kotlinStdlibJar locates kotlin-stdlib.jar in the Kotlin distribution that
 // provides kotlinc (<dist>/bin/kotlinc, <dist>/lib/kotlin-stdlib.jar).
@@ -156,6 +159,26 @@ func dexFiles(dir string) []string {
 	matches, _ := filepath.Glob(filepath.Join(dir, "classes*.dex"))
 	sort.Strings(matches)
 	return matches
+}
+
+// serviceEntries maps META-INF/services registrations from the dexer
+// output directory to package entry names. Only services are
+// packaged: licenses, version files, proguard rules and Kotlin
+// builtins the dexer copies out of library jars stay out.
+func serviceEntries(dexDir string) map[string]string {
+	entries := map[string]string{}
+	servicesDir := filepath.Join(dexDir, "META-INF", "services")
+	files, err := os.ReadDir(servicesDir)
+	if err != nil {
+		return entries
+	}
+	for _, f := range files {
+		if f.IsDir() {
+			continue
+		}
+		entries["META-INF/services/"+f.Name()] = filepath.Join(servicesDir, f.Name())
+	}
+	return entries
 }
 
 // resolveKeystorePath finds the keystore: project-local first, then fallback to config.
@@ -295,12 +318,28 @@ type BuildInput struct {
 	ProjectPath string
 	Password    string
 	Targets     []entity.BuildTarget
-	Guardian    bool // Enable Guardian security protection
-	Optimize    bool // Use R8 instead of D8 for optimized DEX output
+	Guardian    bool // Enable Guardian security protection (asset encryption)
+	// Debug builds a debuggable, unobfuscated APK for the developer's
+	// own device. It is never the default: without it, every build is
+	// a hardened distribution (release) build.
+	Debug bool
+	// Optimize is kept for CLI compatibility. Release builds are
+	// always optimized and obfuscated now, so the flag is a no-op.
+	Optimize bool
+}
+
+// buildEnvName is the artifact suffix for the build mode.
+func buildEnvName(debug bool) string {
+	if debug {
+		return "debug"
+	}
+	return "release"
 }
 
 func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) (*entity.BuildResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	// R8 full mode over a large library graph (Compose) takes
+	// minutes, and APK+AAB share one compile (see buildPlan).
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 
 	if !uc.projRepo.Exists(ctx, input.ProjectPath) {
@@ -338,8 +377,19 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	if err != nil {
 		return nil, err
 	}
+	// The expected signer is embedded in release builds, so it is part
+	// of the cache key: swapping the keystore must rebuild.
+	var fingerprints []string
+	if !input.Debug {
+		fingerprints, err = keystoreCertFingerprints(ctx, keystorePath, input.Password)
+		if err != nil {
+			return nil, err
+		}
+	}
+	envName := buildEnvName(input.Debug)
 	currentHash := projectHash + ":" + env.fingerprint() +
-		fmt.Sprintf(":optimize=%v:guardian=%v", input.Optimize, input.Guardian)
+		fmt.Sprintf(":mode=%s:guardian=%v:hardening=%s:signer=%s",
+			envName, input.Guardian, hardeningVersion, fingerprintKey(fingerprints))
 
 	mustRecompile, err := uc.buildRepo.MustRecompile(ctx, input.ProjectPath, currentHash)
 	if err == nil && !mustRecompile {
@@ -351,13 +401,13 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		for _, t := range targets {
 			switch t {
 			case entity.BuildTargetAPK:
-				p := filepath.Join(input.ProjectPath, apkFilename(project, "release"))
+				p := filepath.Join(input.ProjectPath, apkFilename(project, envName))
 				if _, err := os.Stat(p); err != nil {
 					allExist = false
 					logger.Warn(fmt.Sprintf("APK missing: %s, forcing rebuild", p))
 				}
 			case entity.BuildTargetAAB:
-				p := filepath.Join(input.ProjectPath, aabFilename(project, "release"))
+				p := filepath.Join(input.ProjectPath, aabFilename(project, envName))
 				if _, err := os.Stat(p); err != nil {
 					allExist = false
 					logger.Warn(fmt.Sprintf("AAB missing: %s, forcing rebuild", p))
@@ -370,9 +420,9 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 			for _, t := range targets {
 				switch t {
 				case entity.BuildTargetAPK:
-					result.APKPath = filepath.Join(input.ProjectPath, apkFilename(project, "release"))
+					result.APKPath = filepath.Join(input.ProjectPath, apkFilename(project, envName))
 				case entity.BuildTargetAAB:
-					result.AABPath = filepath.Join(input.ProjectPath, aabFilename(project, "release"))
+					result.AABPath = filepath.Join(input.ProjectPath, aabFilename(project, envName))
 				}
 			}
 			return result, nil
@@ -391,7 +441,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		}
 	}
 
-	result := uc.executeBuild(ctx, project, input, env)
+	result := uc.executeBuild(ctx, project, input, env, fingerprints)
 	if result.Success {
 		if err := uc.buildRepo.SaveCache(ctx, input.ProjectPath, &entity.BuildCache{Hash: currentHash}); err != nil {
 			logger.Warn(fmt.Sprintf("Failed to save build cache: %v", err))
@@ -489,9 +539,33 @@ type buildTools struct {
 	sdk       string
 }
 
-func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity.Project, input BuildInput, env *buildEnvironment) *entity.BuildResult {
+// buildPlan carries the per-build hardening state shared by the APK
+// and AAB targets: mode, scratch directory, hardened manifest,
+// injected resources, guard sources and expected signer.
+type buildPlan struct {
+	debug   bool
+	scratch string
+	dexDir  string
+	// compiled/shrunkProto let APK and AAB targets share one
+	// compile+R8 pass: both link the same proto resources, so the
+	// DEX and the shrunk resources are identical for both.
+	compiled       bool
+	shrunkProto    string
+	manifestPath   string
+	injectedResZip string
+	guardSrcDir    string
+	fingerprints   []string
+}
+
+func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity.Project, input BuildInput, env *buildEnvironment, fingerprints []string) *entity.BuildResult {
 	projPath := input.ProjectPath
 	resZip := filepath.Join(projPath, "res.zip")
+
+	if input.Debug {
+		logger.Warn("Debug build: debuggable and unobfuscated, for your own device only — never distribute it")
+	} else {
+		logger.Step("Distribution build: R8 full-mode obfuscation, resource shrinking and signature check")
+	}
 
 	// Determine targets
 	targets := input.Targets
@@ -526,8 +600,9 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		return failedResult(entity.BuildPhaseD8, err.Error())
 	}
 
+	// Release builds always run R8; debug builds use D8.
 	var r8Path string
-	if input.Optimize {
+	if !input.Debug {
 		r8Path, err = uc.tools.R8(ctx)
 		if err != nil {
 			return failedResult(entity.BuildPhaseR8, err.Error())
@@ -564,14 +639,50 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	assetsDir := filepath.Join(projPath, "src", "main", "assets")
 	kotlinDir := filepath.Join(projPath, "src", "main", "kotlin")
 
-	// Library resources and the merged manifest are shared by APK/AAB.
+	// Library resources and the merged, hardened manifest are shared
+	// by APK/AAB. The manifest the user wrote is never edited: the
+	// hardened copy lives in the scratch directory.
 	libResZips, err := env.compileLibraryResources(ctx, aapt2Path, uc.executeOutput)
 	if err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Compile, err.Error())
 	}
-	manifestPath, err := env.mergedManifestPath(projPath)
+	scratch := filepath.Join(projPath, ".tamk-build")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
+	plan := &buildPlan{debug: input.Debug, scratch: scratch, dexDir: filepath.Join(scratch, "dex"), fingerprints: fingerprints}
+	manifestTree, err := env.mergedManifestTree(projPath)
 	if err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
+	inject, warnings := hardenManifest(manifestTree, project.PackageName, input.Debug)
+	for _, warning := range warnings {
+		logger.Warn(warning)
+	}
+	plan.manifestPath = filepath.Join(scratch, "AndroidManifest.xml")
+	var manifestBuf bytes.Buffer
+	manifestBuf.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+	manifestTree.writeXML(&manifestBuf, "")
+	if err := os.WriteFile(plan.manifestPath, manifestBuf.Bytes(), 0o644); err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
+	if len(inject) > 0 {
+		resDir, err := writeInjectedResources(scratch, inject)
+		if err != nil {
+			return failedResult(entity.BuildPhaseAAPT2Compile, err.Error())
+		}
+		plan.injectedResZip = filepath.Join(scratch, "tamk-res.zip")
+		if out, err := uc.executeOutput(exec.CommandContext(ctx, aapt2Path, "compile", "--dir",
+			resDir, "-o", plan.injectedResZip)); err != nil {
+			return failedResult(entity.BuildPhaseAAPT2Compile, string(out))
+		}
+	}
+	if !input.Debug {
+		guardSrcDir, err := writeGuardSource(scratch, project.PackageName, fingerprints)
+		if err != nil {
+			return failedResult(entity.BuildPhaseR8, err.Error())
+		}
+		plan.guardSrcDir = guardSrcDir
 	}
 
 	// If Guardian is enabled, copy security templates to project
@@ -583,7 +694,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 
 	// Build APK target
 	if wantAPK {
-		r := uc.buildAPK(ctx, project, input, env, tools, manifestPath, resZip, libResZips, assetsDir, kotlinDir)
+		r := uc.buildAPK(ctx, project, input, env, tools, plan, resZip, libResZips, assetsDir, kotlinDir)
 		if !r.Success {
 			return r
 		}
@@ -592,7 +703,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 
 	// Build AAB target
 	if wantAAB {
-		r := uc.buildAAB(ctx, project, input, env, tools, manifestPath, resZip, libResZips, assetsDir, kotlinDir)
+		r := uc.buildAAB(ctx, project, input, env, tools, plan, resZip, libResZips, assetsDir, kotlinDir)
 		if !r.Success {
 			return r
 		}
@@ -601,8 +712,11 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 
 	// Cleanup shared temp files
 	os.Remove(resZip)
-	os.RemoveAll(filepath.Join(projPath, ".tamk-build"))
+	os.RemoveAll(scratch)
 
+	if !input.Debug {
+		logger.Info(fmt.Sprintf("Mapping files (keep them with this release, never ship them): %s", mappingDir(projPath)))
+	}
 	if result.APKPath != "" {
 		logger.Success(fmt.Sprintf("APK ready: %s", result.APKPath))
 	}
@@ -612,15 +726,42 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	return result
 }
 
+// optimizeResources shortens resource paths inside the package
+// (res/layout/activity_main.xml becomes a short opaque path) and
+// collapses resource entry names in the table to a single opaque
+// value. Code that looks resources up by name with getIdentifier()
+// must exempt them in a resources.cfg in the project root
+// (type/name#no_collapse). Works on binary APK and proto (AAB)
+// packages alike.
+func (uc *BuildProjectUseCase) optimizeResources(ctx context.Context, tools buildTools, projPath, inPath, outPath string) error {
+	logger.Step("Optimizing resources (AAPT2)...")
+	if err := os.MkdirAll(mappingDir(projPath), 0o755); err != nil {
+		return err
+	}
+	args := []string{"optimize",
+		"--shorten-resource-paths",
+		"--collapse-resource-names",
+		"--deduplicate-entry-values",
+		"--save-obfuscation-map", filepath.Join(mappingDir(projPath), "resources-obfuscation-map.txt")}
+	if cfg := filepath.Join(projPath, "resources.cfg"); fileExists(cfg) {
+		args = append(args, "--resources-config-path", cfg)
+	}
+	args = append(args, "-o", outPath, inPath)
+	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, args...)); err != nil {
+		return fmt.Errorf("%s", string(out))
+	}
+	return nil
+}
+
 func (uc *BuildProjectUseCase) buildAPK(
 	ctx context.Context, project *entity.Project, input BuildInput,
-	env *buildEnvironment, tools buildTools,
-	manifestPath, resZip string, libResZips []string, assetsDir, kotlinDir string,
+	env *buildEnvironment, tools buildTools, plan *buildPlan,
+	resZip string, libResZips []string, assetsDir, kotlinDir string,
 ) *entity.BuildResult {
 	projPath := input.ProjectPath
 	apkPath := filepath.Join(projPath, "app.apk")
 	unsignedPath := filepath.Join(projPath, "app-unsigned.apk")
-	finalPath := filepath.Join(projPath, apkFilename(project, "release"))
+	finalPath := filepath.Join(projPath, apkFilename(project, buildEnvName(input.Debug)))
 	objDir := filepath.Join(projPath, "obj")
 
 	zipalignPath, err := uc.tools.Zipalign(ctx)
@@ -633,7 +774,16 @@ func (uc *BuildProjectUseCase) buildAPK(
 	if err := os.MkdirAll(genDir, 0o755); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
-	linkArgs := env.linkArgs(false, tools.sdk, manifestPath, apkPath, genDir, resZip, libResZips, env.assetsDirs(assetsDir))
+	aaptRules := filepath.Join(plan.scratch, "aapt2-rules.pro")
+	// The R8 resource shrinker consumes proto-format resources, so a
+	// release APK links in proto format, shrinks, then converts back
+	// to the binary format Android installs. Debug links binary
+	// directly and skips shrinking.
+	linkOutput := apkPath
+	if !input.Debug {
+		linkOutput = filepath.Join(plan.scratch, "linked-proto.apk")
+	}
+	linkArgs := env.linkArgs(!input.Debug, tools.sdk, plan.manifestPath, linkOutput, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, linkArgs...)); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, string(out))
 	}
@@ -641,18 +791,42 @@ func (uc *BuildProjectUseCase) buildAPK(
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
 
-	r := uc.compileAndDex(ctx, project, input, env, tools, manifestPath, objDir, genDir, kotlinDir)
+	shrunkPath := filepath.Join(plan.scratch, "shrunk-proto.apk")
+	r := uc.compileAndDex(ctx, project, input, env, tools, plan, objDir, genDir, kotlinDir, aaptRules, linkOutput, shrunkPath)
 	if !r.Success {
 		return r
+	}
+	if !input.Debug {
+		logger.Step("Converting shrunk resources to binary format (AAPT2)...")
+		if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, "convert",
+			"--output-format", "binary", "-o", apkPath, shrunkPath)); err != nil {
+			return failedResult(entity.BuildPhaseAAPT2Link, string(out))
+		}
 	}
 
 	logger.Step("Packaging DEX into APK...")
 	entries := env.jniEntries()
-	for _, dex := range dexFiles(projPath) {
+	for _, dex := range dexFiles(plan.dexDir) {
 		entries[filepath.Base(dex)] = dex
+	}
+	// ServiceLoader registrations R8 rewrote to the obfuscated names
+	// (e.g. the coroutines Main dispatcher factory). Without them the
+	// renamed implementations are undiscoverable at runtime.
+	for entry, src := range serviceEntries(plan.dexDir) {
+		entries[entry] = src
 	}
 	if err := addEntriesToZip(apkPath, entries); err != nil {
 		return failedResult(entity.BuildPhasePackageDEX, err.Error())
+	}
+
+	if !input.Debug {
+		optimizedPath := filepath.Join(plan.scratch, "optimized.apk")
+		if err := uc.optimizeResources(ctx, tools, projPath, apkPath, optimizedPath); err != nil {
+			return failedResult(entity.BuildPhasePackageDEX, err.Error())
+		}
+		if err := os.Rename(optimizedPath, apkPath); err != nil {
+			return failedResult(entity.BuildPhasePackageDEX, err.Error())
+		}
 	}
 
 	logger.Step("Aligning (zipalign)...")
@@ -676,13 +850,18 @@ func (uc *BuildProjectUseCase) buildAPK(
 	if out, err := uc.executeOutput(signCmd); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, string(out))
 	}
+	if err := assertNoMappingInPackage(finalPath); err != nil {
+		return failedResult(entity.BuildPhaseApkSign, err.Error())
+	}
+	if !input.Debug {
+		if err := uc.verifySignedCertificate(ctx, tools.apksigner, finalPath, plan.fingerprints); err != nil {
+			return failedResult(entity.BuildPhaseApkSign, err.Error())
+		}
+	}
 
 	os.RemoveAll(objDir)
 	os.Remove(apkPath)
 	os.Remove(unsignedPath)
-	for _, dex := range dexFiles(projPath) {
-		os.Remove(dex)
-	}
 	if _, err := os.Stat(genDir); err == nil {
 		os.RemoveAll(genDir)
 	}
@@ -692,15 +871,15 @@ func (uc *BuildProjectUseCase) buildAPK(
 
 func (uc *BuildProjectUseCase) buildAAB(
 	ctx context.Context, project *entity.Project, input BuildInput,
-	env *buildEnvironment, tools buildTools,
-	manifestPath, resZip string, libResZips []string, assetsDir, kotlinDir string,
+	env *buildEnvironment, tools buildTools, plan *buildPlan,
+	resZip string, libResZips []string, assetsDir, kotlinDir string,
 ) *entity.BuildResult {
 	projPath := input.ProjectPath
 	protoAPK := filepath.Join(projPath, "base.apk")
 	moduleDir := filepath.Join(projPath, "assets", "cache", "aab-module")
 	moduleZip := filepath.Join(projPath, "module.zip")
 	aabPath := filepath.Join(projPath, "bundle.aab")
-	finalPath := filepath.Join(projPath, aabFilename(project, "release"))
+	finalPath := filepath.Join(projPath, aabFilename(project, buildEnvName(input.Debug)))
 	objDir := filepath.Join(projPath, "obj")
 
 	logger.Step("Linking resources in proto format (AAPT2)...")
@@ -708,7 +887,8 @@ func (uc *BuildProjectUseCase) buildAAB(
 	if err := os.MkdirAll(genDir, 0o755); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
-	linkArgs := env.linkArgs(true, tools.sdk, manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir))
+	aaptRules := filepath.Join(plan.scratch, "aapt2-rules.pro")
+	linkArgs := env.linkArgs(true, tools.sdk, plan.manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, linkArgs...)); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, string(out))
 	}
@@ -716,9 +896,19 @@ func (uc *BuildProjectUseCase) buildAAB(
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
 
-	r := uc.compileAndDex(ctx, project, input, env, tools, manifestPath, objDir, genDir, kotlinDir)
+	shrunkPath := filepath.Join(plan.scratch, "shrunk-proto.apk")
+	r := uc.compileAndDex(ctx, project, input, env, tools, plan, objDir, genDir, kotlinDir, aaptRules, protoAPK, shrunkPath)
 	if !r.Success {
 		return r
+	}
+	if !input.Debug {
+		optimizedPath := filepath.Join(plan.scratch, "optimized-proto.apk")
+		if err := uc.optimizeResources(ctx, tools, projPath, shrunkPath, optimizedPath); err != nil {
+			return failedResult(entity.BuildPhasePackageDEX, err.Error())
+		}
+		if err := os.Rename(optimizedPath, protoAPK); err != nil {
+			return failedResult(entity.BuildPhaseR8, err.Error())
+		}
 	}
 
 	// Build AAB module structure manually and sign directly,
@@ -755,9 +945,17 @@ func (uc *BuildProjectUseCase) buildAAB(
 	}
 
 	// Move every DEX (multidex included) into dex/
-	for _, dexSrc := range dexFiles(projPath) {
+	for _, dexSrc := range dexFiles(plan.dexDir) {
 		dexDst := filepath.Join(baseDir, "dex", filepath.Base(dexSrc))
-		if err := os.Rename(dexSrc, dexDst); err != nil {
+		if err := copyFileAtomic(dexSrc, dexDst); err != nil {
+			return failedResult(entity.BuildPhaseAABBuild, err.Error())
+		}
+	}
+	// ServiceLoader registrations go to base/root/, the AAB location
+	// for files that land at the generated APK root.
+	for entry, src := range serviceEntries(plan.dexDir) {
+		dest := filepath.Join(baseDir, "root", filepath.FromSlash(entry))
+		if err := copyFileAtomic(src, dest); err != nil {
 			return failedResult(entity.BuildPhaseAABBuild, err.Error())
 		}
 	}
@@ -796,7 +994,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
 
 	logger.Step("Signing AAB...")
-	minSdk := extractMinSdkVersion(manifestPath)
+	minSdk := extractMinSdkVersion(plan.manifestPath)
 	signArgs := toolArgv(tools.apksigner)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
@@ -809,6 +1007,9 @@ func (uc *BuildProjectUseCase) buildAAB(
 	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
 	if out, err := uc.executeOutput(signCmd); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, string(out))
+	}
+	if err := assertNoMappingInPackage(finalPath); err != nil {
+		return failedResult(entity.BuildPhaseApkSign, err.Error())
 	}
 
 	os.RemoveAll(objDir)
@@ -823,19 +1024,43 @@ func (uc *BuildProjectUseCase) buildAAB(
 	return &entity.BuildResult{Success: true, AABPath: finalPath}
 }
 
-// compileAndDex compiles Kotlin sources and converts to DEX. Shared between APK and AAB builds.
-// When optimize is true, uses R8 instead of D8 for optimized DEX output.
+// compileAndDex compiles Kotlin sources and converts to DEX. Shared
+// between APK and AAB builds. Release runs R8 in full mode over the
+// classes and the linked resources (resourceIn -> resourceOut);
+// debug runs D8 with debug information and no shrinking.
 func (uc *BuildProjectUseCase) compileAndDex(
 	ctx context.Context, project *entity.Project, input BuildInput,
-	env *buildEnvironment, tools buildTools,
-	manifestPath, objDir, genDir, kotlinDir string,
+	env *buildEnvironment, tools buildTools, plan *buildPlan,
+	objDir, genDir, kotlinDir, aaptRules, resourceIn, resourceOut string,
 ) *entity.BuildResult {
 	projPath := input.ProjectPath
-	optimize := input.Optimize
+	debug := input.Debug
+	if plan.compiled {
+		if !debug && plan.shrunkProto != "" && resourceOut != "" {
+			data, err := os.ReadFile(plan.shrunkProto) // #nosec G304 -- scratch file written by this build
+			if err != nil {
+				return failedResult(entity.BuildPhaseR8, err.Error())
+			}
+			if err := os.WriteFile(resourceOut, data, 0o644); err != nil {
+				return failedResult(entity.BuildPhaseR8, err.Error())
+			}
+		}
+		return &entity.BuildResult{Success: true}
+	}
+	phase := entity.BuildPhaseR8
+	if debug {
+		phase = entity.BuildPhaseD8
+	}
 	logger.Step("Compiling Kotlin sources...")
 	// Start from a clean object dir and no stale DEX: classes from deleted
 	// sources (or a previous multidex split) must not leak into the APK.
 	_ = os.RemoveAll(objDir)
+	_ = os.RemoveAll(plan.dexDir)
+	if err := os.MkdirAll(plan.dexDir, 0o755); err != nil {
+		return failedResult(phase, err.Error())
+	}
+	// Legacy builds wrote the DEX into the project root; never let a
+	// stale one be packaged again.
 	for _, stale := range dexFiles(projPath) {
 		_ = os.Remove(stale)
 	}
@@ -860,6 +1085,9 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	classpath := strings.Join(classpathParts, string(os.PathListSeparator))
 
 	kotlinArgs := []string{kotlinDir}
+	if plan.guardSrcDir != "" {
+		kotlinArgs = append(kotlinArgs, plan.guardSrcDir)
+	}
 	if !rCompiled {
 		// No javac: kotlinc still needs R symbols; app R fields are
 		// final constants and inline into the app bytecode.
@@ -877,23 +1105,24 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	if env.compose || len(env.aarLibs) > 0 {
 		// AndroidX libraries are compiled for JVM 17; app bytecode
 		// inlining their inline functions must target the same level.
-		// D8 desugars for the manifest minSdk.
+		// The dexer desugars for the manifest minSdk.
 		kotlinArgs = append(kotlinArgs, "-jvm-target", "17")
+	}
+	if !debug {
+		// No SMAP/source-debug extension (it embeds file names and line
+		// mappings), no parameter-name assertions, assertions off.
+		kotlinArgs = append(kotlinArgs,
+			"-Xno-source-debug-extension",
+			"-Xno-param-assertions",
+			"-Xno-call-assertions",
+			"-Xno-receiver-assertions",
+			"-Xassertions=always-disable",
+		)
 	}
 	kotlinCmd := exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...)
 	if out, err := uc.executeOutput(kotlinCmd); err != nil {
 		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", string(out)))
 		return failedResult(entity.BuildPhaseKotlinCompile, string(out))
-	}
-
-	// Obfuscate code with ProGuard if Guardian is enabled
-	if project.Security.Level != "" && project.Security.Level != entity.SecurityLevelNone {
-		obfuscator := NewProGuardObfuscator()
-		if obfuscator.IsAvailable() {
-			if err := obfuscator.Obfuscate(ctx, objDir, tools.sdk, ""); err != nil {
-				logger.Warn(fmt.Sprintf("ProGuard obfuscation failed: %v", err))
-			}
-		}
 	}
 
 	var classFiles []string
@@ -904,34 +1133,50 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		return nil
 	})
 	if len(classFiles) == 0 {
-		phase := entity.BuildPhaseD8
-		if optimize {
-			phase = entity.BuildPhaseR8
-		}
 		return failedResult(phase, "no .class files found in "+objDir)
 	}
 
 	libJars := dexInputJars(env.classesJars(), tools.kotlinc)
-	minSdk := extractMinSdkVersion(manifestPath)
-	pgConf := ""
-	if optimize {
-		pgConf = filepath.Join(objDir, "r8-keep-rules.pro")
-		rules := r8KeepRules + env.consumerKeepRules()
+	minSdk := extractMinSdkVersion(plan.manifestPath)
+	pgConf, mapOutput := "", ""
+	if !debug {
+		mapDir := mappingDir(projPath)
+		if err := os.MkdirAll(mapDir, 0o755); err != nil {
+			return failedResult(entity.BuildPhaseR8, err.Error())
+		}
+		dictionaryPath := filepath.Join(plan.scratch, "obfuscation-dictionary.txt")
+		if err := os.WriteFile(dictionaryPath, []byte(obfuscationDictionary()), 0o600); err != nil {
+			return failedResult(entity.BuildPhaseR8, err.Error())
+		}
+		rules := releaseKeepRules(project.PackageName, dictionaryPath,
+			filepath.Join(mapDir, "seeds.txt"), filepath.Join(mapDir, "usage.txt"))
+		if aaptRules != "" {
+			if data, err := os.ReadFile(aaptRules); err == nil && len(data) > 0 { // #nosec G304 -- path generated by this build in the scratch dir
+				rules += "\n# Rules generated by aapt2 from the manifest and resources\n" + string(data) + "\n"
+			}
+		}
+		rules += env.consumerKeepRules()
+		rules += projectCustomRules(projPath)
+		pgConf = filepath.Join(plan.scratch, "r8-rules.pro")
 		if err := os.WriteFile(pgConf, []byte(rules), 0o600); err != nil {
 			return failedResult(entity.BuildPhaseR8, err.Error())
 		}
+		// Keep an auditable copy of the exact rules next to the mapping.
+		_ = os.WriteFile(filepath.Join(mapDir, "r8-rules.pro"), []byte(rules), 0o644)
+		mapOutput = filepath.Join(mapDir, "mapping.txt")
 	}
-	args := buildDexArgs(optimize, tools.sdk, projPath, minSdk, pgConf, classFiles, libJars)
+	args := buildDexArgs(debug, tools.sdk, plan.dexDir, minSdk, pgConf, mapOutput,
+		resourceIn, resourceOut, classFiles, libJars)
 
-	if optimize {
-		logger.Step("Converting to DEX (R8)...")
+	if !debug {
+		logger.Step("Converting to DEX (R8 full mode: shrink, optimize, obfuscate)...")
 		r8Args := append(toolArgv(tools.r8), args...)
 		r8Cmd := exec.CommandContext(ctx, r8Args[0], r8Args[1:]...)
 		if out, err := uc.executeOutput(r8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseR8, string(out))
 		}
 	} else {
-		logger.Step("Converting to DEX (D8)...")
+		logger.Step("Converting to DEX (D8 debug)...")
 		d8Args := append(toolArgv(tools.d8), args...)
 		d8Cmd := exec.CommandContext(ctx, d8Args[0], d8Args[1:]...)
 		if out, err := uc.executeOutput(d8Cmd); err != nil {
@@ -939,13 +1184,18 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		}
 	}
 
-	if len(dexFiles(projPath)) == 0 {
-		phase := entity.BuildPhaseD8
-		if optimize {
-			phase = entity.BuildPhaseR8
-		}
-		return failedResult(phase, "dexer produced no classes.dex in "+projPath)
+	if len(dexFiles(plan.dexDir)) == 0 {
+		return failedResult(phase, "dexer produced no classes.dex in "+plan.dexDir)
 	}
+	if !debug {
+		for _, dex := range dexFiles(plan.dexDir) {
+			if err := stripDexDebugInfo(dex); err != nil {
+				return failedResult(entity.BuildPhaseR8, err.Error())
+			}
+		}
+		plan.shrunkProto = resourceOut
+	}
+	plan.compiled = true
 
 	return &entity.BuildResult{Success: true}
 }

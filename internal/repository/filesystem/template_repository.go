@@ -102,7 +102,7 @@ func escapePlaceholder(destPath, key, val string) string {
 	// Validated identifiers need no escaping and must stay literal
 	// (e.g. PACKAGE in a `package` declaration).
 	switch key {
-	case "PACKAGE", "NAME", "VERSION", "DEV_MODE", "MIN_SDK", "TARGET_SDK", "DEV_PORT", "TAMK_VERSION":
+	case "PACKAGE", "NAME", "VERSION", "DEV_MODE", "WEB_FILE_ACCESS", "MIN_SDK", "TARGET_SDK", "DEV_PORT", "TAMK_VERSION":
 		return val
 	}
 	switch strings.ToLower(filepath.Ext(destPath)) {
@@ -168,6 +168,8 @@ func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateM
 		{Dest: "res/drawable/ic_launcher.xml", Template: "xml/icon.xml.tmpl"},
 		{Dest: "res/drawable/ic_launcher_round.xml", Template: "xml/icon.xml.tmpl"},
 		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+		{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+		{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
 		{Dest: "src/main/kotlin/", Template: "kotlin/MainActivity.kt.tmpl"},
 		{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
 	}
@@ -190,7 +192,11 @@ func (r *TemplateRepository) getUIAPKMappings(compose bool) []entity.TemplateMap
 			{Dest: "res/values/styles.xml", Template: "xml/styles_compose.xml.tmpl"},
 			{Dest: "res/mipmap/ic_launcher.xml", Template: "xml/icon.xml.tmpl"},
 			{Dest: "res/mipmap/ic_launcher_round.xml", Template: "xml/icon.xml.tmpl"},
+			{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+			{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+			{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
 			{Dest: "src/main/kotlin/", Template: "kotlin/MainActivityCompose.kt.tmpl"},
+			{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
 		}
 	}
 	return []entity.TemplateMapping{
@@ -200,7 +206,11 @@ func (r *TemplateRepository) getUIAPKMappings(compose bool) []entity.TemplateMap
 		{Dest: "res/values/styles.xml", Template: "xml/styles.xml.tmpl"},
 		{Dest: "res/mipmap/ic_launcher.xml", Template: "xml/icon.xml.tmpl"},
 		{Dest: "res/mipmap/ic_launcher_round.xml", Template: "xml/icon.xml.tmpl"},
+		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+		{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+		{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
 		{Dest: "src/main/kotlin/", Template: "kotlin/MainActivity.kt.tmpl"},
+		{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
 	}
 }
 

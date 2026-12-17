@@ -7,6 +7,12 @@
 *.dex
 *.class
 
+# R8 mapping files deobfuscate release stack traces. Keep them
+# with the release they belong to, outside the APK; do not publish.
+build/
+.tamk-build/
+.build_cache
+
 # Cache
 .cache/
 obj/

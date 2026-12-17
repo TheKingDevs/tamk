@@ -15,17 +15,18 @@ import (
 // Library jars must be dexer program inputs, not --lib references:
 // --lib classes are not written into the DEX.
 func TestBuildDexArgsLibrariesAreProgramInputs(t *testing.T) {
-	for _, optimize := range []bool{false, true} {
-		args := buildDexArgs(optimize, "/sdk/android.jar", "/proj", "21", "/obj/rules.pro",
+	for _, debug := range []bool{false, true} {
+		args := buildDexArgs(debug, "/sdk/android.jar", "/proj", "21", "/obj/rules.pro",
+			"/proj/build/outputs/mapping/release/mapping.txt", "/proj/app.apk", "/proj/shrunk.apk",
 			[]string{"/obj/Main.class"},
 			[]string{"/libs/kotlin-stdlib.jar", "/libs/gson.jar"})
 		joined := strings.Join(args, " ")
 		if !strings.Contains(joined, "--lib /sdk/android.jar") {
-			t.Errorf("optimize=%v: android.jar must stay --lib: %v", optimize, args)
+			t.Errorf("debug=%v: android.jar must stay --lib: %v", debug, args)
 		}
 		for _, jar := range []string{"/libs/kotlin-stdlib.jar", "/libs/gson.jar"} {
 			if strings.Contains(joined, "--lib "+jar) {
-				t.Errorf("optimize=%v: %s passed as --lib, would be missing from DEX: %v", optimize, jar, args)
+				t.Errorf("debug=%v: %s passed as --lib, would be missing from DEX: %v", debug, jar, args)
 			}
 			found := false
 			for _, a := range args {
@@ -34,7 +35,7 @@ func TestBuildDexArgsLibrariesAreProgramInputs(t *testing.T) {
 				}
 			}
 			if !found {
-				t.Errorf("optimize=%v: %s missing from dexer inputs: %v", optimize, jar, args)
+				t.Errorf("debug=%v: %s missing from dexer inputs: %v", debug, jar, args)
 			}
 		}
 	}
