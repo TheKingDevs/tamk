@@ -2,10 +2,14 @@ package usecase
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -45,13 +49,110 @@ func aabFilename(project *entity.Project, env string) string {
 }
 
 // toolArgv turns a tool reference into argv. Tool managers return either a
-// plain executable path or "<java> -jar <jar>"; splitting on the " -jar "
-// separator (instead of whitespace) keeps paths containing spaces intact.
+// plain executable path, "<java> -jar <jar>", or "<java> -cp <jar> <class>"
+// (R8 shares the d8.jar artifact, whose manifest main class is D8, so R8 is
+// launched by class name). Splitting on the separators (instead of
+// whitespace) keeps paths containing spaces intact.
 func toolArgv(tool string) []string {
+	if java, rest, ok := strings.Cut(tool, " -cp "); ok {
+		// The class name is the final token and never contains spaces;
+		// the jar path before it may.
+		if i := strings.LastIndex(rest, " "); i >= 0 {
+			return []string{java, "-cp", rest[:i], rest[i+1:]}
+		}
+	}
 	if java, jar, ok := strings.Cut(tool, " -jar "); ok {
 		return []string{java, "-jar", jar}
 	}
 	return []string{tool}
+}
+
+// buildDexArgs assembles D8/R8 arguments. Library jars are program inputs,
+// not --lib references: --lib only tells the dexer the classes exist, it
+// does not put them in the DEX, which produced APKs that referenced the
+// Kotlin runtime without shipping it. Only android.jar (provided by the
+// platform at runtime) stays a --lib.
+func buildDexArgs(optimize bool, sdkPath, outputDir, minAPI, pgConf string, classFiles, libJars []string) []string {
+	args := []string{"--lib", sdkPath, "--release", "--output", outputDir, "--min-api", minAPI}
+	if optimize && pgConf != "" {
+		args = append(args, "--pg-conf", pgConf)
+	}
+	args = append(args, classFiles...)
+	args = append(args, libJars...)
+	return args
+}
+
+// r8KeepRules keeps the entry points Android instantiates by name from
+// the manifest. Without keep rules R8 shrinks the whole program away and
+// produces no DEX at all.
+const r8KeepRules = `-keep class * extends android.app.Activity { *; }
+-keep class * extends android.app.Application { *; }
+-keep class * extends android.app.Service { *; }
+-keep class * extends android.content.BroadcastReceiver { *; }
+-keep class * extends android.content.ContentProvider { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-dontwarn org.jetbrains.annotations.**
+-dontwarn kotlin.**
+`
+
+// kotlinStdlibJar locates kotlin-stdlib.jar in the Kotlin distribution that
+// provides kotlinc (<dist>/bin/kotlinc, <dist>/lib/kotlin-stdlib.jar).
+func kotlinStdlibJar(kotlincPath string) string {
+	candidate := filepath.Join(filepath.Dir(filepath.Dir(kotlincPath)), "lib", "kotlin-stdlib.jar")
+	if _, err := os.Stat(candidate); err == nil {
+		return candidate
+	}
+	return ""
+}
+
+// dexInputJars returns the jars that must be dexed into the APK: every
+// installed library jar, plus the Kotlin standard library from the compiler
+// distribution when the user has not installed one explicitly. Kotlin code
+// always references the runtime (Intrinsics, Metadata), so an APK without
+// it crashes on launch.
+func dexInputJars(libMgr *LibraryManager, kotlincPath string) []string {
+	jars := libMgr.JarPaths()
+	for _, jar := range jars {
+		if strings.HasPrefix(filepath.Base(jar), "kotlin-stdlib") {
+			return jars
+		}
+	}
+	if stdlib := kotlinStdlibJar(kotlincPath); stdlib != "" {
+		jars = append(jars, stdlib)
+	}
+	return jars
+}
+
+// jarsFingerprint hashes jar paths and contents so installing, removing or
+// replacing a library invalidates the incremental build cache. The project
+// hash alone only covers project sources, so a new library used to report
+// "Nothing changed" and keep the old APK.
+func jarsFingerprint(jars []string) string {
+	sorted := append([]string(nil), jars...)
+	sort.Strings(sorted)
+	hasher := sha256.New()
+	for _, jar := range sorted {
+		hasher.Write([]byte(filepath.Base(jar)))
+		hasher.Write([]byte{0})
+		f, err := os.Open(jar) // #nosec G304 -- jar paths come from the installed-libs directory listing
+		if err != nil {
+			hasher.Write([]byte("missing"))
+			hasher.Write([]byte{0})
+			continue
+		}
+		_, _ = io.Copy(hasher, f)
+		_ = f.Close()
+		hasher.Write([]byte{0})
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// dexFiles lists the DEX outputs in a directory (classes.dex,
+// classes2.dex, ... when the method count forces multidex).
+func dexFiles(dir string) []string {
+	matches, _ := filepath.Glob(filepath.Join(dir, "classes*.dex"))
+	sort.Strings(matches)
+	return matches
 }
 
 // resolveKeystorePath finds the keystore: project-local first, then fallback to config.
@@ -106,7 +207,7 @@ func validateKeystorePassword(ctx context.Context, keystorePath, password string
 	}
 
 	if password == "" {
-		return fmt.Errorf("keystore password required: %w", errors.ErrKeystoreInvalidPass)
+		return fmt.Errorf("keystore password required")
 	}
 
 	// Use keytool to verify password by listing keystore contents.
@@ -122,13 +223,13 @@ func validateKeystorePassword(ctx context.Context, keystorePath, password string
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		logger.Debug(fmt.Sprintf("Keystore validation failed: %s", string(output)))
-		return fmt.Errorf("keystore password incorrect: %w", errors.ErrKeystoreInvalidPass)
+		return errors.ErrKeystoreInvalidPass
 	}
 
 	// Verify we actually got a valid response
 	if !strings.Contains(string(output), "Keystore type") && !strings.Contains(string(output), "Entry count") {
 		logger.Debug(fmt.Sprintf("Keystore validation failed: unexpected output: %s", string(output)))
-		return fmt.Errorf("keystore password incorrect: %w", errors.ErrKeystoreInvalidPass)
+		return errors.ErrKeystoreInvalidPass
 	}
 
 	return nil
@@ -159,6 +260,44 @@ func NewBuildProjectUseCase(
 	}
 }
 
+// ErrComposeUnsupported is returned before any work starts when a Compose
+// project is created or built. Compose needs AndroidX AAR libraries (with
+// their resources and manifest entries) and the Compose compiler plugin,
+// neither of which the current library/build system can consume, so
+// generating the project only produced unresolved-reference failures.
+var ErrComposeUnsupported = fmt.Errorf("jetpack compose is not supported yet: it requires AndroidX AAR libraries and the Compose compiler plugin, which tamk cannot build today; use the xml framework (--framework xml) instead")
+
+// checkBuildable rejects project kinds the APK pipeline cannot build, with
+// the command that does work, before keystore or tool checks run.
+func checkBuildable(project *entity.Project, projectPath string) error {
+	if project.Type == entity.ProjectTypeConsole {
+		return fmt.Errorf("console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'")
+	}
+	if project.UIFramework == entity.UIFrameworkCompose || projectUsesCompose(projectPath) {
+		return ErrComposeUnsupported
+	}
+	return nil
+}
+
+// projectUsesCompose detects Compose sources in projects created before the
+// framework was recorded in tamk.config.
+func projectUsesCompose(projectPath string) bool {
+	found := false
+	kotlinDir := filepath.Join(projectPath, "src", "main", "kotlin")
+	_ = filepath.Walk(kotlinDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".kt") {
+			return nil
+		}
+		data, err := os.ReadFile(path) // #nosec G304 -- path comes from walking the project's own kotlin sources
+		if err == nil && strings.Contains(string(data), "androidx.compose") {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
 type BuildInput struct {
 	ProjectPath string
 	Password    string
@@ -180,8 +319,12 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		return nil, fmt.Errorf("failed to load project: %w", err)
 	}
 
+	if err := checkBuildable(project, input.ProjectPath); err != nil {
+		return nil, err
+	}
+
 	if input.Password != "" && len(input.Password) < 6 {
-		return nil, fmt.Errorf("keystore password too short: %w", errors.ErrKeystoreInvalidPass)
+		return nil, fmt.Errorf("keystore password too short (minimum 6 characters)")
 	}
 
 	// Validate keystore password before starting build
@@ -190,10 +333,15 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		return nil, err
 	}
 
-	currentHash, err := uc.buildRepo.CalculateProjectHash(ctx, input.ProjectPath)
+	projectHash, err := uc.buildRepo.CalculateProjectHash(ctx, input.ProjectPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to calculate hash: %w", err)
 	}
+	// The cache key must cover everything that changes the artifact, not
+	// just project sources: installed libraries and build options too.
+	libMgr := NewLibraryManager(uc.cfg)
+	currentHash := projectHash + ":" + jarsFingerprint(libMgr.JarPaths()) +
+		fmt.Sprintf(":optimize=%v:guardian=%v", input.Optimize, input.Guardian)
 
 	mustRecompile, err := uc.buildRepo.MustRecompile(ctx, input.ProjectPath, currentHash)
 	if err == nil && !mustRecompile {
@@ -259,7 +407,6 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	// Validate keystore password before starting build
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
 	if err := validateKeystorePassword(ctx, keystorePath, input.Password); err != nil {
-		logger.Error(fmt.Sprintf("Keystore validation failed: %v", err))
 		return nil, err
 	}
 
@@ -471,8 +618,10 @@ func (uc *BuildProjectUseCase) buildAPK(
 	}
 
 	logger.Step("Packaging DEX into APK...")
-	if err := addFileToZip(apkPath, filepath.Join(projPath, "classes.dex")); err != nil {
-		return failedResult(entity.BuildPhasePackageDEX, err.Error())
+	for _, dex := range dexFiles(projPath) {
+		if err := addFileToZip(apkPath, dex); err != nil {
+			return failedResult(entity.BuildPhasePackageDEX, err.Error())
+		}
 	}
 
 	logger.Step("Aligning (zipalign)...")
@@ -499,9 +648,8 @@ func (uc *BuildProjectUseCase) buildAPK(
 	os.RemoveAll(objDir)
 	os.Remove(apkPath)
 	os.Remove(unsignedPath)
-	classesDex := filepath.Join(projPath, "classes.dex")
-	if _, err := os.Stat(classesDex); err == nil {
-		os.Remove(classesDex)
+	for _, dex := range dexFiles(projPath) {
+		os.Remove(dex)
 	}
 	if _, err := os.Stat(genDir); err == nil {
 		os.RemoveAll(genDir)
@@ -582,10 +730,9 @@ func (uc *BuildProjectUseCase) buildAAB(
 		}
 	}
 
-	// Move classes.dex into dex/
-	dexSrc := filepath.Join(projPath, "classes.dex")
-	dexDst := filepath.Join(baseDir, "dex", "classes.dex")
-	if _, err := os.Stat(dexSrc); err == nil {
+	// Move every DEX (multidex included) into dex/
+	for _, dexSrc := range dexFiles(projPath) {
+		dexDst := filepath.Join(baseDir, "dex", filepath.Base(dexSrc))
 		if err := os.Rename(dexSrc, dexDst); err != nil {
 			return failedResult(entity.BuildPhaseAABBuild, err.Error())
 		}
@@ -652,6 +799,12 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	optimize bool,
 ) *entity.BuildResult {
 	logger.Step("Compiling Kotlin sources...")
+	// Start from a clean object dir and no stale DEX: classes from deleted
+	// sources (or a previous multidex split) must not leak into the APK.
+	_ = os.RemoveAll(objDir)
+	for _, stale := range dexFiles(projPath) {
+		_ = os.Remove(stale)
+	}
 	if err := os.MkdirAll(objDir, 0o755); err != nil {
 		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
 	}
@@ -698,38 +851,39 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		return failedResult(phase, "no .class files found in "+objDir)
 	}
 
+	libJars := dexInputJars(libMgr, kotlincPath)
+	minSdk := extractMinSdkVersion(filepath.Join(projPath, "AndroidManifest.xml"))
+	pgConf := ""
+	if optimize {
+		pgConf = filepath.Join(objDir, "r8-keep-rules.pro")
+		if err := os.WriteFile(pgConf, []byte(r8KeepRules), 0o600); err != nil {
+			return failedResult(entity.BuildPhaseR8, err.Error())
+		}
+	}
+	args := buildDexArgs(optimize, sdkPath, projPath, minSdk, pgConf, classFiles, libJars)
+
 	if optimize {
 		logger.Step("Converting to DEX (R8)...")
-		minSdk := extractMinSdkVersion(filepath.Join(projPath, "AndroidManifest.xml"))
-
-		args := []string{"--lib", sdkPath, "--release", "--output", projPath, "--min-api", minSdk}
-		if libCP, err := libMgr.GetClasspath(); err == nil && libCP != "" {
-			for _, jar := range strings.Split(libCP, string(os.PathListSeparator)) {
-				args = append(args, "--lib", jar)
-			}
-		}
-		args = append(args, classFiles...)
-
-		r8Args := toolArgv(r8Path)
-		r8Args = append(r8Args, args...)
+		r8Args := append(toolArgv(r8Path), args...)
 		r8Cmd := exec.CommandContext(ctx, r8Args[0], r8Args[1:]...)
 		if out, err := uc.executeOutput(r8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseR8, string(out))
 		}
 	} else {
 		logger.Step("Converting to DEX (D8)...")
-		args := []string{"--lib", sdkPath, "--release", "--output", projPath}
-		if libCP, err := libMgr.GetClasspath(); err == nil && libCP != "" {
-			for _, jar := range strings.Split(libCP, string(os.PathListSeparator)) {
-				args = append(args, "--lib", jar)
-			}
-		}
-		args = append(args, classFiles...)
 		d8Args := append(toolArgv(d8Path), args...)
 		d8Cmd := exec.CommandContext(ctx, d8Args[0], d8Args[1:]...)
 		if out, err := uc.executeOutput(d8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseD8, string(out))
 		}
+	}
+
+	if len(dexFiles(projPath)) == 0 {
+		phase := entity.BuildPhaseD8
+		if optimize {
+			phase = entity.BuildPhaseR8
+		}
+		return failedResult(phase, "dexer produced no classes.dex in "+projPath)
 	}
 
 	return &entity.BuildResult{Success: true}
@@ -821,8 +975,9 @@ func (uc *BuildProjectUseCase) executeOutput(cmd *exec.Cmd) ([]byte, error) {
 }
 
 func failedResult(phase entity.BuildPhase, msg string) *entity.BuildResult {
+	// No logging here: the caller surfaces ErrorMsg once. Logging at every
+	// layer printed the same failure three times (here, cobra, main).
 	err := &errors.BuildError{Phase: string(phase), Err: fmt.Errorf("%s", msg)}
-	logger.Error(fmt.Sprintf("Build failed at phase %s: %s", string(phase), err))
 	return &entity.BuildResult{
 		Success:  false,
 		Phase:    phase,

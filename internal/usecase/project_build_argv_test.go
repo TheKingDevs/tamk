@@ -22,3 +22,11 @@ func TestToolArgv(t *testing.T) {
 		}
 	}
 }
+
+func TestToolArgvClasspathForm(t *testing.T) {
+	got := toolArgv("/opt/jdk 21/bin/java -cp /opt/my tools/d8.jar com.android.tools.r8.R8")
+	want := []string{"/opt/jdk 21/bin/java", "-cp", "/opt/my tools/d8.jar", "com.android.tools.r8.R8"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("toolArgv() = %q, want %q", got, want)
+	}
+}
