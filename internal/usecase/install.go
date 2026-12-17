@@ -36,7 +36,7 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 		return nil, err
 	}
 
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port)) // #nosec G102 -- LAN bind is the feature (phone downloads the APK); every request needs the session token
 	if err != nil {
 		logger.Warn(fmt.Sprintf("Port %d unavailable (%v), using a random port", port, err))
 		listener, err = net.Listen("tcp", ":0")
@@ -98,7 +98,7 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 			}
 		}()
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // #nosec G118 -- shutdown must outlive the cancelled serve context
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
 	}()

@@ -72,7 +72,7 @@ func extractZipFile(src, destDir string) error {
 	}
 	var total int64
 	for _, f := range reader.File {
-		target := filepath.Join(cleanDest, f.Name)
+		target := filepath.Join(cleanDest, f.Name) // #nosec G305 -- containment against cleanDest is checked immediately below
 		if target != cleanDest && !strings.HasPrefix(target, cleanDest+string(os.PathSeparator)) {
 			return fmt.Errorf("zip entry %q escapes destination", f.Name)
 		}
