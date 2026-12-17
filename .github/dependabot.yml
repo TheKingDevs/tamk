@@ -11,8 +11,6 @@ updates:
     labels:
       - dependencies
       - go
-    assignees:
-      - TheKingDevs
     versioning-strategy: increase-if-necessary
     groups:
       go-minor-patch:
@@ -43,8 +41,6 @@ updates:
     labels:
       - dependencies
       - ci
-    assignees:
-      - TheKingDevs
     groups:
       actions-all:
         patterns:
