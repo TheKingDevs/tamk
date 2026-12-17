@@ -48,3 +48,20 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+
+  # Keeps the digest-pinned base images in the Dockerfile current: bumps
+  # arrive as reviewable PRs instead of silent tag drift or a stale digest.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/Sao_Paulo
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - docker
+    commit-message:
+      prefix: chore
+      include: scope
