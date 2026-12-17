@@ -59,7 +59,7 @@ func validateRegistry(reg *LibraryRegistry) error {
 		}
 		u, err := url.Parse(lib.URL)
 		if err != nil || u.Scheme != "https" || u.Host != "repo1.maven.org" {
-			return fmt.Errorf("invalid library %q: URL must be https://repo1.maven.org/...", key)
+			return fmt.Errorf("invalid library %q: URL host must be repo1.maven.org over HTTPS", key)
 		}
 	}
 	return nil
