@@ -44,6 +44,16 @@ func aabFilename(project *entity.Project, env string) string {
 	return artifactFilename(project, env, "aab")
 }
 
+// toolArgv turns a tool reference into argv. Tool managers return either a
+// plain executable path or "<java> -jar <jar>"; splitting on the " -jar "
+// separator (instead of whitespace) keeps paths containing spaces intact.
+func toolArgv(tool string) []string {
+	if java, jar, ok := strings.Cut(tool, " -jar "); ok {
+		return []string{java, "-jar", jar}
+	}
+	return []string{tool}
+}
+
 // resolveKeystorePath finds the keystore: project-local first, then fallback to config.
 // extractMinSdkVersion reads the minSdkVersion from AndroidManifest.xml.
 func extractMinSdkVersion(manifestPath string) string {
@@ -268,14 +278,14 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	os.RemoveAll(extractDir)
 	os.MkdirAll(extractDir, 0o755)
 
-	if err := uc.execute(exec.CommandContext(ctx, "unzip", "-o", baseAPK, "-d", extractDir)); err != nil {
+	if err := extractZipFile(baseAPK, extractDir); err != nil {
 		return nil, fmt.Errorf("failed to extract APK: %w", err)
 	}
 
 	oldAssets := filepath.Join(extractDir, "assets")
 	os.RemoveAll(oldAssets)
 
-	if err := uc.execute(exec.CommandContext(ctx, "cp", "-r", assetsDir, filepath.Join(extractDir, "assets"))); err != nil {
+	if err := copyDirTree(assetsDir, filepath.Join(extractDir, "assets")); err != nil {
 		return nil, fmt.Errorf("failed to copy assets: %w", err)
 	}
 
@@ -288,7 +298,7 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 		return nil, fmt.Errorf("apksigner not available: %w", err)
 	}
 
-	signArgs := strings.Fields(apksignerPath)
+	signArgs := toolArgv(apksignerPath)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
@@ -450,9 +460,8 @@ func (uc *BuildProjectUseCase) buildAPK(
 	}
 
 	logger.Step("Packaging DEX into APK...")
-	if out, err := uc.executeOutput(exec.CommandContext(ctx, "zip", "-j", apkPath,
-		filepath.Join(projPath, "classes.dex"))); err != nil {
-		return failedResult(entity.BuildPhasePackageDEX, string(out))
+	if err := addFileToZip(apkPath, filepath.Join(projPath, "classes.dex")); err != nil {
+		return failedResult(entity.BuildPhasePackageDEX, err.Error())
 	}
 
 	logger.Step("Aligning (zipalign)...")
@@ -463,7 +472,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
 
 	logger.Step("Signing APK...")
-	signArgs := strings.Fields(apksignerPath)
+	signArgs := toolArgv(apksignerPath)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
@@ -543,8 +552,8 @@ func (uc *BuildProjectUseCase) buildAAB(
 	os.MkdirAll(filepath.Join(baseDir, "dex"), 0o755)
 
 	// Extract proto APK into module dir
-	if out, err := uc.executeOutput(exec.CommandContext(ctx, "unzip", "-o", protoAPK, "-d", baseDir)); err != nil {
-		return failedResult(entity.BuildPhaseAABBuild, string(out))
+	if err := extractZipFile(protoAPK, baseDir); err != nil {
+		return failedResult(entity.BuildPhaseAABBuild, err.Error())
 	}
 
 	// Rearrange AndroidManifest into manifest/
@@ -578,7 +587,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	if err != nil {
 		return failedResult(entity.BuildPhaseAABBuild, err.Error())
 	}
-	btArgs := strings.Fields(bundletoolPath)
+	btArgs := toolArgv(bundletoolPath)
 	btArgs = append(btArgs, "build-bundle",
 		"--modules", moduleZip,
 		"--output", aabPath,
@@ -592,7 +601,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 
 	logger.Step("Signing AAB...")
 	minSdk := extractMinSdkVersion(filepath.Join(projPath, "AndroidManifest.xml"))
-	signArgs := strings.Fields(apksignerPath)
+	signArgs := toolArgv(apksignerPath)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
@@ -682,7 +691,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		}
 		args = append(args, classFiles...)
 
-		r8Args := strings.Fields(r8Path)
+		r8Args := toolArgv(r8Path)
 		r8Args = append(r8Args, args...)
 		r8Cmd := exec.CommandContext(ctx, r8Args[0], r8Args[1:]...)
 		if out, err := uc.executeOutput(r8Cmd); err != nil {
@@ -697,7 +706,8 @@ func (uc *BuildProjectUseCase) compileAndDex(
 			}
 		}
 		args = append(args, classFiles...)
-		d8Cmd := exec.CommandContext(ctx, d8Path, args...)
+		d8Args := append(toolArgv(d8Path), args...)
+		d8Cmd := exec.CommandContext(ctx, d8Args[0], d8Args[1:]...)
 		if out, err := uc.executeOutput(d8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseD8, string(out))
 		}
