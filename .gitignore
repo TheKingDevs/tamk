@@ -60,7 +60,7 @@ Thumbs.db
 # TAMK Project
 # =============================================================================
 development/
-tools/
+/tools/
 assets/cache/
 env/
 tmp/

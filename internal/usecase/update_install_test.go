@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -46,7 +47,7 @@ func TestUpdateUseCase_Install_NilInfo(t *testing.T) {
 	updateRepo := repo.NewUpdateRepository()
 	uc := NewUpdateUseCase(cfg, updateRepo)
 
-	err := uc.Install(nil, nil)
+	err := uc.Install(context.Background(), nil)
 	if err == nil {
 		t.Error("Install(nil) should return error, got nil")
 	}

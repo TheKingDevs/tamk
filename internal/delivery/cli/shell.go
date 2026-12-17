@@ -73,6 +73,9 @@ func getCwd() string {
 
 func (s *shellState) run() error {
 	scanner := bufio.NewScanner(os.Stdin)
+	// Default scanner limit is 64K; long pasted commands must not kill
+	// the shell.
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	fmt.Println("\033[36m\033[1m╔══════════════════════════════════════╗\033[0m")
 	fmt.Println("\033[36m\033[1m║     T.A.M.K Interactive Shell       ║\033[0m")
@@ -91,8 +94,12 @@ func (s *shellState) run() error {
 			continue
 		}
 
-		if len(s.history) == 0 || s.history[len(s.history)-1] != input {
-			s.history = append(s.history, input)
+		recorded := maskSecrets(input)
+		if len(s.history) == 0 || s.history[len(s.history)-1] != recorded {
+			s.history = append(s.history, recorded)
+			if len(s.history) > 500 {
+				s.history = s.history[len(s.history)-500:]
+			}
 		}
 
 		if err := s.exec(input); err != nil {
@@ -245,8 +252,7 @@ func (s *shellState) doBuild(args []string) error {
 	}
 
 	if pwd == "" {
-		fmt.Print("Keystore password: ")
-		pwd = readLine()
+		pwd = askSecret("Keystore password:")
 	}
 
 	result, err := s.buildUC.FullBuild(ctx, usecase.BuildInput{
@@ -337,4 +343,19 @@ func (s *shellState) doInstall() error {
 
 	<-ctx.Done()
 	return nil
+}
+
+// maskSecrets removes password values from a command line before it is
+// kept in shell history.
+func maskSecrets(input string) string {
+	parts := strings.Fields(input)
+	for i, part := range parts {
+		if (part == "-p" || part == "--password") && i+1 < len(parts) {
+			parts[i+1] = "********"
+		}
+		if strings.HasPrefix(part, "--password=") {
+			parts[i] = "--password=********"
+		}
+	}
+	return strings.Join(parts, " ")
 }

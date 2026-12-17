@@ -57,18 +57,22 @@ func New(handler FileChangeHandler, debounce time.Duration) *Watcher {
 }
 
 func (w *Watcher) Start(watchPath string) error {
+	// Restarting a running watcher stops the previous one first instead
+	// of leaking its fsnotify instance and goroutines.
+	w.Stop()
+
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
 	}
-	w.watcher = watcher
 
 	if err := filepath.WalkDir(watchPath, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if IgnoreDirs[filepath.Base(path)] {
+			// Never skip the root itself, even if its name is ignored.
+			if path != watchPath && IgnoreDirs[filepath.Base(path)] {
 				return filepath.SkipDir
 			}
 			return watcher.Add(path)
@@ -80,6 +84,12 @@ func (w *Watcher) Start(watchPath string) error {
 	}
 
 	w.mu.Lock()
+	w.watcher = watcher
+	// Fresh channels per run: reusing a stopped watcher must not close
+	// an already-closed done channel.
+	w.events = make(chan string, 256)
+	w.done = make(chan struct{})
+	w.pending = make(map[string]struct{})
 	w.running = true
 	w.mu.Unlock()
 
@@ -97,11 +107,13 @@ func (w *Watcher) Stop() {
 		return
 	}
 	w.running = false
+	done := w.done
+	watcher := w.watcher
 	w.mu.Unlock()
 
-	close(w.done)
-	if w.watcher != nil {
-		w.watcher.Close()
+	close(done)
+	if watcher != nil {
+		watcher.Close()
 	}
 	w.wg.Wait()
 }
@@ -128,7 +140,25 @@ func (w *Watcher) watchLoop() {
 			if !ok {
 				return
 			}
-			if event.Op&(fsnotify.Write|fsnotify.Create) != 0 {
+			if event.Op&fsnotify.Create != 0 {
+				// Directories created after Start must be watched too,
+				// otherwise files inside them never trigger a rebuild.
+				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+					if !IgnoreDirs[filepath.Base(event.Name)] {
+						_ = filepath.WalkDir(event.Name, func(path string, d os.DirEntry, err error) error {
+							if err == nil && d.IsDir() {
+								if path != event.Name && IgnoreDirs[filepath.Base(path)] {
+									return filepath.SkipDir
+								}
+								_ = w.watcher.Add(path)
+							}
+							return nil
+						})
+					}
+					continue
+				}
+			}
+			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) != 0 {
 				ext := strings.ToLower(filepath.Ext(event.Name))
 				if WatchExtensions[ext] {
 					w.queueEvent(event.Name)
@@ -149,6 +179,7 @@ func (w *Watcher) queueEvent(name string) {
 	select {
 	case w.events <- name:
 	default:
+		logger.Warn(fmt.Sprintf("Watcher event queue full, dropping change to %s", name))
 	}
 }
 
@@ -181,6 +212,12 @@ func (w *Watcher) processEvents() {
 			w.mu.Unlock()
 
 			for path := range pending {
+				select {
+				case <-w.done:
+					w.timer.Stop()
+					return
+				default:
+				}
 				w.handler(path)
 			}
 

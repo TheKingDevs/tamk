@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"context"
 	"crypto/sha256"
 	"io"
 	"os"
@@ -21,7 +22,7 @@ func BenchmarkCalculateHash(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		r.CalculateProjectHash(nil, dir)
+		r.CalculateProjectHash(context.Background(), dir)
 	}
 }
 

@@ -312,6 +312,7 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 	pwd := password
 	if pwd == "" && (projType == entity.ProjectTypeWebApp || projType == entity.ProjectTypeUIAPK) {
 		pwd = "test123"
+		logger.Warn("No -p password given: keystore created with the well-known default password \"test123\". Pass -p with a strong password for anything you publish.")
 	}
 
 	output, err := uc.Execute(ctx, usecase.CreateProjectInput{

@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -93,9 +93,9 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 		Long:  `Create a new T.A.M.K project. Run without flags for interactive wizard.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if name != "" && projType != "" && version != "" && author != "" {
-				return createProjectFromFlags(context.Background(), uc, name, projType, version, author, webURL, webMode, framework)
+				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, author, webURL, webMode, framework)
 			}
-			return createProjectInteractive(context.Background(), uc)
+			return createProjectInteractive(cmd.Context(), uc)
 		},
 	}
 
@@ -213,7 +213,7 @@ func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
 		Use:   "setup",
 		Short: "Download SDK and generate debug keystore",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return uc.Execute(context.Background())
+			return uc.Execute(cmd.Context())
 		},
 	}
 }
@@ -232,7 +232,7 @@ func newRunCmd(tools tools.ToolManager) *cobra.Command {
 				fileName = args[0]
 			}
 
-			result, err := runUC.Execute(context.Background(), usecase.RunInput{
+			result, err := runUC.Execute(cmd.Context(), usecase.RunInput{
 				ProjectPath: cwd,
 				FileName:    fileName,
 			})
@@ -265,7 +265,11 @@ func newInstallCmd(projRepo *repoFS.ProjectRepository) *cobra.Command {
 
 			port := 9090
 			if len(args) > 0 {
-				fmt.Sscanf(args[0], "%d", &port)
+				parsed, err := strconv.Atoi(args[0])
+				if err != nil || parsed < 1 || parsed > 65535 {
+					return fmt.Errorf("invalid port %q: use a number between 1 and 65535", args[0])
+				}
+				port = parsed
 			}
 
 			_, err := installUC.Serve(ctx, cwd, port)
@@ -284,7 +288,7 @@ func newUpdateCmd(uc *usecase.UpdateUseCase) *cobra.Command {
 		Use:   "update",
 		Short: "Check and install updates",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			info, err := uc.Check(context.Background())
+			info, err := uc.Check(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -296,7 +300,7 @@ func newUpdateCmd(uc *usecase.UpdateUseCase) *cobra.Command {
 
 			if uc.ShouldAutoInstall(info) {
 				logger.Info("Auto-installing update...")
-				return uc.Install(context.Background(), info)
+				return uc.Install(cmd.Context(), info)
 			}
 
 			if uc.ShouldPrompt(info) {
@@ -304,7 +308,7 @@ func newUpdateCmd(uc *usecase.UpdateUseCase) *cobra.Command {
 				var answer string
 				fmt.Scan(&answer)
 				if strings.ToLower(answer) == "y" || strings.ToLower(answer) == "yes" {
-					return uc.Install(context.Background(), info)
+					return uc.Install(cmd.Context(), info)
 				}
 				logger.Info("Update skipped")
 			}
@@ -349,7 +353,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 		Short: "Install a library",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return libMgr.InstallLibrary(context.Background(), args[0])
+			return libMgr.InstallLibrary(cmd.Context(), args[0])
 		},
 	}
 

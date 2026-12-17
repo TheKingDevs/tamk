@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -50,6 +51,9 @@ func TestCreateProjectUseCase_ConsoleProject(t *testing.T) {
 }
 
 func TestCreateProjectUseCase_WebAppInternal(t *testing.T) {
+	if _, err := exec.LookPath("keytool"); err != nil {
+		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
+	}
 	cfg := config.New()
 	cfg.ProjectDir = t.TempDir()
 	projRepo := repoFS.NewProjectRepository()

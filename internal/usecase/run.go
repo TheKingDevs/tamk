@@ -45,9 +45,11 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		return nil, fmt.Errorf("kotlinc not found: %w", err)
 	}
 
-	// Create temp directory for compiled classes
-	tmpDir := filepath.Join(input.ProjectPath, ".tamk-run")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+	// Per-run temp directory: a fixed .tamk-run inside the project
+	// collided between concurrent runs and RemoveAll deleted whatever
+	// the user already had there.
+	tmpDir, err := os.MkdirTemp("", "tamk-run-*")
+	if err != nil {
 		return nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
@@ -71,6 +73,9 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 	compileCmd := exec.CommandContext(ctx, kotlincPath, compileArgs...)
 	output, err := compileCmd.CombinedOutput()
 	if err != nil {
+		if len(output) > 64*1024 {
+			output = output[len(output)-64*1024:]
+		}
 		return nil, fmt.Errorf("compilation failed: %s\n%s", err.Error(), string(output))
 	}
 
@@ -127,8 +132,11 @@ func (uc *RunUseCase) findSourceFile(projectPath, fileName string) (string, erro
 		return "", fmt.Errorf("no source file found in %s/src/", projectPath)
 	}
 
-	// Use provided filename
+	// Use provided filename; it must stay inside the project.
 	filePath := filepath.Join(projectPath, fileName)
+	if rel, err := filepath.Rel(projectPath, filePath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("file must be inside the project: %s", fileName)
+	}
 	if _, err := os.Stat(filePath); os.IsNotExist(err) {
 		// Try in src/
 		filePath = filepath.Join(projectPath, "src", fileName)
