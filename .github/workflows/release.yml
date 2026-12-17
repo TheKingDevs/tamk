@@ -1,8 +1,11 @@
 name: Release
 
+# Called by tags.yml after tag validation; a direct push trigger here
+# would run the release twice for the same tag. workflow_dispatch allows
+# re-running manually from a tag ref.
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: write

@@ -3,8 +3,6 @@ name: Tags
 on:
   push:
     tags: ['v*']
-  pull_request:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
@@ -34,7 +32,7 @@ jobs:
       - name: Parse tag
         id: parse
         run: |
-          TAG="${{ github.ref_name || inputs.tag }}"
+          TAG="${{ inputs.tag || github.ref_name }}"
           if [ -z "$TAG" ]; then
             echo "::error::No tag specified"
             exit 1
@@ -72,7 +70,7 @@ jobs:
 
       - name: Check CHANGELOG
         run: |
-          if ! grep -q "${{ github.ref_name || inputs.tag }}" documentation/CHANGELOG.md 2>/dev/null; then
+          if ! grep -q "${{ inputs.tag || github.ref_name }}" documentation/CHANGELOG.md 2>/dev/null; then
             echo "::warning::Tag not found in CHANGELOG.md"
           fi
 
