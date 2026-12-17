@@ -1,0 +1,33 @@
+# Version control and local state must not enter the build context
+# (the .git directory alone was over 100 MB).
+.git
+.git/**
+.github
+
+# Local build outputs and caches
+bin/
+dist/
+build/
+development/
+tools/
+assets/cache/
+*.apk
+*.aab
+*.keystore
+secret/
+.build_cache
+coverage.out
+coverage.html
+*.test
+*.out
+*.prof
+
+# Editor/OS noise
+.idea/
+.vscode/
+.DS_Store
+*.log
+
+# Windows-only embedded tools; the Docker image builds the Linux binary
+# (binaries/sdk/android.jar is embedded on every platform and stays).
+internal/tools/binaries/windows/

@@ -19,7 +19,7 @@ func main() {
 
 	cmd := cli.NewRootCmd()
 	if err := cmd.ExecuteContext(ctx); err != nil {
-		logger.Error(fmt.Sprintf("Fatal error: %v", err))
+		logger.Error(fmt.Sprintf("%v", err))
 		os.Exit(1)
 	}
 }

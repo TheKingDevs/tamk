@@ -421,7 +421,8 @@ func (m *LibraryManager) RemoveLibrary(artifact string) error {
 	return nil
 }
 
-func (m *LibraryManager) GetClasspath() (string, error) {
+// JarPaths returns every installed library jar, sorted.
+func (m *LibraryManager) JarPaths() []string {
 	libsDir := filepath.Join(m.cfg.TAMKHome, "libs")
 	var jars []string
 
@@ -436,7 +437,11 @@ func (m *LibraryManager) GetClasspath() (string, error) {
 	})
 
 	sort.Strings(jars)
-	return strings.Join(jars, string(os.PathListSeparator)), nil
+	return jars
+}
+
+func (m *LibraryManager) GetClasspath() (string, error) {
+	return strings.Join(m.JarPaths(), string(os.PathListSeparator)), nil
 }
 
 func (m *LibraryManager) GetInstalledLibraries() []string {

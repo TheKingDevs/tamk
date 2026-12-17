@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/TheKingDevs/tamk/internal/config"
@@ -159,5 +161,71 @@ func TestCreateProjectUseCase_RejectsInvalidVersionAndURL(t *testing.T) {
 		WebURL: "javascript:alert(1)", WebMode: entity.WebContentExternal,
 	}); err == nil {
 		t.Error("javascript: URL accepted")
+	}
+}
+
+func TestCreateProjectUseCase_ComposeRejectedEarly(t *testing.T) {
+	cfg := config.New()
+	cfg.ProjectDir = t.TempDir()
+	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
+	_, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "ComposeApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
+		Author: "Dev", UIFramework: entity.UIFrameworkCompose,
+	})
+	if err == nil {
+		t.Fatal("compose create succeeded, want clear unsupported error")
+	}
+	if _, statErr := os.Stat(filepath.Join(cfg.ProjectDir, "ComposeApp")); !os.IsNotExist(statErr) {
+		t.Error("compose create left a broken project directory behind")
+	}
+}
+
+func TestCreateProjectUseCase_ConsoleGetsNoKeystore(t *testing.T) {
+	cfg := config.New()
+	cfg.ProjectDir = t.TempDir()
+	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
+	output, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "ConsoleNoKey", Type: entity.ProjectTypeConsole, Version: "1.0.0",
+		Author: "Dev", Password: "secret123",
+	})
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(output.ProjectPath, "secret", "project.keystore")); !os.IsNotExist(err) {
+		t.Error("console project got a keystore it can never use")
+	}
+}
+
+// The generated manifest must carry the project's configured SDK levels,
+// not a hardcoded template value.
+func TestCreateProjectUseCase_UIAPKManifestSDK(t *testing.T) {
+	if _, err := exec.LookPath("keytool"); err != nil {
+		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
+	}
+	cfg := config.New()
+	cfg.ProjectDir = t.TempDir()
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.TAMKHome = repoRoot
+	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
+	output, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "SdkApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
+		Author: "Dev", Password: "secret123",
+	})
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if output.Project.TargetSDK != config.DefaultTargetSDK {
+		t.Errorf("TargetSDK = %d, want %d", output.Project.TargetSDK, config.DefaultTargetSDK)
+	}
+	manifest, err := os.ReadFile(filepath.Join(output.ProjectPath, "AndroidManifest.xml"))
+	if err != nil {
+		t.Fatalf("manifest not created: %v", err)
+	}
+	want := `android:targetSdkVersion="` + strconv.Itoa(config.DefaultTargetSDK) + `"`
+	if !strings.Contains(string(manifest), want) {
+		t.Errorf("manifest does not contain %s:\n%s", want, manifest)
 	}
 }

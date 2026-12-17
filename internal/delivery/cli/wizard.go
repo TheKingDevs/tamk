@@ -156,8 +156,17 @@ func showSuccessBanner(name, projType, projPath, pkg string) {
 	fmt.Println("  " + logger.AnsiCyan + "▸" + logger.AnsiReset + " Destino: " + logger.AnsiBold + projPath + logger.AnsiReset)
 	fmt.Println()
 	fmt.Println("  " + logger.AnsiGray + separator("─", logger.AnsiGray, 0) + logger.AnsiReset)
-	fmt.Println("  " + logger.AnsiYellow + logger.AnsiBold + "Próximo passo:" + logger.AnsiReset + " " + logger.AnsiGray + "cd " + name + " && tamk build -p <senha>" + logger.AnsiReset)
+	fmt.Println("  " + logger.AnsiYellow + logger.AnsiBold + "Próximo passo:" + logger.AnsiReset + " " + logger.AnsiGray + nextStepHint(name, projType) + logger.AnsiReset)
 	fmt.Println()
+}
+
+// nextStepHint returns the command that actually works for the project
+// type: console projects run, they do not build an APK.
+func nextStepHint(name, projType string) string {
+	if projType == string(entity.ProjectTypeConsole) {
+		return "cd " + name + " && tamk run"
+	}
+	return "cd " + name + " && tamk build -p <senha>"
 }
 
 func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseCase) error {
@@ -211,7 +220,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		fmt.Println("  " + logger.AnsiBold + logger.AnsiYellow + "UI FRAMEWORK" + logger.AnsiReset)
 		fmt.Println()
 		fmt.Printf("  %s[1]%s XML Layouts (standard)\n", logger.AnsiCyan, logger.AnsiReset)
-		fmt.Printf("  %s[2]%s Jetpack Compose\n\n", logger.AnsiPurple, logger.AnsiReset)
+		fmt.Printf("  %s[2]%s Jetpack Compose (not yet supported)\n\n", logger.AnsiPurple, logger.AnsiReset)
 
 		fw := ask("Framework", "1")
 		if strings.TrimSpace(fw) == "2" {

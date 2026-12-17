@@ -263,7 +263,7 @@ func (s *shellState) doBuild(args []string) error {
 		return err
 	}
 	if !result.Success {
-		return fmt.Errorf("build failed: %s: %w", result.ErrorMsg, errors.ErrBuildFailed)
+		return fmt.Errorf("%s", result.ErrorMsg)
 	}
 	logger.Success(fmt.Sprintf("APK ready: %s", result.APKPath))
 	return nil

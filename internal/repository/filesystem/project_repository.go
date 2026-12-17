@@ -26,6 +26,7 @@ type projectConfig struct {
 	PackageName string                 `json:"package"`
 	WebURL      string                 `json:"web_url,omitempty"`
 	WebMode     string                 `json:"web_mode,omitempty"`
+	UIFramework string                 `json:"ui_framework,omitempty"`
 	MinSDK      int                    `json:"min_sdk,omitempty"`
 	TargetSDK   int                    `json:"target_sdk,omitempty"`
 	Security    *entity.SecurityConfig `json:"security,omitempty"`
@@ -40,6 +41,7 @@ func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, p
 		PackageName: project.PackageName,
 		WebURL:      project.WebURL,
 		WebMode:     string(project.WebMode),
+		UIFramework: string(project.UIFramework),
 		MinSDK:      project.MinSDK,
 		TargetSDK:   project.TargetSDK,
 	}
@@ -93,6 +95,7 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 		PackageName: cfg.PackageName,
 		WebURL:      cfg.WebURL,
 		WebMode:     entity.WebContentMode(cfg.WebMode),
+		UIFramework: entity.UIFramework(cfg.UIFramework),
 		MinSDK:      cfg.MinSDK,
 		TargetSDK:   cfg.TargetSDK,
 	}
