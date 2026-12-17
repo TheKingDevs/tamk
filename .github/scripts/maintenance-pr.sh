@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Publish Go dependency updates on the fixed semantic branch (chore).
+#
+# Branch rules for this repository forbid suffixed branches, so maintenance
+# always reuses the single "chore" branch and its pull request instead of
+# creating chore/<something>. The decision logic is separated from the side
+# effects so every branch state can be tested locally (see
+# maintenance-pr.test.sh):
+#
+#   no dependency changes            -> noop (branch and PR untouched)
+#   human commits on chore           -> fail, never overwrite human work
+#   open PR from chore               -> update that branch and PR in place
+#   chore contained in main          -> reuse it (fast-forward equivalent)
+#   chore with only old maintenance
+#     commits and no open PR         -> reset the residue to main + update
+#   chore does not exist             -> create it and open the PR
+#
+# Resets use --force-with-lease against the exact SHA observed at decision
+# time, so a concurrent push to chore aborts the publish instead of being
+# overwritten. The workflow concurrency group also serializes runs.
+set -euo pipefail
+
+BRANCH="${MAINTENANCE_BRANCH:-chore}"
+BASE="${MAINTENANCE_BASE:-main}"
+REMOTE="${MAINTENANCE_REMOTE:-origin}"
+TITLE="chore: update Go dependencies"
+BOT_NAME="github-actions[bot]"
+BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+
+# Pure decision: reads HAS_CHANGES, BRANCH_EXISTS, OPEN_PR, CONTAINED and
+# HUMAN_COMMITS from the environment and prints exactly one action.
+decide() {
+	if [ "${HAS_CHANGES:-false}" != "true" ]; then
+		echo "noop"
+		return
+	fi
+	if [ "${HUMAN_COMMITS:-0}" -gt 0 ]; then
+		echo "fail-human-commits"
+		return
+	fi
+	if [ -n "${OPEN_PR:-}" ]; then
+		echo "update-pr"
+		return
+	fi
+	if [ "${BRANCH_EXISTS:-false}" = "true" ]; then
+		if [ "${CONTAINED:-false}" = "true" ]; then
+			echo "reuse-contained"
+		else
+			echo "reset-residue"
+		fi
+		return
+	fi
+	echo "create"
+}
+
+publish() {
+	git fetch --quiet "$REMOTE" \
+		"+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE"
+
+	local branch_sha=""
+	branch_sha="$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | awk '{print $1}')"
+
+	local branch_exists=false contained=false human_commits=0 human_list=""
+	if [ -n "$branch_sha" ]; then
+		branch_exists=true
+		git fetch --quiet "$REMOTE" \
+			"+refs/heads/$BRANCH:refs/remotes/$REMOTE/$BRANCH"
+		if git merge-base --is-ancestor \
+			"refs/remotes/$REMOTE/$BRANCH" "refs/remotes/$REMOTE/$BASE"; then
+			contained=true
+		fi
+		# A commit counts as maintenance-owned only when both the bot
+		# identity and the exact maintenance subject match. Anything
+		# else beyond the base is human work and must not be reset.
+		local line sha email subject
+		while IFS=$'\t' read -r sha email subject; do
+			[ -n "$sha" ] || continue
+			if [ "$email" != "$BOT_EMAIL" ] || [ "$subject" != "$TITLE" ]; then
+				human_commits=$((human_commits + 1))
+				human_list="${human_list}  ${sha} ${subject}"$'\n'
+			fi
+		done <<EOF
+$(git log --format='%H%x09%ae%x09%s' \
+	"refs/remotes/$REMOTE/$BASE..refs/remotes/$REMOTE/$BRANCH")
+EOF
+	fi
+
+	local open_pr=""
+	open_pr="$(gh pr list --head "$BRANCH" --base "$BASE" --state open \
+		--json number --jq '.[0].number // empty')"
+
+	local has_changes="${HAS_CHANGES:-}"
+	if [ -z "$has_changes" ]; then
+		if [ -n "$(git status --porcelain -- go.mod go.sum)" ]; then
+			has_changes=true
+		else
+			has_changes=false
+		fi
+	fi
+
+	local action
+	action="$(HAS_CHANGES="$has_changes" BRANCH_EXISTS="$branch_exists" \
+		OPEN_PR="$open_pr" CONTAINED="$contained" \
+		HUMAN_COMMITS="$human_commits" decide)"
+	echo "maintenance decision: $action (branch=$BRANCH base=$BASE open_pr=${open_pr:-none})"
+
+	case "$action" in
+	noop)
+		echo "No dependency changes; $BRANCH and any open PR left untouched."
+		return 0
+		;;
+	fail-human-commits)
+		echo "::error::Branch '$BRANCH' has $human_commits human commit(s) not in '$BASE'. Refusing to overwrite them:" >&2
+		printf '%s' "$human_list" >&2
+		echo "Merge, close or move that work first, then rerun maintenance." >&2
+		return 1
+		;;
+	esac
+
+	# The update must be committed on top of the current base, never on
+	# top of a stale checkout.
+	local head_sha base_sha
+	head_sha="$(git rev-parse HEAD)"
+	base_sha="$(git rev-parse "refs/remotes/$REMOTE/$BASE")"
+	if [ "$head_sha" != "$base_sha" ]; then
+		echo "::error::HEAD ($head_sha) is not $BASE ($base_sha); refusing to publish." >&2
+		return 1
+	fi
+
+	git add go.mod go.sum
+	git -c user.name="$BOT_NAME" -c user.email="$BOT_EMAIL" \
+		commit --quiet -m "$TITLE"
+
+	if [ "$branch_exists" = "true" ]; then
+		git push --quiet \
+			--force-with-lease="refs/heads/$BRANCH:$branch_sha" \
+			"$REMOTE" "HEAD:refs/heads/$BRANCH"
+	else
+		git push --quiet "$REMOTE" "HEAD:refs/heads/$BRANCH"
+	fi
+
+	local body_file
+	body_file="$(mktemp)"
+	# shellcheck disable=SC2064
+	trap "rm -f '$body_file'" RETURN
+	{
+		echo "Automated dependency updates generated by the maintenance workflow."
+		echo
+		echo "The fixed \`$BRANCH\` branch and this pull request are reused on"
+		echo "every run; the update commit is rebuilt on top of current \`$BASE\`."
+		echo "Tests ran inside the maintenance run before publishing, because"
+		echo "pull requests opened with the workflow token do not trigger CI."
+		if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+			echo
+			echo "Maintenance run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+		fi
+		echo
+		echo "Please review and test before merging."
+		echo
+		echo "Changes:"
+		echo '```'
+		git show --stat --format= HEAD
+		echo '```'
+	} >"$body_file"
+
+	if [ -n "$open_pr" ]; then
+		gh pr edit "$open_pr" --title "$TITLE" --body-file "$body_file"
+		echo "Updated existing pull request #$open_pr from $BRANCH."
+	else
+		gh pr create --base "$BASE" --head "$BRANCH" \
+			--title "$TITLE" --body-file "$body_file"
+	fi
+}
+
+case "${1:-}" in
+decide) decide ;;
+publish) publish ;;
+*)
+	echo "usage: $0 {decide|publish}" >&2
+	exit 2
+	;;
+esac
