@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -207,6 +208,75 @@ func addFileToZip(zipPath, filePath string) error {
 		writer.Close()
 		tmp.Close()
 		return copyErr
+	}
+	if err := writer.Close(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, zipPath)
+}
+
+// addEntriesToZip inserts files into the zip at explicit entry names
+// (DEX files, lib/<abi>/*.so), replacing existing entries with the
+// same name, in a single rewrite.
+func addEntriesToZip(zipPath string, entries map[string]string) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	reader, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(zipPath), ".tamk-zip-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+
+	writer := zip.NewWriter(tmp)
+	for _, f := range reader.File {
+		if _, replaced := entries[f.Name]; replaced {
+			continue
+		}
+		if err := writer.Copy(f); err != nil {
+			writer.Close()
+			tmp.Close()
+			return err
+		}
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		header := &zip.FileHeader{Name: name, Method: zip.Store}
+		header.Modified = time.Now()
+		entry, err := writer.CreateHeader(header)
+		if err != nil {
+			writer.Close()
+			tmp.Close()
+			return err
+		}
+		in, err := os.Open(entries[name]) // #nosec G304 -- entry files are build outputs and extracted library files
+		if err != nil {
+			writer.Close()
+			tmp.Close()
+			return err
+		}
+		_, copyErr := io.Copy(entry, in)
+		in.Close()
+		if copyErr != nil {
+			writer.Close()
+			tmp.Close()
+			return copyErr
+		}
 	}
 	if err := writer.Close(); err != nil {
 		tmp.Close()

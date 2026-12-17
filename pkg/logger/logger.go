@@ -13,12 +13,15 @@ import (
 type Level slog.Level
 
 const (
-	LevelDebug   Level = Level(slog.LevelDebug)
-	LevelInfo    Level = Level(slog.LevelInfo)
-	LevelWarn    Level = Level(slog.LevelWarn)
-	LevelError   Level = Level(slog.LevelError)
+	LevelDebug Level = Level(slog.LevelDebug)
+	LevelInfo  Level = Level(slog.LevelInfo)
+	LevelWarn  Level = Level(slog.LevelWarn)
+	LevelError Level = Level(slog.LevelError)
+	// Custom levels sit between Info (0) and Warn (4); Success must
+	// not reuse 4, which is slog.LevelWarn and would render warnings
+	// as successes.
 	LevelStep    Level = Level(slog.Level(2))
-	LevelSuccess Level = Level(slog.Level(4))
+	LevelSuccess Level = Level(slog.Level(3))
 )
 
 var programLevel = new(slog.LevelVar)
@@ -71,7 +74,7 @@ func Step(msg string, args ...any) {
 }
 
 func Success(msg string, args ...any) {
-	slog.Log(context.Background(), slog.Level(4), msg, args...)
+	slog.Log(context.Background(), slog.Level(3), msg, args...)
 }
 
 func Warn(msg string, args ...any) {
@@ -111,7 +114,7 @@ func (h *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 	var color string
 
 	switch {
-	case level == slog.Level(4):
+	case level == slog.Level(3):
 		label = " OK "
 		color = AnsiGreen
 	case level == slog.Level(2):

@@ -1,21 +1,22 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "categories": {
     "kotlin": "Kotlin",
     "kotlinx": "KotlinX",
     "networking": "Networking",
     "json": "JSON",
     "logging": "Logging",
-    "utils": "Utils"
+    "utils": "Utils",
+    "androidx": "AndroidX"
   },
   "libraries": {
     "kotlin-stdlib": {
       "name": "Kotlin Standard Library",
       "group": "org.jetbrains.kotlin",
       "artifact": "kotlin-stdlib",
-      "version": "1.9.24",
-      "jar": "kotlin-stdlib-1.9.24.jar",
-      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.24/kotlin-stdlib-1.9.24.jar",
+      "version": "2.5.0",
+      "jar": "kotlin-stdlib-2.5.0.jar",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0.jar",
       "category": "kotlin",
       "description": "Kotlin standard library with core utilities and collections",
       "dependencies": []
@@ -24,23 +25,27 @@
       "name": "KotlinX Coroutines Core",
       "group": "org.jetbrains.kotlinx",
       "artifact": "kotlinx-coroutines-core",
-      "version": "1.8.1",
-      "jar": "kotlinx-coroutines-core-1.8.1.jar",
-      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/1.8.1/kotlinx-coroutines-core-1.8.1.jar",
+      "version": "1.11.0",
+      "jar": "kotlinx-coroutines-core-1.11.0.jar",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/1.11.0/kotlinx-coroutines-core-1.11.0.jar",
       "category": "kotlinx",
       "description": "Kotlin coroutines core library for async programming",
-      "dependencies": ["kotlin-stdlib"]
+      "dependencies": [
+        "kotlin-stdlib"
+      ]
     },
     "kotlinx-coroutines-android": {
       "name": "KotlinX Coroutines Android",
       "group": "org.jetbrains.kotlinx",
       "artifact": "kotlinx-coroutines-android",
-      "version": "1.8.1",
-      "jar": "kotlinx-coroutines-android-1.8.1.jar",
-      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.8.1/kotlinx-coroutines-android-1.8.1.jar",
+      "version": "1.11.0",
+      "jar": "kotlinx-coroutines-android-1.11.0.jar",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.11.0/kotlinx-coroutines-android-1.11.0.jar",
       "category": "kotlinx",
       "description": "Kotlin coroutines Android dispatcher (Main thread)",
-      "dependencies": ["kotlinx-coroutines-core"]
+      "dependencies": [
+        "kotlinx-coroutines-core"
+      ]
     },
     "kotlinx-serialization-core": {
       "name": "KotlinX Serialization Core",
@@ -51,14 +56,16 @@
       "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core/1.6.3/kotlinx-serialization-core-1.6.3.jar",
       "category": "kotlinx",
       "description": "Kotlin multiplatform serialization framework",
-      "dependencies": ["kotlin-stdlib"]
+      "dependencies": [
+        "kotlin-stdlib"
+      ]
     },
     "okhttp3": {
       "name": "OkHttp 3",
       "group": "com.squareup.okhttp3",
       "artifact": "okhttp3",
       "version": "4.12.0",
-      "jar": "okhttp3-4.12.0.jar",
+      "jar": "okhttp-4.12.0.jar",
       "url": "https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar",
       "category": "networking",
       "description": "HTTP/HTTPS client for Android with connection pooling",
@@ -69,33 +76,40 @@
       "group": "com.squareup.okhttp3",
       "artifact": "okhttp3-logging",
       "version": "4.12.0",
-      "jar": "okhttp3-logging-4.12.0.jar",
+      "jar": "logging-interceptor-4.12.0.jar",
       "url": "https://repo1.maven.org/maven2/com/squareup/okhttp3/logging-interceptor/4.12.0/logging-interceptor-4.12.0.jar",
       "category": "networking",
       "description": "OkHttp logging interceptor for request/response logging",
-      "dependencies": ["okhttp3"]
+      "dependencies": [
+        "okhttp3"
+      ]
     },
     "retrofit2": {
       "name": "Retrofit 2",
       "group": "com.squareup.retrofit2",
       "artifact": "retrofit2",
       "version": "2.11.0",
-      "jar": "retrofit2-2.11.0.jar",
+      "jar": "retrofit-2.11.0.jar",
       "url": "https://repo1.maven.org/maven2/com/squareup/retrofit2/retrofit/2.11.0/retrofit-2.11.0.jar",
       "category": "networking",
       "description": "Type-safe HTTP client for Android and Java",
-      "dependencies": ["okhttp3"]
+      "dependencies": [
+        "okhttp3"
+      ]
     },
     "retrofit2-gson": {
       "name": "Retrofit 2 Gson Converter",
       "group": "com.squareup.retrofit2",
       "artifact": "retrofit2-gson",
       "version": "2.11.0",
-      "jar": "retrofit2-gson-2.11.0.jar",
+      "jar": "converter-gson-2.11.0.jar",
       "url": "https://repo1.maven.org/maven2/com/squareup/retrofit2/converter-gson/2.11.0/converter-gson-2.11.0.jar",
       "category": "networking",
       "description": "Retrofit Gson converter for JSON serialization",
-      "dependencies": ["retrofit2", "gson"]
+      "dependencies": [
+        "retrofit2",
+        "gson"
+      ]
     },
     "gson": {
       "name": "Gson",
@@ -139,7 +153,9 @@
       "url": "https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.5.6/logback-classic-1.5.6.jar",
       "category": "logging",
       "description": "Logback classic logging implementation (SLF4J binding)",
-      "dependencies": ["slf4j-api"]
+      "dependencies": [
+        "slf4j-api"
+      ]
     },
     "guava": {
       "name": "Guava",
@@ -161,6 +177,66 @@
       "url": "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.14.0/commons-lang3-3.14.0.jar",
       "category": "utils",
       "description": "Apache Commons Lang utility library (string, math, concurrency)",
+      "dependencies": []
+    },
+    "activity-compose": {
+      "name": "Activity Compose",
+      "group": "androidx.activity",
+      "artifact": "activity-compose",
+      "version": "1.13.0",
+      "jar": "activity-compose-1.13.0.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.0/activity-compose-1.13.0.aar",
+      "category": "androidx",
+      "description": "ComponentActivity and setContent for Jetpack Compose (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "compose-material3": {
+      "name": "Compose Material3",
+      "group": "androidx.compose.material3",
+      "artifact": "material3",
+      "version": "1.5.0",
+      "jar": "material3-android-1.5.0.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/1.5.0/material3-android-1.5.0.aar",
+      "category": "androidx",
+      "description": "Material3 components for Jetpack Compose, BOM 2026.12.00 (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "compose-ui": {
+      "name": "Compose UI",
+      "group": "androidx.compose.ui",
+      "artifact": "ui",
+      "version": "1.13.1",
+      "jar": "ui-android-1.13.1.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-android/1.13.1/ui-android-1.13.1.aar",
+      "category": "androidx",
+      "description": "Compose UI toolkit, BOM 2026.12.00 (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "compose-foundation": {
+      "name": "Compose Foundation",
+      "group": "androidx.compose.foundation",
+      "artifact": "foundation",
+      "version": "1.13.1",
+      "jar": "foundation-android-1.13.1.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation-android/1.13.1/foundation-android-1.13.1.aar",
+      "category": "androidx",
+      "description": "Compose foundation layouts and gestures, BOM 2026.12.00 (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "lifecycle-runtime-ktx": {
+      "name": "Lifecycle Runtime KTX",
+      "group": "androidx.lifecycle",
+      "artifact": "lifecycle-runtime-ktx",
+      "version": "2.11.1",
+      "jar": "lifecycle-runtime-ktx-android-2.11.1.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx-android/2.11.1/lifecycle-runtime-ktx-android-2.11.1.aar",
+      "category": "androidx",
+      "description": "Lifecycle-aware coroutines scopes (transitive dependencies resolved automatically)",
       "dependencies": []
     }
   }
