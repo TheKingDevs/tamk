@@ -217,6 +217,7 @@ func (uc *CreateProjectUseCase) createUIAPKStructure(ctx context.Context, projec
 		"res/layout",
 		"res/values",
 		"res/mipmap",
+		"res/xml",
 		"src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/"),
 	}
 	for _, d := range dirs {
@@ -299,21 +300,26 @@ func (uc *CreateProjectUseCase) makePlaceholders(project *entity.Project, input 
 	}
 
 	devMode := "false"
+	// File access is only for internal WebApps loading their bundled
+	// assets; an external WebApp must never reach the file system.
+	webFileAccess := attrTrue
 	if input.WebMode == entity.WebContentExternal {
 		devMode = "true"
+		webFileAccess = attrFalse
 	}
 
 	return map[string]string{
-		"NAME":         project.Name,
-		"PACKAGE":      project.PackageName,
-		"VERSION":      project.Version,
-		"AUTHOR":       project.Author,
-		"WEB_URL":      webURL,
-		"DEV_MODE":     devMode,
-		"MIN_SDK":      fmt.Sprintf("%d", project.MinSDK),
-		"TARGET_SDK":   fmt.Sprintf("%d", project.TargetSDK),
-		"TAMK_VERSION": config.Version,
-		"DEV_PORT":     "8765",
+		"NAME":            project.Name,
+		"PACKAGE":         project.PackageName,
+		"VERSION":         project.Version,
+		"AUTHOR":          project.Author,
+		"WEB_URL":         webURL,
+		"DEV_MODE":        devMode,
+		"WEB_FILE_ACCESS": webFileAccess,
+		"MIN_SDK":         fmt.Sprintf("%d", project.MinSDK),
+		"TARGET_SDK":      fmt.Sprintf("%d", project.TargetSDK),
+		"TAMK_VERSION":    config.Version,
+		"DEV_PORT":        "8765",
 	}
 }
 

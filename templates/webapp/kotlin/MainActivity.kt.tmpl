@@ -36,9 +36,13 @@ class MainActivity : Activity() {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                allowFileAccess = true
-                allowFileAccessFromFileURLs = true
-                allowUniversalAccessFromFileURLs = true
+                // Internal WebApps load bundled assets from file://;
+                // external ones get no file access at all. Access from
+                // file URLs to other origins stays off in both modes.
+                allowFileAccess = {{WEB_FILE_ACCESS}}
+                allowFileAccessFromFileURLs = false
+                allowUniversalAccessFromFileURLs = false
+                allowContentAccess = false
                 cacheMode = WebSettings.LOAD_DEFAULT
                 setSupportZoom(true)
                 builtInZoomControls = true
@@ -68,6 +72,7 @@ class MainActivity : Activity() {
             }
         }
 
+        WebView.setWebContentsDebuggingEnabled(false)
         setContentView(webView)
 
         val webUrl = "{{WEB_URL}}"
@@ -89,7 +94,13 @@ class MainActivity : Activity() {
             addAction(ACTION_REFRESH_ASSET)
             addAction(ACTION_REFRESH_ALL)
         }
-        registerReceiver(refreshReceiver, filter)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            // Context.RECEIVER_NOT_EXPORTED (literal: the constant only
+            // exists in API 33+ platform jars, projects compile on 30).
+            registerReceiver(refreshReceiver, filter, 0x2)
+        } else {
+            registerReceiver(refreshReceiver, filter)
+        }
     }
 
     override fun onPause() {

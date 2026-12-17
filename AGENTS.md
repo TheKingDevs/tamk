@@ -93,7 +93,8 @@ cmd/tamk/main.go
 │   ├── hmr_server.go               # WebSocket server for HMR
 │   ├── apk_finder.go               # APK discovery helpers
 │   ├── asset_encryptor.go          # AES-256-GCM asset encryption
-│   ├── proguard_obfuscator.go      # ProGuard integration
+│   ├── hardening.go               # Release hardening: R8 rules, manifest policy, signature guard
+│   ├── dex_strip.go               # DEX debug-info stripping
 │   └── zip.go                      # Archive helper (zipDir)
 ├── internal/domain/
 │   ├── entity/                        # Project, Build, Template, Keystore, Update, Security
@@ -170,7 +171,7 @@ tamk/
 │   │   ├── hmr_server.go            # WebSocket server for HMR
 │   │   ├── apk_finder.go            # APK discovery helpers
 │   │   ├── asset_encryptor.go       # AES-256-GCM asset encryption
-│   │   ├── proguard_obfuscator.go   # ProGuard integration
+│   │   ├── hardening.go               # Release hardening rules/manifest/guard
 │   │   └── zip.go                   # Archive helper (zipDir)
 │   ├── domain/
 │   │   ├── entity/                  # Core domain types
@@ -206,7 +207,6 @@ tamk/
 │   └── config/                       # Internal config (config.go, env detection)
 ├── configs/
 │   ├── config.yaml                  # User-facing config sample
-│   └── proguard-android.pro         # ProGuard configuration
 ├── pkg/                             # Shared utilities
 │   ├── logger/logger.go             # Structured slog-based logger with ANSI colors
 │   ├── errors/errors.go             # Domain error types

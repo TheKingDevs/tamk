@@ -1,0 +1,128 @@
+# Proteção do APK de distribuição
+
+Todo `tamk build` gera, por padrão, um **build de distribuição
+endurecido**. Não é preciso nenhuma flag: o padrão é o seguro, e o
+build depurável é a exceção explícita.
+
+```bash
+tamk build -p <senha>            # distribuição: ofuscado e assinado
+tamk build -p <senha> --debug    # depurável, sem ofuscação (só p/ você)
+tamk build -p <senha> --target apk,aab
+```
+
+O `--optimize` antigo continua aceito, mas virou um alias sem efeito:
+otimizar e ofuscar deixou de ser opcional no build de distribuição.
+
+## O que o build de distribuição faz
+
+**Código (R8 em modo completo, sem modo de compatibilidade):**
+
+- encolhimento de código: classes e métodos não usados são removidos
+  (inclusive a maior parte da biblioteca padrão do Kotlin e das
+  bibliotecas que o app não alcança);
+- otimização e renomeação agressiva: classes, métodos e campos viram
+  nomes curtos e ilegíveis tirados de um dicionário de caracteres
+  parecidos (`l`, `I`, `1`, `O`, `0`), tudo num pacote só;
+- só mantém o nome do que o Android instancia pelo nome no manifesto
+  (Activity, Application, Service, Receiver, Provider), dos métodos
+  `@JavascriptInterface` da ponte WebView, de `CREATOR` de Parcelable
+  e de `values()`/`valueOf()` de enums. Regras geradas pelo aapt2
+  cobrem `android:onClick` e views customizadas dos layouts, e as
+  regras que cada biblioteca AAR publica (`proguard.txt`) são
+  aplicadas automaticamente;
+- metadados de depuração removidos: sem `SourceFile`, sem tabela de
+  linhas, sem SMAP do Kotlin, sem asserções com nome de parâmetro e
+  sem `Log.v/d/i` (o `Log.w/e` fica para diagnóstico de falha real);
+- anotações de runtime e assinaturas genéricas são mantidas porque
+  Compose, ciclo de vida, SavedState e a ponte JavaScript as leem por
+  reflexão. Os metadados do Kotlin são reescritos pelo R8 já com os
+  nomes ofuscados.
+
+**Recursos:**
+
+- encolhimento de recursos pelo R8 sobre os recursos linkados:
+  recurso não alcançado pelo código nem pelo manifesto sai do pacote;
+- caminhos de recurso encurtados e nomes de recurso colapsados na
+  tabela (`res/layout/activity_main.xml` vira um caminho opaco e
+  `id/txt_title` vira um valor único ofuscado).
+
+**Manifesto (aplicado a todo build de distribuição, mesmo em projeto
+antigo; o seu `AndroidManifest.xml` não é editado):**
+
+- `android:debuggable="false"` forçado;
+- `android:allowBackup="false"` forçado, com regras de backup e de
+  extração de dados que excluem tudo (a regra de extração entra em
+  projetos com `targetSdk` 31 ou maior);
+- tráfego cleartext desligado e `networkSecurityConfig` só com CAs do
+  sistema. Se o seu manifesto liga `usesCleartextTraffic="true"`
+  explicitamente, o build mantém a exceção e avisa alto — prefira
+  HTTPS e remova a exceção quando o servidor suportar;
+- `android:extractNativeLibs="false"`: bibliotecas nativas ficam
+  armazenadas sem compressão e alinhadas, mapeadas direto do APK.
+
+**Verificação de assinatura em tempo de execução:**
+
+Um provedor gerado no build confere, antes de qualquer código do app
+rodar, se o APK continua assinado com o certificado da keystore usada
+naquele build (o hash SHA-256 do certificado vai embutido, codificado).
+Se alguém alterar o APK e reassinar com outra chave, o app para com
+uma mensagem genérica, sem dizer o que falhou. Também para se a flag
+de depurável for ligada ou se o pacote for trocado. Trocar a keystore
+do projeto atualiza o hash esperado automaticamente no próximo build,
+porque ele é lido da keystore que assina.
+
+## Mapping: guarde, nunca publique
+
+Cada build de distribuição grava em
+`build/outputs/mapping/release/`:
+
+- `mapping.txt` — a tradução nome ofuscado → nome original;
+- `seeds.txt` e `usage.txt` — o que foi mantido e o que foi removido;
+- `r8-rules.pro` — as regras exatas daquele build;
+- `resources-obfuscation-map.txt` — caminhos/nomes de recurso.
+
+Esses arquivos **nunca vão dentro do APK/AAB** (o build falha se
+algum aparecer no pacote). Guarde a pasta junto da versão publicada:
+sem o `mapping.txt` daquela versão, um stack trace de produção vira
+nomes ilegíveis sem tradução. Não publique o mapping: ele desfaz a
+ofuscação para quem tiver o APK.
+
+## Build de depuração
+
+`--debug` gera `<app>-<versão>-debug.apk`: depurável, sem
+encolhimento, sem renomeação, sem verificação de assinatura. Serve
+para depurar no seu aparelho. **Nunca distribua um build `--debug`**:
+ele entrega o código legível e aceita depurador.
+
+## Regras próprias e exceções
+
+- Se o seu código usa reflexão ou serialização que o R8 não enxerga,
+  crie um `proguard-rules.pro` na raiz do projeto com os `-keep`
+  necessários. Ele é aplicado por último, depois das regras do tamk,
+  do aapt2 e das bibliotecas.
+- Se você busca recurso pelo nome com `getIdentifier()`, o nome
+  colapsado quebra a busca. Exima esses recursos num `resources.cfg`
+  na raiz do projeto, uma linha por recurso:
+  `id/txt_title#no_collapse`.
+
+## Limites reais (sem promessa impossível)
+
+Ofuscação **não impede** engenharia reversa de forma absoluta. Quem
+tem o APK tem o binário: pode descompilar, ler o código ofuscado,
+seguir a lógica com calma e até remover a verificação de assinatura
+e reassinar. Nenhuma ferramenta muda isso num app distribuído.
+
+O que esta proteção faz de verdade:
+
+- remove os nomes e a estrutura que tornam a leitura barata: o código
+  descompilado vira ruído, sem nomes de classe/método, sem arquivo
+  fonte, sem linhas, sem metadados legíveis;
+- encolhe o pacote removendo o que não é usado;
+- fecha as portas fáceis do manifesto (backup, cleartext, depurável);
+- detecta adulteração reassinada com outra chave e recusa rodar.
+
+Ou seja: eleva muito o custo de copiar, clonar ou adulterar o app.
+Não é DRM, não substitui proteger segredo no servidor (segredo
+embutido no APK deve ser tratado como público) e não dispensa
+assinatura com keystore guardada: quem tem a sua keystore assina
+como você.
