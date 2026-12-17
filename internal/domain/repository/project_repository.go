@@ -1,3 +1,4 @@
+// Package repository declares the domain repository interfaces.
 package repository
 
 import (

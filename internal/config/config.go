@@ -1,3 +1,4 @@
+// Package config resolves the runtime environment and paths.
 package config
 
 import (
@@ -131,7 +132,7 @@ func (c *Config) resolvePaths() {
 		if err == nil {
 			c.TAMKHome = filepath.Dir(filepath.Dir(execPath))
 		} else {
-			cwd, _ := os.Getwd()
+			cwd, _ := os.Getwd() // best effort: empty cwd only drops one template candidate
 			c.TAMKHome = cwd
 		}
 	}
@@ -145,10 +146,12 @@ var templateDirCache sync.Map
 
 func (c *Config) GetTemplateDir(projectType string) string {
 	if cached, ok := templateDirCache.Load(projectType); ok {
-		return cached.(string)
+		if dir, ok := cached.(string); ok {
+			return dir
+		}
 	}
 
-	cwd, _ := os.Getwd()
+	cwd, _ := os.Getwd() // best effort: empty cwd only drops one template candidate
 	candidates := []string{
 		filepath.Join(c.TAMKHome, "templates", projectType),
 		filepath.Join(c.TAMKHome, "assets", "templates", projectType),

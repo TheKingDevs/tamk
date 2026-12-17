@@ -15,12 +15,9 @@ func zipDir(src, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
 	w := zip.NewWriter(f)
-	defer w.Close()
 
-	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -54,6 +51,16 @@ func zipDir(src, dest string) error {
 		fh.Close()
 		return err
 	})
+	if walkErr != nil {
+		w.Close()
+		f.Close()
+		return walkErr
+	}
+	if err := w.Close(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // extractZipFile extracts src into destDir in-process, rejecting entries

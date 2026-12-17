@@ -45,4 +45,7 @@ func TestProject_Creation(t *testing.T) {
 	if p.TargetSDK != 30 {
 		t.Errorf("TargetSDK = %d, want %d", p.TargetSDK, 30)
 	}
+	if p.Type != ProjectTypeWebApp || p.Version != "1.0.0" || p.Author != "TestAuthor" || p.PackageName != "com.testauthor.testapp" {
+		t.Errorf("project fields not preserved: %+v", p)
+	}
 }

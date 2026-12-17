@@ -239,7 +239,9 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 
 	result := uc.executeBuild(ctx, project, input)
 	if result.Success {
-		uc.buildRepo.SaveCache(ctx, input.ProjectPath, &entity.BuildCache{Hash: currentHash})
+		if err := uc.buildRepo.SaveCache(ctx, input.ProjectPath, &entity.BuildCache{Hash: currentHash}); err != nil {
+			logger.Warn(fmt.Sprintf("Failed to save build cache: %v", err))
+		}
 	}
 
 	return result, nil
@@ -279,7 +281,9 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	devAPK := filepath.Join(input.ProjectPath, devAPKName)
 	extractDir := filepath.Join(input.ProjectPath, "assets", "cache", "extract")
 	os.RemoveAll(extractDir)
-	os.MkdirAll(extractDir, 0o755)
+	if err := os.MkdirAll(extractDir, 0o755); err != nil {
+		return nil, fmt.Errorf("failed to create extract dir: %w", err)
+	}
 
 	if err := extractZipFile(baseAPK, extractDir); err != nil {
 		return nil, fmt.Errorf("failed to extract APK: %w", err)
@@ -314,7 +318,9 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 		return nil, fmt.Errorf("failed to sign APK: %w", err)
 	}
 
-	os.Rename(devAPK+".signed", devAPK)
+	if err := os.Rename(devAPK+".signed", devAPK); err != nil {
+		return nil, fmt.Errorf("failed to finalize signed APK: %w", err)
+	}
 
 	logger.Info("Incremental assets build complete")
 	return &entity.BuildResult{Success: true, APKPath: devAPK}, nil
@@ -440,7 +446,9 @@ func (uc *BuildProjectUseCase) buildAPK(
 
 	logger.Step("Linking resources (AAPT2)...")
 	genDir := filepath.Join(projPath, "gen")
-	os.MkdirAll(genDir, 0o755)
+	if err := os.MkdirAll(genDir, 0o755); err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
 	linkArgs := []string{
 		"link",
 		"-I", sdkPath,
@@ -517,7 +525,9 @@ func (uc *BuildProjectUseCase) buildAAB(
 
 	logger.Step("Linking resources in proto format (AAPT2)...")
 	genDir := filepath.Join(projPath, "gen")
-	os.MkdirAll(genDir, 0o755)
+	if err := os.MkdirAll(genDir, 0o755); err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
 	linkArgs := []string{
 		"link", "--proto-format",
 		"-I", sdkPath,
@@ -551,8 +561,12 @@ func (uc *BuildProjectUseCase) buildAAB(
 	logger.Step("Assembling AAB module structure...")
 	os.RemoveAll(moduleDir)
 	baseDir := filepath.Join(moduleDir, "base")
-	os.MkdirAll(filepath.Join(baseDir, "manifest"), 0o755)
-	os.MkdirAll(filepath.Join(baseDir, "dex"), 0o755)
+	if err := os.MkdirAll(filepath.Join(baseDir, "manifest"), 0o755); err != nil {
+		return failedResult(entity.BuildPhaseAABBuild, err.Error())
+	}
+	if err := os.MkdirAll(filepath.Join(baseDir, "dex"), 0o755); err != nil {
+		return failedResult(entity.BuildPhaseAABBuild, err.Error())
+	}
 
 	// Extract proto APK into module dir
 	if err := extractZipFile(protoAPK, baseDir); err != nil {
@@ -638,7 +652,9 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	optimize bool,
 ) *entity.BuildResult {
 	logger.Step("Compiling Kotlin sources...")
-	os.MkdirAll(objDir, 0o755)
+	if err := os.MkdirAll(objDir, 0o755); err != nil {
+		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+	}
 
 	classpath := sdkPath
 	libMgr := NewLibraryManager(uc.cfg)
@@ -759,7 +775,10 @@ func shellQuote(s string) string {
 func (uc *BuildProjectUseCase) injectSecurityTemplates(ctx context.Context, project *entity.Project, projPath string) {
 	securityDir := filepath.Join(projPath, "src", "main", "kotlin",
 		strings.ReplaceAll(project.PackageName, ".", "/"), "security")
-	os.MkdirAll(securityDir, 0o755)
+	if err := os.MkdirAll(securityDir, 0o755); err != nil {
+		logger.Debug(fmt.Sprintf("Failed to create security dir: %v", err))
+		return
+	}
 
 	// List of security templates to inject
 	securityTemplates := []string{

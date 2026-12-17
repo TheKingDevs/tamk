@@ -1,3 +1,4 @@
+// Package valueobject holds validated domain value objects.
 package valueobject
 
 import (

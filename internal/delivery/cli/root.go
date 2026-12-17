@@ -1,3 +1,4 @@
+// Package cli wires the command-line interface.
 package cli
 
 import (
@@ -53,7 +54,7 @@ func NewRootCmd() *cobra.Command {
 			logger.Init(verbose)
 		},
 		Run: func(cmd *cobra.Command, args []string) {
-			cmd.Help()
+			_ = cmd.Help()
 		},
 	}
 
@@ -306,7 +307,7 @@ func newUpdateCmd(uc *usecase.UpdateUseCase) *cobra.Command {
 			if uc.ShouldPrompt(info) {
 				fmt.Print("\nInstall update? [y/N] ")
 				var answer string
-				fmt.Scan(&answer)
+				_, _ = fmt.Scan(&answer)
 				if strings.ToLower(answer) == "y" || strings.ToLower(answer) == "yes" {
 					return uc.Install(cmd.Context(), info)
 				}

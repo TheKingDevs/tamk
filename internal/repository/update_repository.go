@@ -1,3 +1,4 @@
+// Package repository implements update checking against the release API.
 package repository
 
 import (
@@ -241,6 +242,9 @@ func (r *UpdateRepository) saveCache(info *entity.UpdateInfo) {
 		Info:      *info,
 		Timestamp: time.Now(),
 	}
-	data, _ := json.Marshal(cached)
-	os.WriteFile(r.cache, data, 0o600)
+	data, err := json.Marshal(cached)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(r.cache, data, 0o600) // cache is best effort
 }

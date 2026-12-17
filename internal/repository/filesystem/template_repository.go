@@ -31,7 +31,9 @@ func (r *TemplateRepository) LoadTemplateForType(ctx context.Context, projectTyp
 	}
 	key := projectType + ":" + name
 	if cached, ok := r.cache.Load(key); ok {
-		return cached.(string), nil
+		if content, ok := cached.(string); ok {
+			return content, nil
+		}
 	}
 
 	if projectType != "" {

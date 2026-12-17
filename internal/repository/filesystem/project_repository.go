@@ -1,3 +1,4 @@
+// Package filesystem implements the file-backed repositories.
 package filesystem
 
 import (

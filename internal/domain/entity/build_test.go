@@ -50,4 +50,7 @@ func TestBuildResult_Failure(t *testing.T) {
 	if r.Phase != BuildPhaseD8 {
 		t.Errorf("Phase = %q, want %q", r.Phase, BuildPhaseD8)
 	}
+	if r.ErrorMsg != "compilation error" {
+		t.Errorf("ErrorMsg = %q, want %q", r.ErrorMsg, "compilation error")
+	}
 }

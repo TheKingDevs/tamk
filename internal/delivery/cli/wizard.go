@@ -69,7 +69,7 @@ func ask(question, defaultVal string) string {
 	prompt := logger.AnsiCyan + logger.AnsiBold + question + logger.AnsiReset +
 		" " + logger.AnsiGray + "(" + defaultVal + ")" + logger.AnsiReset +
 		" " + logger.AnsiCyan + "❯" + logger.AnsiReset + " "
-	os.Stdout.WriteString(clr + "  " + prompt)
+	_, _ = os.Stdout.WriteString(clr + "  " + prompt)
 
 	input := readLine()
 	if input == "" {
@@ -81,7 +81,7 @@ func ask(question, defaultVal string) string {
 func askSecret(question string) string {
 	prompt := logger.AnsiYellow + logger.AnsiBold + question + logger.AnsiReset +
 		" " + logger.AnsiYellow + "❯" + logger.AnsiReset + " "
-	os.Stdout.WriteString(clr + "  " + prompt)
+	_, _ = os.Stdout.WriteString(clr + "  " + prompt)
 
 	// ReadPassword disables echo on the real terminal. The previous
 	// stty subprocess had no stdin attached, failed silently, and the
@@ -98,7 +98,7 @@ func askSecret(question string) string {
 }
 
 func showBanner() {
-	os.Stdout.WriteString("\033[H\033[2J")
+	_, _ = os.Stdout.WriteString("\033[H\033[2J")
 	w := termWidth()
 
 	art := renderArt("TAMK", w)

@@ -54,7 +54,9 @@ func (p *ProGuardObfuscator) Obfuscate(ctx context.Context, objDir, sdkPath, con
 	logger.Step("Obfuscating code with ProGuard...")
 
 	obfuscatedDir := filepath.Join(filepath.Dir(objDir), "obfuscated")
-	os.MkdirAll(obfuscatedDir, 0o755)
+	if err := os.MkdirAll(obfuscatedDir, 0o755); err != nil {
+		return err
+	}
 
 	// Build ProGuard command
 	args := []string{

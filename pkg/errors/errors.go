@@ -1,3 +1,4 @@
+// Package errors defines the shared error values.
 package errors
 
 import "errors"

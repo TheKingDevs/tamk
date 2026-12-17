@@ -23,9 +23,18 @@ func ParseVersion(v string) (Version, error) {
 		return Version{}, fmt.Errorf("invalid version %s: %w", v, ErrInvalidVersion)
 	}
 
-	major, _ := strconv.Atoi(matches[1])
-	minor, _ := strconv.Atoi(matches[2])
-	patch, _ := strconv.Atoi(matches[3])
+	major, err := strconv.Atoi(matches[1])
+	if err != nil {
+		return Version{}, fmt.Errorf("invalid version %s: %w", v, ErrInvalidVersion)
+	}
+	minor, err := strconv.Atoi(matches[2])
+	if err != nil {
+		return Version{}, fmt.Errorf("invalid version %s: %w", v, ErrInvalidVersion)
+	}
+	patch, err := strconv.Atoi(matches[3])
+	if err != nil {
+		return Version{}, fmt.Errorf("invalid version %s: %w", v, ErrInvalidVersion)
+	}
 
 	prerelease := ""
 	if matches[4] != "" {

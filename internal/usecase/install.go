@@ -54,7 +54,12 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 	}
 	token := hex.EncodeToString(tokenBytes)
 
-	actualPort := listener.Addr().(*net.TCPAddr).Port
+	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		listener.Close()
+		return nil, fmt.Errorf("unexpected listener address %v", listener.Addr())
+	}
+	actualPort := tcpAddr.Port
 	serveDir := filepath.Dir(apkPath)
 	apkName := filepath.Base(apkPath)
 
@@ -98,7 +103,7 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 			}
 		}()
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // #nosec G118 -- shutdown must outlive the cancelled serve context
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // #nosec G118 -- shutdown must outlive the canceled serve context
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
 	}()

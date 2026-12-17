@@ -1,3 +1,4 @@
+// Package watcher watches project files for changes.
 package watcher
 
 import (
@@ -8,8 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TheKingDevs/tamk/pkg/logger"
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
 type FileChangeHandler func(path string)

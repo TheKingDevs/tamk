@@ -1,3 +1,4 @@
+// Package qrcode renders QR codes in the terminal.
 package qrcode
 
 import (

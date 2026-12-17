@@ -1,3 +1,4 @@
+// Package logger provides the terminal logging helpers.
 package logger
 
 import (

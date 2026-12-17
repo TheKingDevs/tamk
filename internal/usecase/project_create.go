@@ -1,3 +1,4 @@
+// Package usecase contains the application use cases.
 package usecase
 
 import (

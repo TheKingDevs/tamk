@@ -11,8 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TheKingDevs/tamk/pkg/logger"
 	"github.com/gorilla/websocket"
+
+	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
 type HMRMessage struct {

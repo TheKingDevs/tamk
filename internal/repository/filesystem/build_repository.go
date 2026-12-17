@@ -32,7 +32,10 @@ func (r *BuildRepository) CalculateProjectHash(ctx context.Context, projectPath 
 	sourceFiles := r.collectSourceFiles(projectPath)
 
 	for _, file := range sourceFiles {
-		relPath, _ := filepath.Rel(projectPath, file)
+		relPath, err := filepath.Rel(projectPath, file)
+		if err != nil {
+			return "", err
+		}
 		hasher.Write([]byte(relPath))
 		hasher.Write([]byte{0})
 
@@ -40,8 +43,13 @@ func (r *BuildRepository) CalculateProjectHash(ctx context.Context, projectPath 
 		if err != nil {
 			continue
 		}
-		io.Copy(hasher, f)
-		f.Close()
+		if _, err := io.Copy(hasher, f); err != nil {
+			f.Close()
+			return "", err
+		}
+		if err := f.Close(); err != nil {
+			return "", err
+		}
 
 		hasher.Write([]byte{0})
 	}
@@ -67,7 +75,7 @@ func (r *BuildRepository) collectSourceFiles(projectPath string) []string {
 
 	for _, dir := range watchDirs {
 		dirPath := filepath.Join(projectPath, dir)
-		filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
+		_ = filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				if info != nil && info.IsDir() && ignoredDirs[info.Name()] {
 					return filepath.SkipDir

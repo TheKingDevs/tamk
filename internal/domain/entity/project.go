@@ -1,3 +1,4 @@
+// Package entity holds the domain entities.
 package entity
 
 type ProjectType string

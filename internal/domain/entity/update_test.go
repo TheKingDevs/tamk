@@ -32,4 +32,7 @@ func TestUpdateInfo(t *testing.T) {
 	if info.Level != UpdateLevelMinor {
 		t.Errorf("Level = %d, want %d", info.Level, UpdateLevelMinor)
 	}
+	if info.LatestVersion != "1.1.0" || info.ReleaseNotes == "" || info.DownloadURL == "" {
+		t.Errorf("update info fields not preserved: %+v", info)
+	}
 }
