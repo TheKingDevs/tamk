@@ -189,6 +189,7 @@ func (uc *DevModeUseCase) quickAssetsBuild(ctx context.Context) {
 	}
 }
 
+//lint:ignore U1000 kept for a future auto-install toggle; removal needs owner approval
 func (uc *DevModeUseCase) installAPK() {
 	uc.mu.Lock()
 	p := uc.projectPath

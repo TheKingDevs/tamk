@@ -100,7 +100,7 @@ func resolveKeystorePath(projectPath, cfgKeystore string) string {
 
 // validateKeystorePassword verifies the keystore password before build starts.
 // Returns nil if valid, error if invalid or keystore not found.
-func validateKeystorePassword(keystorePath, password string) error {
+func validateKeystorePassword(ctx context.Context, keystorePath, password string) error {
 	if _, err := os.Stat(keystorePath); os.IsNotExist(err) {
 		return fmt.Errorf("keystore not found at %s: %w", keystorePath, errors.ErrKeystoreNotFound)
 	}
@@ -109,8 +109,11 @@ func validateKeystorePassword(keystorePath, password string) error {
 		return fmt.Errorf("keystore password required: %w", errors.ErrKeystoreInvalidPass)
 	}
 
-	// Use keytool to verify password by listing keystore contents
-	cmd := exec.Command("keytool", "-list",
+	// Use keytool to verify password by listing keystore contents.
+	// Bounded so a hung keytool cannot stall the build forever.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "keytool", "-list",
 		"-keystore", keystorePath,
 		"-storepass:env", "TAMK_KS_PASS",
 		"-noprompt",
@@ -183,7 +186,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 
 	// Validate keystore password before starting build
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
-	if err := validateKeystorePassword(keystorePath, input.Password); err != nil {
+	if err := validateKeystorePassword(ctx, keystorePath, input.Password); err != nil {
 		return nil, err
 	}
 
@@ -253,7 +256,7 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 
 	// Validate keystore password before starting build
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
-	if err := validateKeystorePassword(keystorePath, input.Password); err != nil {
+	if err := validateKeystorePassword(ctx, keystorePath, input.Password); err != nil {
 		logger.Error(fmt.Sprintf("Keystore validation failed: %v", err))
 		return nil, err
 	}

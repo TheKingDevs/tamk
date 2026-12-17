@@ -149,6 +149,8 @@ func writeVersion(toolsDir, version string) error {
 }
 
 // setExecutable sets the executable permission on a file.
+//
+//lint:ignore U1000 kept for the embedded-tools setup path; removal needs owner approval
 func setExecutable(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {

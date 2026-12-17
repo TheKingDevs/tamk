@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"context"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -64,7 +65,7 @@ func TestValidateKeystorePassword_CorrectPassword(t *testing.T) {
 		t.Skipf("keytool not available: %v", err)
 	}
 
-	if err := validateKeystorePassword(keystorePath, "correctpass"); err != nil {
+	if err := validateKeystorePassword(context.Background(), keystorePath, "correctpass"); err != nil {
 		t.Errorf("validateKeystorePassword() with correct password returned error: %v", err)
 	}
 }
@@ -78,7 +79,7 @@ func TestValidateKeystorePassword_WrongPassword(t *testing.T) {
 		t.Skipf("keytool not available: %v", err)
 	}
 
-	if err := validateKeystorePassword(keystorePath, "wrongpass"); err == nil {
+	if err := validateKeystorePassword(context.Background(), keystorePath, "wrongpass"); err == nil {
 		t.Error("validateKeystorePassword() with wrong password should return error")
 	}
 }
@@ -92,13 +93,13 @@ func TestValidateKeystorePassword_EmptyPassword(t *testing.T) {
 		t.Skipf("keytool not available: %v", err)
 	}
 
-	if err := validateKeystorePassword(keystorePath, ""); err == nil {
+	if err := validateKeystorePassword(context.Background(), keystorePath, ""); err == nil {
 		t.Error("validateKeystorePassword() with empty password should return error")
 	}
 }
 
 func TestValidateKeystorePassword_FileNotFound(t *testing.T) {
-	err := validateKeystorePassword("/nonexistent/path/keystore", "password")
+	err := validateKeystorePassword(context.Background(), "/nonexistent/path/keystore", "password")
 	if err == nil {
 		t.Error("validateKeystorePassword() with nonexistent file should return error")
 	}

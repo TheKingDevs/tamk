@@ -138,10 +138,9 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 	}, nil
 }
 
-func renderInstallPage(w http.ResponseWriter, apkName, url, token string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+var installPageTemplate = template.Must(template.New("install").Parse(installPageHTML))
 
-	page := `<!DOCTYPE html>
+const installPageHTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -189,12 +188,9 @@ func renderInstallPage(w http.ResponseWriter, apkName, url, token string) {
 </body>
 </html>`
 
-	tmpl, err := template.New("install").Parse(page)
-	if err != nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
-		return
-	}
-	if err := tmpl.Execute(w, map[string]any{"APK": apkName, "URL": url, "Token": token}); err != nil {
+func renderInstallPage(w http.ResponseWriter, apkName, url, token string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := installPageTemplate.Execute(w, map[string]any{"APK": apkName, "URL": url, "Token": token}); err != nil {
 		logger.Debug(fmt.Sprintf("Install page render failed: %v", err))
 	}
 }
@@ -204,14 +200,23 @@ func getLocalIP() string {
 	if err != nil {
 		return ""
 	}
+	// Prefer a private LAN address; VPN/Docker bridges also expose
+	// private addresses, so this is a heuristic, and the URL is always
+	// printed for manual correction.
+	fallback := ""
 	for _, addr := range addrs {
-		if ipnet, ok := addr.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
-			if ipnet.IP.To4() != nil {
-				return ipnet.IP.String()
-			}
+		ipnet, ok := addr.(*net.IPNet)
+		if !ok || ipnet.IP.IsLoopback() || ipnet.IP.To4() == nil {
+			continue
+		}
+		if ipnet.IP.IsPrivate() {
+			return ipnet.IP.String()
+		}
+		if fallback == "" && !ipnet.IP.IsLinkLocalUnicast() {
+			fallback = ipnet.IP.String()
 		}
 	}
-	return ""
+	return fallback
 }
 
 func (uc *InstallUseCase) FindAPK(projectPath string) (string, error) {
