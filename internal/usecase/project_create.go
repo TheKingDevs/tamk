@@ -54,8 +54,13 @@ type CreateProjectOutput struct {
 }
 
 func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProjectInput) (*CreateProjectOutput, error) {
-	if input.UIFramework == entity.UIFrameworkCompose {
-		return nil, ErrComposeUnsupported
+	switch input.UIFramework {
+	case "", entity.UIFrameworkXML, entity.UIFrameworkCompose:
+	default:
+		return nil, fmt.Errorf("unsupported UI framework %q: use xml or compose", input.UIFramework)
+	}
+	if input.UIFramework == entity.UIFrameworkCompose && input.Type != entity.ProjectTypeUIAPK {
+		return nil, fmt.Errorf("the compose framework is only available for ui_apk projects")
 	}
 	// Validate every free-form input at this single entry point. The name
 	// becomes a directory, name/author/version/URL are embedded in
@@ -119,6 +124,12 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		UIFramework: input.UIFramework,
 		MinSDK:      config.DefaultMinSDK,
 		TargetSDK:   config.DefaultTargetSDK,
+	}
+	if input.UIFramework == entity.UIFrameworkCompose {
+		// The pinned Compose/AndroidX libraries declare minSdk 24;
+		// starting lower would only be raised again by manifest merge.
+		project.MinSDK = composeMinSDK
+		project.TargetSDK = composeTargetSDK
 	}
 
 	switch input.Type {

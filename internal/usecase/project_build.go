@@ -90,9 +90,12 @@ const r8KeepRules = `-keep class * extends android.app.Activity { *; }
 -keep class * extends android.app.Service { *; }
 -keep class * extends android.content.BroadcastReceiver { *; }
 -keep class * extends android.content.ContentProvider { *; }
+-keep class * extends androidx.activity.ComponentActivity { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -dontwarn org.jetbrains.annotations.**
 -dontwarn kotlin.**
+-dontwarn androidx.**
+-dontwarn org.jspecify.**
 `
 
 // kotlinStdlibJar locates kotlin-stdlib.jar in the Kotlin distribution that
@@ -106,12 +109,12 @@ func kotlinStdlibJar(kotlincPath string) string {
 }
 
 // dexInputJars returns the jars that must be dexed into the APK: every
-// installed library jar, plus the Kotlin standard library from the compiler
+// library jar, plus the Kotlin standard library from the compiler
 // distribution when the user has not installed one explicitly. Kotlin code
 // always references the runtime (Intrinsics, Metadata), so an APK without
 // it crashes on launch.
-func dexInputJars(libMgr *LibraryManager, kotlincPath string) []string {
-	jars := libMgr.JarPaths()
+func dexInputJars(installed []string, kotlincPath string) []string {
+	jars := append([]string(nil), installed...)
 	for _, jar := range jars {
 		if strings.HasPrefix(filepath.Base(jar), "kotlin-stdlib") {
 			return jars
@@ -260,21 +263,11 @@ func NewBuildProjectUseCase(
 	}
 }
 
-// ErrComposeUnsupported is returned before any work starts when a Compose
-// project is created or built. Compose needs AndroidX AAR libraries (with
-// their resources and manifest entries) and the Compose compiler plugin,
-// neither of which the current library/build system can consume, so
-// generating the project only produced unresolved-reference failures.
-var ErrComposeUnsupported = fmt.Errorf("jetpack compose is not supported yet: it requires AndroidX AAR libraries and the Compose compiler plugin, which tamk cannot build today; use the xml framework (--framework xml) instead")
-
 // checkBuildable rejects project kinds the APK pipeline cannot build, with
 // the command that does work, before keystore or tool checks run.
 func checkBuildable(project *entity.Project, projectPath string) error {
 	if project.Type == entity.ProjectTypeConsole {
 		return fmt.Errorf("console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'")
-	}
-	if project.UIFramework == entity.UIFrameworkCompose || projectUsesCompose(projectPath) {
-		return ErrComposeUnsupported
 	}
 	return nil
 }
@@ -337,10 +330,15 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to calculate hash: %w", err)
 	}
-	// The cache key must cover everything that changes the artifact, not
-	// just project sources: installed libraries and build options too.
-	libMgr := NewLibraryManager(uc.cfg)
-	currentHash := projectHash + ":" + jarsFingerprint(libMgr.JarPaths()) +
+	// Resolve/download libraries before hashing: the cache key must
+	// cover everything that changes the artifact, not just project
+	// sources. First Compose build downloads the pinned graph here;
+	// later builds reuse the cache and stay offline.
+	env, err := uc.prepareBuildEnvironment(ctx, project, input.ProjectPath)
+	if err != nil {
+		return nil, err
+	}
+	currentHash := projectHash + ":" + env.fingerprint() +
 		fmt.Sprintf(":optimize=%v:guardian=%v", input.Optimize, input.Guardian)
 
 	mustRecompile, err := uc.buildRepo.MustRecompile(ctx, input.ProjectPath, currentHash)
@@ -368,8 +366,16 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		}
 		if allExist {
 			logger.Info("Nothing changed, skipping build")
-			expectedAPK := filepath.Join(input.ProjectPath, apkFilename(project, "release"))
-			return &entity.BuildResult{Success: true, APKPath: expectedAPK}, nil
+			result := &entity.BuildResult{Success: true}
+			for _, t := range targets {
+				switch t {
+				case entity.BuildTargetAPK:
+					result.APKPath = filepath.Join(input.ProjectPath, apkFilename(project, "release"))
+				case entity.BuildTargetAAB:
+					result.AABPath = filepath.Join(input.ProjectPath, aabFilename(project, "release"))
+				}
+			}
+			return result, nil
 		}
 	}
 
@@ -385,7 +391,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		}
 	}
 
-	result := uc.executeBuild(ctx, project, input)
+	result := uc.executeBuild(ctx, project, input, env)
 	if result.Success {
 		if err := uc.buildRepo.SaveCache(ctx, input.ProjectPath, &entity.BuildCache{Hash: currentHash}); err != nil {
 			logger.Warn(fmt.Sprintf("Failed to save build cache: %v", err))
@@ -473,7 +479,17 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	return &entity.BuildResult{Success: true, APKPath: devAPK}, nil
 }
 
-func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity.Project, input BuildInput) *entity.BuildResult {
+// buildTools holds resolved tool paths for one build.
+type buildTools struct {
+	aapt2     string
+	kotlinc   string
+	d8        string
+	r8        string
+	apksigner string
+	sdk       string
+}
+
+func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity.Project, input BuildInput, env *buildEnvironment) *entity.BuildResult {
 	projPath := input.ProjectPath
 	resZip := filepath.Join(projPath, "res.zip")
 
@@ -523,10 +539,20 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		return failedResult(entity.BuildPhaseApkSign, err.Error())
 	}
 
+	// Libraries declare the compile SDK they need in AAR metadata
+	// (Compose: 37); the embedded android.jar is API 30, so a newer
+	// platform jar is downloaded and cached when required.
 	sdkPath, err := uc.tools.SDKJar()
 	if err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
+	if env.sdkAPI > 30 {
+		sdkPath, err = ensurePlatformJar(ctx, uc.cfg, env.sdkAPI)
+		if err != nil {
+			return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+		}
+	}
+	tools := buildTools{aapt2: aapt2Path, kotlinc: kotlincPath, d8: d8Path, r8: r8Path, apksigner: apksignerPath, sdk: sdkPath}
 
 	// Shared: compile resources
 	logger.Step("Compiling resources (AAPT2)...")
@@ -538,6 +564,16 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	assetsDir := filepath.Join(projPath, "src", "main", "assets")
 	kotlinDir := filepath.Join(projPath, "src", "main", "kotlin")
 
+	// Library resources and the merged manifest are shared by APK/AAB.
+	libResZips, err := env.compileLibraryResources(ctx, aapt2Path, uc.executeOutput)
+	if err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Compile, err.Error())
+	}
+	manifestPath, err := env.mergedManifestPath(projPath)
+	if err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
+
 	// If Guardian is enabled, copy security templates to project
 	if input.Guardian {
 		uc.injectSecurityTemplates(ctx, project, projPath)
@@ -547,7 +583,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 
 	// Build APK target
 	if wantAPK {
-		r := uc.buildAPK(ctx, project, input, aapt2Path, kotlincPath, d8Path, r8Path, apksignerPath, sdkPath, resZip, assetsDir, kotlinDir)
+		r := uc.buildAPK(ctx, project, input, env, tools, manifestPath, resZip, libResZips, assetsDir, kotlinDir)
 		if !r.Success {
 			return r
 		}
@@ -556,7 +592,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 
 	// Build AAB target
 	if wantAAB {
-		r := uc.buildAAB(ctx, project, input, aapt2Path, kotlincPath, d8Path, r8Path, apksignerPath, sdkPath, resZip, assetsDir, kotlinDir)
+		r := uc.buildAAB(ctx, project, input, env, tools, manifestPath, resZip, libResZips, assetsDir, kotlinDir)
 		if !r.Success {
 			return r
 		}
@@ -565,6 +601,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 
 	// Cleanup shared temp files
 	os.Remove(resZip)
+	os.RemoveAll(filepath.Join(projPath, ".tamk-build"))
 
 	if result.APKPath != "" {
 		logger.Success(fmt.Sprintf("APK ready: %s", result.APKPath))
@@ -577,8 +614,8 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 
 func (uc *BuildProjectUseCase) buildAPK(
 	ctx context.Context, project *entity.Project, input BuildInput,
-	aapt2Path, kotlincPath, d8Path, r8Path, apksignerPath, sdkPath,
-	resZip, assetsDir, kotlinDir string,
+	env *buildEnvironment, tools buildTools,
+	manifestPath, resZip string, libResZips []string, assetsDir, kotlinDir string,
 ) *entity.BuildResult {
 	projPath := input.ProjectPath
 	apkPath := filepath.Join(projPath, "app.apk")
@@ -596,43 +633,38 @@ func (uc *BuildProjectUseCase) buildAPK(
 	if err := os.MkdirAll(genDir, 0o755); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
-	linkArgs := []string{
-		"link",
-		"-I", sdkPath,
-		"--manifest", filepath.Join(projPath, "AndroidManifest.xml"),
-		"-o", apkPath,
-		"--java", genDir,
-		resZip,
-		"--auto-add-overlay",
-	}
-	if info, err := os.Stat(assetsDir); err == nil && info.IsDir() {
-		linkArgs = append(linkArgs, "-A", assetsDir)
-	}
-	if out, err := uc.executeOutput(exec.CommandContext(ctx, aapt2Path, linkArgs...)); err != nil {
+	linkArgs := env.linkArgs(false, tools.sdk, manifestPath, apkPath, genDir, resZip, libResZips, env.assetsDirs(assetsDir))
+	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, linkArgs...)); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, string(out))
 	}
+	if err := env.generateLibraryRClasses(project, genDir); err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
 
-	r := uc.compileAndDex(ctx, project, projPath, kotlincPath, d8Path, r8Path, sdkPath, objDir, genDir, kotlinDir, input.Optimize)
+	r := uc.compileAndDex(ctx, project, input, env, tools, manifestPath, objDir, genDir, kotlinDir)
 	if !r.Success {
 		return r
 	}
 
 	logger.Step("Packaging DEX into APK...")
+	entries := env.jniEntries()
 	for _, dex := range dexFiles(projPath) {
-		if err := addFileToZip(apkPath, dex); err != nil {
-			return failedResult(entity.BuildPhasePackageDEX, err.Error())
-		}
+		entries[filepath.Base(dex)] = dex
+	}
+	if err := addEntriesToZip(apkPath, entries); err != nil {
+		return failedResult(entity.BuildPhasePackageDEX, err.Error())
 	}
 
 	logger.Step("Aligning (zipalign)...")
-	if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "4", apkPath, unsignedPath)); err != nil {
+	// -p page-aligns native libraries so they can be mapped directly.
+	if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", apkPath, unsignedPath)); err != nil {
 		return failedResult(entity.BuildPhaseZipalign, string(out))
 	}
 
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
 
 	logger.Step("Signing APK...")
-	signArgs := toolArgv(apksignerPath)
+	signArgs := toolArgv(tools.apksigner)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
@@ -660,8 +692,8 @@ func (uc *BuildProjectUseCase) buildAPK(
 
 func (uc *BuildProjectUseCase) buildAAB(
 	ctx context.Context, project *entity.Project, input BuildInput,
-	aapt2Path, kotlincPath, d8Path, r8Path, apksignerPath, sdkPath,
-	resZip, assetsDir, kotlinDir string,
+	env *buildEnvironment, tools buildTools,
+	manifestPath, resZip string, libResZips []string, assetsDir, kotlinDir string,
 ) *entity.BuildResult {
 	projPath := input.ProjectPath
 	protoAPK := filepath.Join(projPath, "base.apk")
@@ -676,23 +708,15 @@ func (uc *BuildProjectUseCase) buildAAB(
 	if err := os.MkdirAll(genDir, 0o755); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
-	linkArgs := []string{
-		"link", "--proto-format",
-		"-I", sdkPath,
-		"--manifest", filepath.Join(projPath, "AndroidManifest.xml"),
-		"-o", protoAPK,
-		"--java", genDir,
-		resZip,
-		"--auto-add-overlay",
-	}
-	if info, err := os.Stat(assetsDir); err == nil && info.IsDir() {
-		linkArgs = append(linkArgs, "-A", assetsDir)
-	}
-	if out, err := uc.executeOutput(exec.CommandContext(ctx, aapt2Path, linkArgs...)); err != nil {
+	linkArgs := env.linkArgs(true, tools.sdk, manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir))
+	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, linkArgs...)); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, string(out))
 	}
+	if err := env.generateLibraryRClasses(project, genDir); err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
 
-	r := uc.compileAndDex(ctx, project, projPath, kotlincPath, d8Path, r8Path, sdkPath, objDir, genDir, kotlinDir, input.Optimize)
+	r := uc.compileAndDex(ctx, project, input, env, tools, manifestPath, objDir, genDir, kotlinDir)
 	if !r.Success {
 		return r
 	}
@@ -738,6 +762,14 @@ func (uc *BuildProjectUseCase) buildAAB(
 		}
 	}
 
+	// Native libraries from AARs go to base/lib/<abi>/.
+	for entry, src := range env.jniEntries() {
+		dest := filepath.Join(baseDir, filepath.FromSlash(entry))
+		if err := copyFileAtomic(src, dest); err != nil {
+			return failedResult(entity.BuildPhaseAABBuild, err.Error())
+		}
+	}
+
 	// Zip module content (baseDir) into module.zip for bundletool
 	os.Remove(moduleZip)
 	if err := zipDir(baseDir, moduleZip); err != nil {
@@ -764,8 +796,8 @@ func (uc *BuildProjectUseCase) buildAAB(
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
 
 	logger.Step("Signing AAB...")
-	minSdk := extractMinSdkVersion(filepath.Join(projPath, "AndroidManifest.xml"))
-	signArgs := toolArgv(apksignerPath)
+	minSdk := extractMinSdkVersion(manifestPath)
+	signArgs := toolArgv(tools.apksigner)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
@@ -794,10 +826,12 @@ func (uc *BuildProjectUseCase) buildAAB(
 // compileAndDex compiles Kotlin sources and converts to DEX. Shared between APK and AAB builds.
 // When optimize is true, uses R8 instead of D8 for optimized DEX output.
 func (uc *BuildProjectUseCase) compileAndDex(
-	ctx context.Context, project *entity.Project, projPath,
-	kotlincPath, d8Path, r8Path, sdkPath, objDir, genDir, kotlinDir string,
-	optimize bool,
+	ctx context.Context, project *entity.Project, input BuildInput,
+	env *buildEnvironment, tools buildTools,
+	manifestPath, objDir, genDir, kotlinDir string,
 ) *entity.BuildResult {
+	projPath := input.ProjectPath
+	optimize := input.Optimize
 	logger.Step("Compiling Kotlin sources...")
 	// Start from a clean object dir and no stale DEX: classes from deleted
 	// sources (or a previous multidex split) must not leak into the APK.
@@ -809,18 +843,44 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
 	}
 
-	classpath := sdkPath
-	libMgr := NewLibraryManager(uc.cfg)
-	if libCP, err := libMgr.GetClasspath(); err == nil && libCP != "" {
-		classpath = sdkPath + string(os.PathListSeparator) + libCP
-		logger.Debug(fmt.Sprintf("Library classpath added: %s", classpath))
+	// Generated R.java files must become bytecode: kotlinc reads Java
+	// sources for symbols but emits no .class for them, and library
+	// bytecode references R fields by package at runtime.
+	rCompiled, err := compileRClasses(ctx, genDir, objDir, tools.sdk, uc.executeOutput)
+	if err != nil {
+		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+	}
+	if !rCompiled && len(env.aarLibs) > 0 {
+		return failedResult(entity.BuildPhaseKotlinCompile,
+			"javac not found: a JDK (javac) is required to compile generated R classes for library builds; install JDK 21 and set JAVA_HOME or put javac on the PATH")
 	}
 
-	kotlinCmd := exec.CommandContext(ctx, kotlincPath,
-		kotlinDir, genDir,
-		"-cp", classpath,
-		"-d", objDir,
-	)
+	classpathParts := []string{tools.sdk, objDir}
+	classpathParts = append(classpathParts, env.classesJars()...)
+	classpath := strings.Join(classpathParts, string(os.PathListSeparator))
+
+	kotlinArgs := []string{kotlinDir}
+	if !rCompiled {
+		// No javac: kotlinc still needs R symbols; app R fields are
+		// final constants and inline into the app bytecode.
+		kotlinArgs = append(kotlinArgs, genDir)
+	}
+	kotlinArgs = append(kotlinArgs, "-cp", classpath, "-d", objDir)
+	if env.compose {
+		pluginJar := composeCompilerPluginJar(tools.kotlinc)
+		if pluginJar == "" {
+			return failedResult(entity.BuildPhaseKotlinCompile,
+				"Compose compiler plugin not found next to kotlinc (expected lib/compose-compiler-plugin.jar in the Kotlin distribution); reinstall the Kotlin compiler with 'tamk setup'")
+		}
+		kotlinArgs = append(kotlinArgs, "-Xplugin="+pluginJar)
+	}
+	if env.compose || len(env.aarLibs) > 0 {
+		// AndroidX libraries are compiled for JVM 17; app bytecode
+		// inlining their inline functions must target the same level.
+		// D8 desugars for the manifest minSdk.
+		kotlinArgs = append(kotlinArgs, "-jvm-target", "17")
+	}
+	kotlinCmd := exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...)
 	if out, err := uc.executeOutput(kotlinCmd); err != nil {
 		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", string(out)))
 		return failedResult(entity.BuildPhaseKotlinCompile, string(out))
@@ -830,7 +890,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	if project.Security.Level != "" && project.Security.Level != entity.SecurityLevelNone {
 		obfuscator := NewProGuardObfuscator()
 		if obfuscator.IsAvailable() {
-			if err := obfuscator.Obfuscate(ctx, objDir, sdkPath, ""); err != nil {
+			if err := obfuscator.Obfuscate(ctx, objDir, tools.sdk, ""); err != nil {
 				logger.Warn(fmt.Sprintf("ProGuard obfuscation failed: %v", err))
 			}
 		}
@@ -851,27 +911,28 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		return failedResult(phase, "no .class files found in "+objDir)
 	}
 
-	libJars := dexInputJars(libMgr, kotlincPath)
-	minSdk := extractMinSdkVersion(filepath.Join(projPath, "AndroidManifest.xml"))
+	libJars := dexInputJars(env.classesJars(), tools.kotlinc)
+	minSdk := extractMinSdkVersion(manifestPath)
 	pgConf := ""
 	if optimize {
 		pgConf = filepath.Join(objDir, "r8-keep-rules.pro")
-		if err := os.WriteFile(pgConf, []byte(r8KeepRules), 0o600); err != nil {
+		rules := r8KeepRules + env.consumerKeepRules()
+		if err := os.WriteFile(pgConf, []byte(rules), 0o600); err != nil {
 			return failedResult(entity.BuildPhaseR8, err.Error())
 		}
 	}
-	args := buildDexArgs(optimize, sdkPath, projPath, minSdk, pgConf, classFiles, libJars)
+	args := buildDexArgs(optimize, tools.sdk, projPath, minSdk, pgConf, classFiles, libJars)
 
 	if optimize {
 		logger.Step("Converting to DEX (R8)...")
-		r8Args := append(toolArgv(r8Path), args...)
+		r8Args := append(toolArgv(tools.r8), args...)
 		r8Cmd := exec.CommandContext(ctx, r8Args[0], r8Args[1:]...)
 		if out, err := uc.executeOutput(r8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseR8, string(out))
 		}
 	} else {
 		logger.Step("Converting to DEX (D8)...")
-		d8Args := append(toolArgv(d8Path), args...)
+		d8Args := append(toolArgv(tools.d8), args...)
 		d8Cmd := exec.CommandContext(ctx, d8Args[0], d8Args[1:]...)
 		if out, err := uc.executeOutput(d8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseD8, string(out))

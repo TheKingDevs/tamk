@@ -1,0 +1,340 @@
+package usecase
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/pkg/download"
+	"github.com/TheKingDevs/tamk/pkg/logger"
+)
+
+// Jetpack Compose support.
+//
+// Version set (pinned roots; transitive dependencies are resolved by
+// maven_resolver.go with highest-version-wins):
+//
+//   - Compose BOM 2026.12.00 pins ui/foundation/animation/runtime to
+//     1.13.1 and material3 to 1.5.0. The roots below name the BOM
+//     versions explicitly because tamk resolves coordinates, not BOM
+//     imports.
+//   - activity-compose 1.13.0 (latest stable) provides ComponentActivity
+//     and setContent; lifecycle 2.11.1 (latest stable) provides the
+//     runtime/viewmodel integration Compose expects.
+//   - These libraries declare minCompileSdk 37 and minSdk 24 in their
+//     AAR metadata, so Compose projects compile against a downloaded
+//     API 37 android.jar (cached under TAMK_HOME/cache/sdk) and the
+//     template starts at minSdk 24 / targetSdk 36.
+//   - The Compose compiler plugin ships inside the Kotlin distribution
+//     (lib/compose-compiler-plugin.jar, version-matched to kotlinc by
+//     construction), so no separate plugin artifact is downloaded and
+//     the plugin can never drift from the compiler. It is loaded with
+//     -Xplugin; its plugin id is
+//     androidx.compose.compiler.plugins.kotlin.
+//   - kotlin-stdlib comes from the compiler distribution (2.5.0),
+//     never from Maven, so the DEX carries exactly one stdlib.
+const (
+	composeBOMVersion       = "2026.12.00"
+	composeVersion          = "1.13.1"
+	material3Version        = "1.5.0"
+	activityComposeVersion  = "1.13.0"
+	lifecycleVersion        = "2.11.1"
+	coreKtxVersion          = "1.20.0"
+	composeMinSDK           = 24
+	composeTargetSDK        = 36
+	composeCompileSDK       = 37
+	composeCompilerPluginID = "androidx.compose.compiler.plugins.kotlin"
+)
+
+func composeRoots() []mavenCoordinate {
+	return []mavenCoordinate{
+		{Group: "androidx.activity", Artifact: "activity-compose", Version: activityComposeVersion},
+		{Group: "androidx.compose.material3", Artifact: "material3", Version: material3Version},
+		{Group: "androidx.compose.foundation", Artifact: "foundation", Version: composeVersion},
+		{Group: "androidx.compose.foundation", Artifact: "foundation-layout", Version: composeVersion},
+		{Group: "androidx.compose.ui", Artifact: "ui", Version: composeVersion},
+		{Group: "androidx.compose.ui", Artifact: "ui-graphics", Version: composeVersion},
+		{Group: "androidx.compose.ui", Artifact: "ui-text", Version: composeVersion},
+		{Group: "androidx.compose.runtime", Artifact: "runtime", Version: composeVersion},
+		{Group: "androidx.compose.animation", Artifact: "animation", Version: composeVersion},
+		{Group: "androidx.lifecycle", Artifact: "lifecycle-runtime-ktx", Version: lifecycleVersion},
+		{Group: "androidx.lifecycle", Artifact: "lifecycle-viewmodel-compose", Version: lifecycleVersion},
+		{Group: "androidx.core", Artifact: "core-ktx", Version: coreKtxVersion},
+	}
+}
+
+// skipMavenCoordinate drops artifacts the toolchain already provides.
+func skipMavenCoordinate(coord mavenCoordinate) bool {
+	if coord.Group != "org.jetbrains.kotlin" {
+		return false
+	}
+	switch coord.Artifact {
+	case "kotlin-stdlib", "kotlin-stdlib-common", "kotlin-stdlib-jdk7", "kotlin-stdlib-jdk8":
+		return true
+	}
+	return false
+}
+
+func cacheDir(cfg *config.Config) string {
+	return filepath.Join(cfg.TAMKHome, "cache")
+}
+
+// artifactCachePath is where a resolved artifact file lives on disk.
+func artifactCachePath(cfg *config.Config, artifact resolvedArtifact) string {
+	return filepath.Join(cacheDir(cfg), "maven",
+		filepath.FromSlash(strings.ReplaceAll(artifact.Coordinate.Group, ".", "/")),
+		artifact.Coordinate.Artifact, artifact.Coordinate.Version, artifact.File)
+}
+
+// aarExtractDir is where an AAR artifact is unpacked.
+func aarExtractDir(cfg *config.Config, artifact resolvedArtifact) string {
+	return filepath.Join(cacheDir(cfg), "aar",
+		filepath.FromSlash(strings.ReplaceAll(artifact.Coordinate.Group, ".", "/")),
+		artifact.Coordinate.Artifact, artifact.Coordinate.Version)
+}
+
+func rootsHash(roots []mavenCoordinate) string {
+	hasher := sha256.New()
+	for _, root := range roots {
+		hasher.Write([]byte(root.String()))
+		hasher.Write([]byte{0})
+	}
+	return hex.EncodeToString(hasher.Sum(nil))[:16]
+}
+
+// ensureArtifacts resolves roots (or reuses the cached resolution) and
+// downloads every missing artifact. The cached graph is only trusted
+// when every artifact file is present; otherwise resolution runs again
+// so a deleted cache self-heals. First Compose build therefore needs
+// network; later builds are fully offline.
+func ensureArtifacts(ctx context.Context, cfg *config.Config, roots []mavenCoordinate) ([]resolvedArtifact, error) {
+	graphPath := filepath.Join(cacheDir(cfg), "graph-"+rootsHash(roots)+".json")
+	if data, err := os.ReadFile(graphPath); err == nil {
+		var artifacts []resolvedArtifact
+		if json.Unmarshal(data, &artifacts) == nil && len(artifacts) > 0 {
+			complete := true
+			for _, artifact := range artifacts {
+				path := artifactCachePath(cfg, artifact)
+				if err := validateCoordinate(artifact.Coordinate); err != nil || !fileExists(path) {
+					complete = false
+					break
+				}
+				if artifact.SHA256 != "" && !verifySHA256(path, artifact.SHA256) {
+					// Corrupted or tampered cache entry: re-resolve
+					// and re-download instead of building with it.
+					_ = os.Remove(path)
+					complete = false
+					break
+				}
+			}
+			if complete {
+				return artifacts, nil
+			}
+		}
+	}
+
+	logger.Step(fmt.Sprintf("Resolving Android libraries (%d roots)...", len(roots)))
+	resolver := newMavenResolver()
+	resolver.skip = skipMavenCoordinate
+	artifacts, err := resolver.resolve(ctx, roots)
+	if err != nil {
+		return nil, err
+	}
+	if err := downloadArtifacts(ctx, cfg, artifacts); err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(graphPath), 0o755); err == nil {
+		if data, err := json.MarshalIndent(artifacts, "", "  "); err == nil {
+			tmp := graphPath + ".tmp"
+			if os.WriteFile(tmp, data, 0o644) == nil {
+				_ = os.Rename(tmp, graphPath)
+			}
+		}
+	}
+	return artifacts, nil
+}
+
+// downloadArtifacts fetches missing artifacts in parallel (bounded),
+// each through the hardened download path (HTTPS, status checked, size
+// limited, atomic rename), then verifies each is a readable zip.
+func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []resolvedArtifact) error {
+	type job struct{ artifact resolvedArtifact }
+	jobs := make(chan job)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+
+	workers := 8
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range jobs {
+				dest := artifactCachePath(cfg, j.artifact)
+				if fileExists(dest) {
+					continue
+				}
+				logger.Step(fmt.Sprintf("Downloading %s...", j.artifact.Coordinate))
+				if err := download.ToFile(ctx, j.artifact.URL, dest, 128<<20); err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("download %s: %w", j.artifact.Coordinate, err)
+					}
+					mu.Unlock()
+					continue
+				}
+				if j.artifact.SHA256 != "" && !verifySHA256(dest, j.artifact.SHA256) {
+					_ = os.Remove(dest)
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("downloaded %s failed SHA-256 verification", j.artifact.Coordinate)
+					}
+					mu.Unlock()
+					continue
+				}
+				if reader, err := zip.OpenReader(dest); err != nil {
+					_ = os.Remove(dest)
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("downloaded %s is not a valid archive: %w", j.artifact.Coordinate, err)
+					}
+					mu.Unlock()
+				} else {
+					reader.Close()
+				}
+			}
+		}()
+	}
+	for _, artifact := range artifacts {
+		jobs <- job{artifact: artifact}
+	}
+	close(jobs)
+	wg.Wait()
+	return firstErr
+}
+
+// platformZipForAPI maps a compile SDK level to the official platform
+// archive. Levels without a standalone archive compile against the
+// next published platform (compiling against a newer android.jar than
+// minCompileSdk is always safe; the reverse is not).
+func platformZipForAPI(api int) (zipName string, effectiveAPI int) {
+	switch {
+	case api <= 30:
+		return "", 30
+	case api == 31:
+		return "platform-31_r01.zip", 31
+	case api == 32:
+		return "platform-32_r01.zip", 32
+	case api <= 35:
+		return "platform-35_r02.zip", 35
+	case api == 36:
+		return "platform-36_r02.zip", 36
+	default:
+		return "platform-37.0_r02.zip", 37
+	}
+}
+
+// ensurePlatformJar returns an android.jar for the requested compile
+// SDK, downloading and caching the official platform archive on first
+// use. Only android.jar is extracted from the archive.
+func ensurePlatformJar(ctx context.Context, cfg *config.Config, api int) (string, error) {
+	zipName, effective := platformZipForAPI(api)
+	if zipName == "" {
+		return "", fmt.Errorf("no downloadable platform for API %d", api)
+	}
+	dest := filepath.Join(cacheDir(cfg), "sdk", fmt.Sprintf("android-%d", effective), "android.jar")
+	if fileExists(dest) {
+		return dest, nil
+	}
+	logger.Step(fmt.Sprintf("Downloading Android platform %d (android.jar)...", effective))
+	zipPath := filepath.Join(cacheDir(cfg), "sdk", zipName)
+	url := "https://dl.google.com/android/repository/" + zipName
+	if err := download.ToFile(ctx, url, zipPath, 512<<20); err != nil {
+		return "", fmt.Errorf("download Android platform %d: %w", effective, err)
+	}
+	defer os.Remove(zipPath)
+
+	reader, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", fmt.Errorf("open platform archive: %w", err)
+	}
+	defer reader.Close()
+	for _, f := range reader.File {
+		if filepath.Base(f.Name) != "android.jar" || strings.Contains(f.Name, "..") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			rc.Close()
+			return "", err
+		}
+		tmp, err := os.CreateTemp(filepath.Dir(dest), ".android-jar-*")
+		if err != nil {
+			rc.Close()
+			return "", err
+		}
+		_, copyErr := io.Copy(tmp, io.LimitReader(rc, 512<<20))
+		rc.Close()
+		closeErr := tmp.Close()
+		if copyErr != nil {
+			os.Remove(tmp.Name())
+			return "", copyErr
+		}
+		if closeErr != nil {
+			os.Remove(tmp.Name())
+			return "", closeErr
+		}
+		if err := os.Rename(tmp.Name(), dest); err != nil {
+			os.Remove(tmp.Name())
+			return "", err
+		}
+		return dest, nil
+	}
+	return "", fmt.Errorf("android.jar not found in platform archive %s", zipName)
+}
+
+// composeCompilerPluginJar locates compose-compiler-plugin.jar inside
+// the Kotlin distribution that provides kotlinc. The plugin version is
+// matched to the compiler by construction.
+func composeCompilerPluginJar(kotlincPath string) string {
+	binDir := filepath.Dir(kotlincPath)
+	candidates := []string{
+		filepath.Join(filepath.Dir(binDir), "lib", "compose-compiler-plugin.jar"),
+		filepath.Join(binDir, "..", "share", "kotlin", "lib", "compose-compiler-plugin.jar"),
+		filepath.Join(binDir, "..", "lib", "kotlin", "lib", "compose-compiler-plugin.jar"),
+	}
+	for _, candidate := range candidates {
+		if fileExists(candidate) {
+			return filepath.Clean(candidate)
+		}
+	}
+	return ""
+}
+
+// verifySHA256 checks a file against the checksum published in the
+// artifact's module metadata.
+func verifySHA256(path, want string) bool {
+	f, err := os.Open(path) // #nosec G304 -- path is inside the tamk cache, built from validated coordinates
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, f); err != nil {
+		return false
+	}
+	return hex.EncodeToString(hasher.Sum(nil)) == strings.ToLower(want)
+}

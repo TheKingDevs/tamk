@@ -17,6 +17,17 @@ import (
 	"time"
 )
 
+// HTTPError reports a non-200 response so callers can distinguish a
+// missing artifact (404, try the next repository) from a real failure.
+type HTTPError struct {
+	StatusCode int
+	URL        string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("download failed: HTTP %d from %s", e.StatusCode, e.URL)
+}
+
 var client = &http.Client{
 	Timeout: 10 * time.Minute,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -62,7 +73,7 @@ func get(ctx context.Context, rawURL string) (*http.Response, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("download failed: HTTP %d from %s", resp.StatusCode, rawURL)
+		return nil, &HTTPError{StatusCode: resp.StatusCode, URL: rawURL}
 	}
 	return resp, nil
 }

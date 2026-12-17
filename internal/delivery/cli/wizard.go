@@ -220,7 +220,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		fmt.Println("  " + logger.AnsiBold + logger.AnsiYellow + "UI FRAMEWORK" + logger.AnsiReset)
 		fmt.Println()
 		fmt.Printf("  %s[1]%s XML Layouts (standard)\n", logger.AnsiCyan, logger.AnsiReset)
-		fmt.Printf("  %s[2]%s Jetpack Compose (not yet supported)\n\n", logger.AnsiPurple, logger.AnsiReset)
+		fmt.Printf("  %s[2]%s Jetpack Compose\n\n", logger.AnsiPurple, logger.AnsiReset)
 
 		fw := ask("Framework", "1")
 		if strings.TrimSpace(fw) == "2" {
@@ -293,15 +293,20 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		projType = entity.ProjectTypeConsole
 	case "webapp":
 		projType = entity.ProjectTypeWebApp
-	default:
+	case "ui_apk":
 		projType = entity.ProjectTypeUIAPK
+	default:
+		return fmt.Errorf("unsupported project type %q: use ui_apk, webapp or console", projTypeStr)
 	}
 
 	var webMode entity.WebContentMode
-	if webModeStr == "external" {
+	switch webModeStr {
+	case "external":
 		webMode = entity.WebContentExternal
-	} else {
+	case "internal":
 		webMode = entity.WebContentInternal
+	default:
+		return fmt.Errorf("unsupported web mode %q: use internal or external", webModeStr)
 	}
 
 	var uiFw entity.UIFramework
@@ -309,9 +314,13 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		switch framework {
 		case "compose":
 			uiFw = entity.UIFrameworkCompose
-		default:
+		case "xml":
 			uiFw = entity.UIFrameworkXML
+		default:
+			return fmt.Errorf("unsupported UI framework %q: use xml or compose", framework)
 		}
+	} else if framework == "compose" {
+		return fmt.Errorf("the compose framework is only available for ui_apk projects")
 	}
 
 	if projType == entity.ProjectTypeWebApp && webMode == entity.WebContentInternal {

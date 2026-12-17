@@ -164,19 +164,71 @@ func TestCreateProjectUseCase_RejectsInvalidVersionAndURL(t *testing.T) {
 	}
 }
 
-func TestCreateProjectUseCase_ComposeRejectedEarly(t *testing.T) {
+func TestCreateProjectUseCase_ComposeProject(t *testing.T) {
+	if _, err := exec.LookPath("keytool"); err != nil {
+		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
+	}
+	cfg := config.New()
+	cfg.ProjectDir = t.TempDir()
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.TAMKHome = repoRoot
+	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
+	output, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "ComposeApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
+		Author: "Dev", Password: "secret123", UIFramework: entity.UIFrameworkCompose,
+	})
+	if err != nil {
+		t.Fatalf("compose create failed: %v", err)
+	}
+	if output.Project.UIFramework != entity.UIFrameworkCompose {
+		t.Errorf("UIFramework = %q, want compose", output.Project.UIFramework)
+	}
+	if output.Project.MinSDK != composeMinSDK || output.Project.TargetSDK != composeTargetSDK {
+		t.Errorf("SDK levels = %d/%d, want %d/%d",
+			output.Project.MinSDK, output.Project.TargetSDK, composeMinSDK, composeTargetSDK)
+	}
+	mainActivity := filepath.Join(output.ProjectPath, "src", "main", "kotlin", "com", "dev", "composeapp", "MainActivity.kt")
+	data, err := os.ReadFile(mainActivity)
+	if err != nil {
+		t.Fatalf("MainActivity.kt not created: %v", err)
+	}
+	for _, want := range []string{"ComponentActivity", "setContent", "MaterialTheme", "mutableIntStateOf"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("generated MainActivity.kt missing %q", want)
+		}
+	}
+	manifest, err := os.ReadFile(filepath.Join(output.ProjectPath, "AndroidManifest.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), `android:minSdkVersion="24"`) ||
+		!strings.Contains(string(manifest), `android:targetSdkVersion="36"`) {
+		t.Errorf("compose manifest SDK levels wrong:\n%s", manifest)
+	}
+	// No XML layout in a Compose project.
+	if _, err := os.Stat(filepath.Join(output.ProjectPath, "res", "layout", "activity_main.xml")); !os.IsNotExist(err) {
+		t.Error("compose project got an XML layout it does not use")
+	}
+}
+
+func TestCreateProjectUseCase_ComposeWrongTypeAndFramework(t *testing.T) {
 	cfg := config.New()
 	cfg.ProjectDir = t.TempDir()
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
-	_, err := uc.Execute(context.Background(), CreateProjectInput{
-		Name: "ComposeApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
+	if _, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "WebCompose", Type: entity.ProjectTypeWebApp, Version: "1.0.0",
 		Author: "Dev", UIFramework: entity.UIFrameworkCompose,
-	})
-	if err == nil {
-		t.Fatal("compose create succeeded, want clear unsupported error")
+	}); err == nil {
+		t.Error("compose webapp accepted, want clear error")
 	}
-	if _, statErr := os.Stat(filepath.Join(cfg.ProjectDir, "ComposeApp")); !os.IsNotExist(statErr) {
-		t.Error("compose create left a broken project directory behind")
+	if _, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "BadFramework", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
+		Author: "Dev", UIFramework: "flutter",
+	}); err == nil {
+		t.Error("unknown framework accepted, want clear error")
 	}
 }
 

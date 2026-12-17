@@ -6,6 +6,30 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Added
+
+- **Jetpack Compose**: `tamk create -t ui_apk --framework compose` now
+  generates a real Compose project (ComponentActivity, Material3 theme,
+  stateful counter screen, minSdk 24 / targetSdk 36) and `tamk build`
+  produces signed APK and AAB. AndroidX dependencies are pinned roots
+  (Compose BOM 2026.12.00, activity-compose 1.13.0, lifecycle 2.11.1,
+  core-ktx 1.20.0) resolved transitively from Google Maven and Maven
+  Central with highest-version-wins and dependency-constraint alignment,
+  downloaded over HTTPS with size limits, atomic rename and SHA-256
+  verification when published, then cached under `TAMK_HOME/cache` so
+  later builds work offline. AAR libraries are fully supported:
+  classes, resources (app resources win conflicts), manifest merge
+  (app wins, minSdk raised to the library minimum, `${applicationId}`
+  expanded), per-library R classes, assets, native libraries and
+  consumer keep rules for R8. The Compose compiler plugin comes from
+  the Kotlin distribution, so it always matches kotlinc. The first
+  Compose build also downloads the API 37 `android.jar` the libraries
+  require. `tamk libs install` accepts AAR libraries (e.g.
+  `compose-material3`) with transitive resolution, and installed AARs
+  participate in any project build. A JDK (`javac`) is required for
+  library builds to compile generated R classes.
+
+
 ### 🔒 Security
 
 - **HMR/dev server**: binds `127.0.0.1` only (was all interfaces), rejects
@@ -36,7 +60,7 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   temp file plus atomic rename. SDK extraction reads only `android.jar`
   in-process; zip extraction rejects zip-slip entries and symlinks.
   The library registry is validated (safe path segments, Maven Central
-  HTTPS only) and cyclic dependencies are rejected.
+  or Google Maven HTTPS only) and cyclic dependencies are rejected.
 - **Passwords**: keystore passwords reach `keytool`/`apksigner` through
   the environment instead of argv (visible in `ps`), the secret prompt
   really disables echo, shell history masks `-p` values, and creating a

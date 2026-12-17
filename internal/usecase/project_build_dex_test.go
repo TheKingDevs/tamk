@@ -42,8 +42,6 @@ func TestBuildDexArgsLibrariesAreProgramInputs(t *testing.T) {
 
 func TestDexInputJarsAddsKotlinStdlib(t *testing.T) {
 	home := t.TempDir()
-	cfg := &config.Config{TAMKHome: home}
-	libMgr := NewLibraryManager(cfg)
 
 	// Fake Kotlin distribution: <dist>/bin/kotlinc, <dist>/lib/kotlin-stdlib.jar
 	dist := t.TempDir()
@@ -59,21 +57,18 @@ func TestDexInputJarsAddsKotlinStdlib(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jars := dexInputJars(libMgr, kotlinc)
+	jars := dexInputJars(nil, kotlinc)
 	if len(jars) != 1 || jars[0] != stdlib {
 		t.Fatalf("dexInputJars() = %v, want [%s]", jars, stdlib)
 	}
 
 	// An explicitly installed stdlib wins; no duplicate classes.
-	installed := filepath.Join(home, "libs", "kotlin", "kotlin-stdlib")
-	if err := os.MkdirAll(installed, 0o755); err != nil {
+	installedJar := filepath.Join(home, "kotlin-stdlib-2.5.0.jar")
+	if err := os.WriteFile(installedJar, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(installed, "kotlin-stdlib-1.9.24.jar"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	jars = dexInputJars(libMgr, kotlinc)
-	if len(jars) != 1 || !strings.Contains(jars[0], "kotlin-stdlib-1.9.24.jar") {
+	jars = dexInputJars([]string{installedJar}, kotlinc)
+	if len(jars) != 1 || !strings.Contains(jars[0], "kotlin-stdlib-2.5.0.jar") {
 		t.Fatalf("dexInputJars() with installed stdlib = %v, want only the installed jar", jars)
 	}
 }
@@ -106,8 +101,11 @@ func TestCheckBuildableConsoleAndCompose(t *testing.T) {
 	}
 
 	compose := &entity.Project{Type: entity.ProjectTypeUIAPK, UIFramework: entity.UIFrameworkCompose}
-	if err := checkBuildable(compose, dir); err == nil || !strings.Contains(err.Error(), "not supported yet") {
-		t.Errorf("compose build error = %v, want clear unsupported message", err)
+	if err := checkBuildable(compose, dir); err != nil {
+		t.Errorf("compose project rejected for build: %v", err)
+	}
+	if !isComposeProject(compose, dir) {
+		t.Error("isComposeProject(compose) = false")
 	}
 
 	// Legacy compose project: framework not recorded, sources give it away.
@@ -120,8 +118,11 @@ func TestCheckBuildableConsoleAndCompose(t *testing.T) {
 		[]byte("import androidx.compose.runtime.Composable\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkBuildable(legacy, dir); err == nil {
-		t.Error("legacy compose project accepted for build, want unsupported error")
+	if err := checkBuildable(legacy, dir); err != nil {
+		t.Errorf("legacy compose project rejected for build: %v", err)
+	}
+	if !isComposeProject(legacy, dir) {
+		t.Error("isComposeProject(legacy compose sources) = false")
 	}
 }
 

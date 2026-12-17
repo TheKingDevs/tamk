@@ -110,7 +110,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	cmd.Flags().StringVarP(&author, "author", "a", "Developer", "Author name")
 	cmd.Flags().StringVar(&webURL, "url", "file:///android_asset/index.html", "WebApp URL (for webapp type)")
 	cmd.Flags().StringVar(&webMode, "web-mode", "internal", "Web content mode: internal, external")
-	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml (compose not yet supported)")
+	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose")
 
 	return cmd
 }
@@ -130,9 +130,6 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 			if project, err := projRepo.Load(ctx, cwd); err == nil {
 				if project.Type == entity.ProjectTypeConsole {
 					return fmt.Errorf("console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'")
-				}
-				if project.UIFramework == entity.UIFrameworkCompose {
-					return usecase.ErrComposeUnsupported
 				}
 			}
 
