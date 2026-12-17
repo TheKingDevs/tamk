@@ -32,6 +32,30 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### 🔒 Security
 
+- **Hardened distribution builds by default**: `tamk build` now always
+  produces an obfuscated release APK/AAB — R8 in full mode (code and
+  resource shrinking, aggressive renaming with an illegible dictionary,
+  debug metadata stripped from the DEX, `Log.v/d/i` compiled out),
+  aapt2 resource-path shortening and name collapsing, and a hardened
+  manifest (`debuggable=false` and `allowBackup=false` forced, no
+  cleartext by default, backup/extraction rules, network security
+  config, `extractNativeLibs=false`) applied even to projects created
+  before this change. A generated runtime check verifies the APK is
+  still signed with the build keystore's certificate and stops with a
+  generic message when a modified copy is re-signed with another key.
+  Mapping/seeds/usage land in `build/outputs/mapping/release/`, never
+  inside the package (the build fails if they ever appear there).
+  `--debug` is the explicit opt-out for a debuggable, unobfuscated
+  `-debug.apk`; `--optimize` is now a documented no-op alias, since
+  optimizing is no longer optional. Project `proguard-rules.pro` and
+  `resources.cfg` files are honored as escape hatches. This raises the
+  cost of decompilation and detects re-signing; it does not make
+  reverse engineering impossible. See
+  [SECURITY_HARDENING.md](SECURITY_HARDENING.md).
+- **WebApp template**: external WebApps get no WebView file access,
+  file-URL/universal access is off in both modes, WebView debugging is
+  explicitly disabled, and the refresh receiver is not exported.
+
 - **HMR/dev server**: binds `127.0.0.1` only (was all interfaces), rejects
   non-local WebSocket origins, caps clients and message size, uses
   read/write deadlines, and broadcasts no longer block on a slow client.

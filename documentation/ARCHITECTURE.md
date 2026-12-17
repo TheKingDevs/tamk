@@ -97,7 +97,7 @@ sequenceDiagram
     participant BR as BuildRepository
     participant AP as AAPT2
     participant KT as kotlinc
-    participant D8 as D8
+    participant D8 as R8 (D8 only with --debug)
     participant ZIP as zipalign
     participant AS as apksigner
     
@@ -111,11 +111,11 @@ sequenceDiagram
         BUC->>BR: CompileResources()
         BR->>AP: aapt2 compile --dir res
         AP-->>BR: res.zip
-        BR->>AP: aapt2 link -I sdk -o app.apk res.zip
+        BR->>AP: aapt2 link --proto-format --non-final-ids -I sdk res.zip (hardened manifest)
         AP-->>BR: app.apk
         BR->>KT: kotlinc src -cp sdk -d obj/
         KT-->>BR: .class files
-        BR->>D8: d8 --lib sdk *.class
+        BR->>D8: r8 --release --pg-conf rules --android-resources linked-proto shrunk-proto *.class
         D8-->>BR: classes.dex
         BR->>BR: zip -j app.apk classes.dex
         BR->>ZIP: zipalign -f 4 app.apk app-unsigned.apk

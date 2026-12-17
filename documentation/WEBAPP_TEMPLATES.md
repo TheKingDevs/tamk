@@ -17,11 +17,11 @@ Código-fonte completo de todos os templates em `templates/webapp/`.
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="{{NAME}}"
         android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         android:roundIcon="@mipmap/ic_launcher_round">
         
         <activity
@@ -40,7 +40,7 @@ Código-fonte completo de todos os templates em `templates/webapp/`.
 
 **Destaques:**
 - `INTERNET` — essencial para WebView carregar conteúdo
-- `usesCleartextTraffic` — permite HTTP (considere remover em produção)
+- `usesCleartextTraffic="false"` — HTTP cleartext bloqueado; use HTTPS (o build de distribuição mantém uma exceção explícita apenas com aviso)
 - `configChanges` — evita recriação da activity na rotação
 
 ---
@@ -194,7 +194,7 @@ class MainActivity : Activity() {
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

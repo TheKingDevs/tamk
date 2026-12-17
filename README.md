@@ -31,6 +31,7 @@ T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvol
 | **Hot Module Replacement** | Bridge JS inline + file watcher + assets rebuild |
 | **Build Incremental** | Atualizacao rapida de assets sem rebuild completo |
 | **Assinatura Segura** | Keystore privada por projeto + validacao de senha inline |
+| **Build de Distribuicao Endurecido** | Padrao em todo `tamk build`: R8 modo completo (encolhimento, ofuscacao, sem metadados de debug), encolhimento de recursos, manifesto endurecido e verificacao de assinatura em runtime; `--debug` explicito para depurar. Detalhes e limites reais em [documentation/SECURITY_HARDENING.md](documentation/SECURITY_HARDENING.md) |
 | **Cache Inteligente** | Build pulado se nada mudou (hash SHA-256) |
 | **ADB Integration** | Push de assets e broadcast via ADB |
 | **Template Engine** | Arquivos `.tmpl` com placeholders — customizacao sem alterar o nucleo |
@@ -116,17 +117,22 @@ tamk create
 
 ## Pipeline de Build
 
-### Completo (`tamk build`)
+### Completo (`tamk build`, distribuicao endurecida por padrao)
 
-1. **Validacao** — SDK existe, senha valida (min 6 chars)
-2. **Hash Check** — SHA-256 dos fontes vs `.build_cache`
-3. **AAPT2 Compile** — `aapt2 compile --dir res -o res.zip`
-4. **AAPT2 Link** — `aapt2 link -I android.jar --manifest AndroidManifest.xml -o app.apk`
-5. **Kotlin Compile** — `kotlinc src gen/ -cp android.jar -d obj/`
-6. **D8 DEX** — `d8 --lib android.jar --release --output . *.class`
-7. **Zipalign** — `zipalign -f 4 app.apk app-unsigned.apk`
-8. **Assinatura** — `apksigner sign --ks keystore --out app-final.apk`
-9. **Cleanup** — Remove temporarios, salva `.build_cache`
+1. **Validacao** — SDK existe, senha valida (min 6 chars), certificado da keystore lido para a verificacao de assinatura
+2. **Hash Check** — SHA-256 dos fontes + modo + assinante vs `.build_cache`
+3. **Manifesto endurecido** — merge com bibliotecas + `debuggable=false`, `allowBackup=false`, sem cleartext, regras de backup/rede e provedor de verificacao de assinatura (o manifesto do projeto nao e editado)
+4. **AAPT2 Compile/Link** — recursos em formato proto, com regras keep geradas do manifesto/layouts
+5. **Kotlin Compile** — `kotlinc src gen/ -cp android.jar -d obj/` sem SMAP/assertions de parametro
+6. **R8 DEX (modo completo)** — encolhimento de codigo e de recursos, ofuscacao agressiva, mapping em `build/outputs/mapping/release/` (nunca dentro do pacote), debug info removido do DEX
+7. **AAPT2 Optimize** — caminhos de recurso encurtados e nomes colapsados
+8. **Zipalign** — `zipalign -f -p 4 app.apk app-unsigned.apk`
+9. **Assinatura** — `apksigner sign --ks keystore` + conferencia do certificado assinado contra o embutido
+10. **Cleanup** — Remove temporarios, salva `.build_cache`
+
+Com `--debug`, o pipeline troca R8 por D8 depuravel, sem ofuscacao nem
+verificacao de assinatura, e gera `<app>-<versao>-debug.apk` — so para
+o seu aparelho, nunca para distribuir.
 
 ### Incremental (Dev Mode)
 
