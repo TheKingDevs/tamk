@@ -202,3 +202,29 @@ func TestHMRServer_NoClients(t *testing.T) {
 	srv.SendJSUpdate("/tmp/test.js")
 	srv.SendHTMLUpdate("/tmp/index.html")
 }
+
+func TestCheckLocalOrigin(t *testing.T) {
+	cases := []struct {
+		origin string
+		want   bool
+	}{
+		{"", true},
+		{"null", true},
+		{"file://", true},
+		{"http://localhost:8080", true},
+		{"http://127.0.0.1:8080", true},
+		{"http://[::1]:8080", true},
+		{"https://evil.example.com", false},
+		{"http://192.168.0.10:8080", false},
+		{"http://localhost.evil.com", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		if got := checkLocalOrigin(req); got != tc.want {
+			t.Errorf("checkLocalOrigin(%q) = %v, want %v", tc.origin, got, tc.want)
+		}
+	}
+}

@@ -10,8 +10,6 @@ func TestNewProjectName_Valid(t *testing.T) {
 		{"MyApp", "MyApp"},
 		{"hello-world", "hello-world"},
 		{"test_app", "test_app"},
-		{"  spaces  ", "spaces"},
-		{"-leading", "leading"},
 	}
 
 	for _, tt := range tests {
@@ -37,6 +35,12 @@ func TestNewProjectName_Invalid(t *testing.T) {
 		{"", "empty"},
 		{"android", "reserved"},
 		{"COM", "reserved (case insensitive)"},
+		{"../../victim", "path traversal"},
+		{"..", "dotdot"},
+		{"a/b", "slash"},
+		{"a b", "space"},
+		{"-leading", "leading dash"},
+		{`a"b`, "quote"},
 	}
 
 	for _, tt := range tests {

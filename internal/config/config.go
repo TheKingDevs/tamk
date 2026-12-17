@@ -210,10 +210,26 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) DetectPackageName(author, name string) string {
-	author = strings.ToLower(strings.TrimSpace(author))
-	name = strings.ToLower(strings.TrimSpace(name))
-	replacer := strings.NewReplacer("-", "", "_", "", " ", "")
-	return "com." + replacer.Replace(author) + "." + replacer.Replace(name)
+	return "com." + packageSegment(author, "dev") + "." + packageSegment(name, "app")
+}
+
+// packageSegment reduces a free-form string to a valid package segment:
+// lowercase ASCII letters/digits only, starting with a letter.
+func packageSegment(s, fallback string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	seg := b.String()
+	if seg == "" {
+		return fallback
+	}
+	if seg[0] >= '0' && seg[0] <= '9' {
+		seg = "a" + seg
+	}
+	return seg
 }
 
 func SecurePath(base string, parts ...string) string {
@@ -221,8 +237,9 @@ func SecurePath(base string, parts ...string) string {
 	p := filepath.Join(elem...)
 	p = filepath.Clean(p)
 
-	if !strings.HasPrefix(p, filepath.Clean(base)) {
-		return filepath.Clean(base)
+	cleanBase := filepath.Clean(base)
+	if p != cleanBase && !strings.HasPrefix(p, cleanBase+string(os.PathSeparator)) {
+		return cleanBase
 	}
 	return p
 }

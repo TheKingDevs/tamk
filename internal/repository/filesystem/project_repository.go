@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
+	"github.com/TheKingDevs/tamk/internal/domain/valueobject"
 )
 
 type ProjectRepository struct{}
@@ -67,6 +68,20 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 	var cfg projectConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
+	}
+
+	// A cloned project's tamk.config is untrusted input: name and package
+	// become file paths and generated Kotlin, so validate before use.
+	if _, err := valueobject.NewProjectName(cfg.Name); err != nil {
+		return nil, fmt.Errorf("invalid project config: %w", err)
+	}
+	if _, err := valueobject.NewPackageName(cfg.PackageName); err != nil {
+		return nil, fmt.Errorf("invalid project config: %w", err)
+	}
+	if cfg.Version != "" {
+		if _, err := valueobject.ParseVersion(cfg.Version); err != nil {
+			return nil, fmt.Errorf("invalid project config: %w", err)
+		}
 	}
 
 	project := &entity.Project{

@@ -26,6 +26,7 @@ type DevModeUseCase struct {
 	projRepo repository.ProjectRepository
 	watcher  *watcher.Watcher
 	hmr      *HMRServer
+	hmrSrv   *http.Server
 
 	password      string
 	projectPath   string
@@ -81,23 +82,32 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 
 	uc.watcher = watcher.New(uc.onFileChanged, 500*time.Millisecond)
 	if err := uc.watcher.Start(uc.assetsDir); err != nil {
+		uc.restoreBackup()
 		return fmt.Errorf("failed to start file watcher: %w", err)
 	}
 
 	uc.hmr = NewHMRServer(uc.assetsDir)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", uc.hmr.HandleWebSocket)
-	listener, err := net.Listen("tcp", ":8765")
+	// Loopback only: the bridge connects to ws://localhost:8765, so binding
+	// every interface would only expose project paths to the LAN.
+	listener, err := net.Listen("tcp", "127.0.0.1:8765")
 	if err != nil {
 		logger.Warn(fmt.Sprintf("HMR WebSocket server failed to start: %v", err))
 	} else {
+		uc.hmrSrv = &http.Server{
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    1 << 20,
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
 					logger.Error(fmt.Sprintf("HMR server panicked: %v", r))
 				}
 			}()
-			if err := http.Serve(listener, mux); err != nil && err != http.ErrServerClosed {
+			if err := uc.hmrSrv.Serve(listener); err != nil && err != http.ErrServerClosed {
 				logger.Debug(fmt.Sprintf("HMR server stopped: %v", err))
 			}
 		}()
@@ -114,6 +124,15 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 func (uc *DevModeUseCase) Stop(ctx context.Context) {
 	if uc.watcher != nil {
 		uc.watcher.Stop()
+		uc.watcher = nil
+	}
+	if uc.hmrSrv != nil {
+		_ = uc.hmrSrv.Close()
+		uc.hmrSrv = nil
+	}
+	if uc.hmr != nil {
+		uc.hmr.Close()
+		uc.hmr = nil
 	}
 	uc.restoreBackup()
 	logger.Info("Dev mode stopped")
@@ -205,8 +224,18 @@ func (uc *DevModeUseCase) injectDevBridge() error {
 		return fmt.Errorf("index.html not found: %w", err)
 	}
 
+	if strings.Contains(string(data), "ws://localhost:8765") {
+		// Bridge already injected (previous run died before restoring).
+		// Keep the existing backup untouched so restore still works.
+		uc.backupPath = indexPath + ".tamk_backup"
+		uc.devBridgeInjected = true
+		return nil
+	}
+
 	uc.backupPath = indexPath + ".tamk_backup"
-	os.WriteFile(uc.backupPath, data, 0o644)
+	if err := os.WriteFile(uc.backupPath, data, 0o644); err != nil {
+		return fmt.Errorf("failed to back up index.html: %w", err)
+	}
 
 	bridgeScript := `<script>
 (function() {
@@ -233,7 +262,10 @@ func (uc *DevModeUseCase) injectDevBridge() error {
 		content += bridgeScript
 	}
 
-	os.WriteFile(indexPath, []byte(content), 0o644)
+	if err := os.WriteFile(indexPath, []byte(content), 0o644); err != nil {
+		_ = os.Remove(uc.backupPath)
+		return fmt.Errorf("failed to write index.html: %w", err)
+	}
 	uc.devBridgeInjected = true
 
 	return nil
@@ -252,9 +284,18 @@ func (uc *DevModeUseCase) restoreBackup() {
 
 	if _, err := os.Stat(backup); err == nil {
 		indexPath := filepath.Join(assets, "index.html")
-		data, _ := os.ReadFile(backup)
-		os.WriteFile(indexPath, data, 0o644)
-		os.Remove(backup)
+		data, err := os.ReadFile(backup)
+		if err != nil {
+			// Never overwrite index.html with empty data, and keep the
+			// backup so the user can restore it by hand.
+			logger.Error(fmt.Sprintf("Failed to read index.html backup, keeping it at %s: %v", backup, err))
+			return
+		}
+		if err := os.WriteFile(indexPath, data, 0o644); err != nil {
+			logger.Error(fmt.Sprintf("Failed to restore index.html, backup kept at %s: %v", backup, err))
+			return
+		}
+		_ = os.Remove(backup)
 		uc.mu.Lock()
 		uc.devBridgeInjected = false
 		uc.mu.Unlock()

@@ -105,3 +105,55 @@ func TestCreateProjectUseCase_Duplicate(t *testing.T) {
 		t.Error("expected error for duplicate project")
 	}
 }
+
+func TestCreateProjectUseCase_RejectsTraversalName(t *testing.T) {
+	cfg := config.New()
+	cfg.ProjectDir = t.TempDir()
+	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
+	for _, name := range []string{"../../victim", "..", "a/b", "a b", ".hidden"} {
+		if _, err := uc.Execute(context.Background(), CreateProjectInput{
+			Name: name, Type: entity.ProjectTypeConsole, Version: "1.0.0", Author: "Test",
+		}); err == nil {
+			t.Errorf("Execute(%q) succeeded, want validation error", name)
+		}
+	}
+}
+
+func TestCreateProjectUseCase_RefusesNonEmptyDestination(t *testing.T) {
+	cfg := config.New()
+	cfg.ProjectDir = t.TempDir()
+	existing := filepath.Join(cfg.ProjectDir, "Existing")
+	if err := os.MkdirAll(existing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(existing, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
+	if _, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "Existing", Type: entity.ProjectTypeConsole, Version: "1.0.0", Author: "Test",
+	}); err == nil {
+		t.Fatal("Execute into non-empty directory succeeded, want error")
+	}
+	data, err := os.ReadFile(filepath.Join(existing, "keep.txt"))
+	if err != nil || string(data) != "keep" {
+		t.Errorf("existing file modified: %q, %v", data, err)
+	}
+}
+
+func TestCreateProjectUseCase_RejectsInvalidVersionAndURL(t *testing.T) {
+	cfg := config.New()
+	cfg.ProjectDir = t.TempDir()
+	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
+	if _, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "GoodName", Type: entity.ProjectTypeConsole, Version: `1" android:debuggable="true`, Author: "Test",
+	}); err == nil {
+		t.Error("invalid version accepted")
+	}
+	if _, err := uc.Execute(context.Background(), CreateProjectInput{
+		Name: "GoodName", Type: entity.ProjectTypeWebApp, Version: "1.0.0", Author: "Test",
+		WebURL: "javascript:alert(1)", WebMode: entity.WebContentExternal,
+	}); err == nil {
+		t.Error("javascript: URL accepted")
+	}
+}

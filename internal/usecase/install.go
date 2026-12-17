@@ -2,11 +2,16 @@ package usecase
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"html/template"
+	"mime"
 	"net"
 	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/TheKingDevs/tamk/pkg/logger"
 	"github.com/TheKingDevs/tamk/pkg/qrcode"
@@ -33,32 +38,46 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
+		logger.Warn(fmt.Sprintf("Port %d unavailable (%v), using a random port", port, err))
 		listener, err = net.Listen("tcp", ":0")
 		if err != nil {
 			return nil, fmt.Errorf("failed to listen: %w", err)
 		}
 	}
 
+	// The server binds the LAN so the phone can reach it, so the QR code
+	// carries a random token and every request must present it. Without
+	// this, anyone on the network could download the APK.
+	tokenBytes := make([]byte, 16)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return nil, fmt.Errorf("failed to generate install token: %w", err)
+	}
+	token := hex.EncodeToString(tokenBytes)
+
 	actualPort := listener.Addr().(*net.TCPAddr).Port
 	serveDir := filepath.Dir(apkPath)
 	apkName := filepath.Base(apkPath)
 
 	localIP := getLocalIP()
-	url := fmt.Sprintf("http://localhost:%d", actualPort)
+	url := fmt.Sprintf("http://localhost:%d/?t=%s", actualPort, token)
 	if localIP != "" {
-		url = fmt.Sprintf("http://%s:%d", localIP, actualPort)
+		url = fmt.Sprintf("http://%s:%d/?t=%s", localIP, actualPort, token)
 	}
 
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("t")), []byte(token)) != 1 {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if r.URL.Path == "/" {
-			renderInstallPage(w, apkName, url, actualPort)
+			renderInstallPage(w, apkName, url, token)
 			return
 		}
 		if r.URL.Path == "/"+apkName {
 			w.Header().Set("Content-Type", "application/vnd.android.package-archive")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, apkName))
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": apkName}))
 			http.ServeFile(w, r, apkPath)
 			return
 		}
@@ -66,7 +85,10 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 	})
 
 	server := &http.Server{
-		Handler: mux,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
@@ -76,7 +98,9 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 			}
 		}()
 		<-ctx.Done()
-		server.Close()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
 	}()
 
 	go func() {
@@ -114,7 +138,7 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 	}, nil
 }
 
-func renderInstallPage(w http.ResponseWriter, apkName, url string, port int) {
+func renderInstallPage(w http.ResponseWriter, apkName, url, token string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 
 	page := `<!DOCTYPE html>
@@ -156,7 +180,7 @@ func renderInstallPage(w http.ResponseWriter, apkName, url string, port int) {
   <div class="apk-icon">📦</div>
   <h1>APK Ready</h1>
   <p>{{.APK}}</p>
-  <a class="button" href="/{{.APK}}" download>Download</a>
+  <a class="button" href="/{{.APK}}?t={{.Token}}" download>Download</a>
   <div class="url">
     or open this URL on your device:<br>
     <code>{{.URL}}</code>
@@ -170,7 +194,9 @@ func renderInstallPage(w http.ResponseWriter, apkName, url string, port int) {
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
 	}
-	tmpl.Execute(w, map[string]any{"APK": apkName, "URL": url, "Port": port})
+	if err := tmpl.Execute(w, map[string]any{"APK": apkName, "URL": url, "Token": token}); err != nil {
+		logger.Debug(fmt.Sprintf("Install page render failed: %v", err))
+	}
 }
 
 func getLocalIP() string {

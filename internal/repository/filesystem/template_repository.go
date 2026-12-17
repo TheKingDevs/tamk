@@ -26,6 +26,9 @@ func (r *TemplateRepository) LoadTemplate(ctx context.Context, name string) (str
 }
 
 func (r *TemplateRepository) LoadTemplateForType(ctx context.Context, projectType, name string) (string, error) {
+	if strings.Contains(name, "..") || filepath.IsAbs(name) {
+		return "", fmt.Errorf("invalid template name %q", name)
+	}
 	key := projectType + ":" + name
 	if cached, ok := r.cache.Load(key); ok {
 		return cached.(string), nil
@@ -78,14 +81,51 @@ func (r *TemplateRepository) LoadTemplateWithFallback(ctx context.Context, name,
 }
 
 func (r *TemplateRepository) ApplyPlaceholders(content string, placeholders map[string]string) string {
+	return r.ApplyPlaceholdersFor("", content, placeholders)
+}
+
+// ApplyPlaceholdersFor substitutes placeholders in a single pass (a value
+// containing "{{OTHER}}" is never re-expanded) and escapes free-form values
+// for the destination file type, so an author or URL cannot break out of a
+// Kotlin/JS string, an XML attribute, or an HTML title.
+func (r *TemplateRepository) ApplyPlaceholdersFor(destPath, content string, placeholders map[string]string) string {
+	pairs := make([]string, 0, len(placeholders)*2)
 	for key, val := range placeholders {
-		content = strings.ReplaceAll(content, "{{"+key+"}}", val)
+		pairs = append(pairs, "{{"+key+"}}", escapePlaceholder(destPath, key, val))
 	}
-	return content
+	return strings.NewReplacer(pairs...).Replace(content)
+}
+
+func escapePlaceholder(destPath, key, val string) string {
+	// Validated identifiers need no escaping and must stay literal
+	// (e.g. PACKAGE in a `package` declaration).
+	switch key {
+	case "PACKAGE", "NAME", "VERSION", "DEV_MODE", "MIN_SDK", "TARGET_SDK", "DEV_PORT", "TAMK_VERSION":
+		return val
+	}
+	switch strings.ToLower(filepath.Ext(destPath)) {
+	case ".kt", ".kts":
+		r := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "$", "\\$", "\n", "\\n", "\r", "\\r")
+		return r.Replace(val)
+	case ".js":
+		r := strings.NewReplacer("\\", "\\\\", "'", "\\'", "\n", "\\n", "\r", "\\r", "</", "<\\/")
+		return r.Replace(val)
+	case ".xml":
+		r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
+		return r.Replace(val)
+	case ".html", ".htm":
+		r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+		return r.Replace(val)
+	default:
+		return val
+	}
 }
 
 func (r *TemplateRepository) WriteTemplate(ctx context.Context, projectPath, destPath, content string) error {
-	fullPath := filepath.Join(projectPath, destPath)
+	fullPath := config.SecurePath(projectPath, destPath)
+	if fullPath == filepath.Clean(projectPath) {
+		return fmt.Errorf("invalid template destination %q", destPath)
+	}
 	dir := filepath.Dir(fullPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("failed to create directory %s: %w", dir, err)

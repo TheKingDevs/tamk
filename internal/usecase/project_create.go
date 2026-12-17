@@ -4,14 +4,17 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	"github.com/TheKingDevs/tamk/internal/domain/repository"
+	"github.com/TheKingDevs/tamk/internal/domain/valueobject"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
@@ -50,13 +53,56 @@ type CreateProjectOutput struct {
 }
 
 func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProjectInput) (*CreateProjectOutput, error) {
+	// Validate every free-form input at this single entry point. The name
+	// becomes a directory, name/author/version/URL are embedded in
+	// generated Kotlin/XML/JS, and the author lands in the keystore DN.
+	if _, err := valueobject.NewProjectName(input.Name); err != nil {
+		return nil, err
+	}
+	if input.Version == "" {
+		input.Version = "1.0.0"
+	}
+	if _, err := valueobject.ParseVersion(input.Version); err != nil {
+		return nil, err
+	}
+	input.Author = strings.TrimSpace(input.Author)
+	if input.Author == "" {
+		input.Author = "TAMK"
+	}
+	if len(input.Author) > 100 || strings.ContainsFunc(input.Author, unicode.IsControl) {
+		return nil, fmt.Errorf("invalid author: at most 100 characters, no control characters")
+	}
+	if input.WebURL != "" && !strings.HasPrefix(input.WebURL, "file://") {
+		u, err := url.Parse(input.WebURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("invalid web URL %q: must be an http(s) URL", input.WebURL)
+		}
+	}
+
 	projectPath := uc.cfg.GetProjectDir(input.Name)
 
 	if uc.projRepo.Exists(ctx, projectPath) {
 		return nil, fmt.Errorf("project '%s' already exists at %s", input.Name, projectPath)
 	}
+	if info, err := os.Lstat(projectPath); err == nil {
+		// Refuse to write into a pre-existing non-empty directory or
+		// through a symlink: creation must never overwrite other files.
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return nil, fmt.Errorf("destination %s already exists and is not a directory", projectPath)
+		}
+		entries, err := os.ReadDir(projectPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to inspect destination %s: %w", projectPath, err)
+		}
+		if len(entries) > 0 {
+			return nil, fmt.Errorf("destination %s already exists and is not empty", projectPath)
+		}
+	}
 
 	packageName := uc.cfg.DetectPackageName(input.Author, input.Name)
+	if _, err := valueobject.NewPackageName(packageName); err != nil {
+		return nil, err
+	}
 
 	project := &entity.Project{
 		Name:        input.Name,
@@ -192,12 +238,11 @@ func (uc *CreateProjectUseCase) processMappings(
 			return fmt.Errorf("required template %s not found: %w", m.Template, err)
 		}
 
-		content := uc.tmplRepo.ApplyPlaceholders(tmplContent, placeholders)
-
 		dest := m.Dest
 		if strings.HasPrefix(dest, "src/main/kotlin/") {
 			dest = "src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/") + "/MainActivity.kt"
 		}
+		content := uc.tmplRepo.ApplyPlaceholdersFor(dest, tmplContent, placeholders)
 
 		if err := uc.tmplRepo.WriteTemplate(ctx, projectPath, dest, content); err != nil {
 			return fmt.Errorf("failed to write %s: %w", dest, err)
@@ -226,7 +271,7 @@ func (uc *CreateProjectUseCase) createConsoleStructure(ctx context.Context, proj
 }
 `
 	}
-	content := uc.tmplRepo.ApplyPlaceholders(tmplContent, placeholders)
+	content := uc.tmplRepo.ApplyPlaceholdersFor("src/Main.kt", tmplContent, placeholders)
 
 	return uc.tmplRepo.WriteTemplate(ctx, projectPath, "src/Main.kt", content)
 }
@@ -258,7 +303,10 @@ func (uc *CreateProjectUseCase) makePlaceholders(project *entity.Project, input 
 
 func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *entity.Project, projectPath, password string) error {
 	secretDir := filepath.Join(projectPath, "secret")
-	os.MkdirAll(secretDir, 0o755)
+	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+		return fmt.Errorf("failed to create secret directory: %w", err)
+	}
+	_ = os.Chmod(secretDir, 0o700)
 
 	keystorePath := filepath.Join(secretDir, "project.keystore")
 
@@ -272,7 +320,7 @@ func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *e
 		"-storepass", password,
 		"-keypass", password,
 		"-dname", fmt.Sprintf("CN=%s, OU=TAMK, O=TAMK, L=Unknown, ST=Unknown, C=UN",
-			project.Author),
+			escapeDNValue(project.Author)),
 	}
 
 	cmd := exec.CommandContext(ctx, "keytool", args...)
@@ -289,4 +337,14 @@ func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *e
 
 	logger.Success("Keystore generated in " + keystorePath)
 	return nil
+}
+
+// escapeDNValue escapes X.500 DN special characters so an author name
+// cannot inject extra DN fields into the keystore certificate.
+func escapeDNValue(v string) string {
+	r := strings.NewReplacer(
+		`\`, `\\`, ",", `\,`, "=", `\=`, "+", `\+`,
+		"<", `\<`, ">", `\>`, "#", `\#`, ";", `\;`, `"`, `\"`,
+	)
+	return r.Replace(v)
 }

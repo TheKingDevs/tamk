@@ -3,10 +3,13 @@ package usecase
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/TheKingDevs/tamk/pkg/logger"
 	"github.com/gorilla/websocket"
@@ -28,17 +31,53 @@ func NewHMRServer(assetsDir string) *HMRServer {
 		clients:   make(map[*websocket.Conn]bool),
 		assetsDir: assetsDir,
 		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
+			CheckOrigin: checkLocalOrigin,
 		},
 	}
 }
 
+// checkLocalOrigin only accepts connections from the local machine: no
+// Origin header (native clients), a file:// page, or an http(s) origin whose
+// host is loopback. The HMR bridge connects from the app WebView or a local
+// browser; a random website must not be able to open this socket.
+func checkLocalOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || origin == "null" || strings.HasPrefix(origin, "file://") {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+const maxHMRClients = 32
+
 func (s *HMRServer) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	full := len(s.clients) >= maxHMRClients
+	s.mu.RUnlock()
+	if full {
+		http.Error(w, "too many HMR clients", http.StatusServiceUnavailable)
+		return
+	}
+
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		logger.Error(fmt.Sprintf("WebSocket upgrade failed: %v", err))
 		return
 	}
+	conn.SetReadLimit(4096)
+	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	})
 
 	s.mu.Lock()
 	s.clients[conn] = true
@@ -104,14 +143,23 @@ func (s *HMRServer) broadcast(msg any) {
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	// Snapshot under the lock, write outside it: one slow or dead client
+	// must not block registration, ClientCount, or the file watcher.
+	s.mu.RLock()
+	clients := make([]*websocket.Conn, 0, len(s.clients))
 	for conn := range s.clients {
+		clients = append(clients, conn)
+	}
+	s.mu.RUnlock()
+
+	for _, conn := range clients {
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
 			logger.Debug(fmt.Sprintf("HMR send failed: %v", err))
 			conn.Close()
+			s.mu.Lock()
 			delete(s.clients, conn)
+			s.mu.Unlock()
 		}
 	}
 }
@@ -133,5 +181,19 @@ func (s *HMRServer) OnFileChanged(path string) {
 		s.SendHTMLUpdate(path)
 	default:
 		s.SendReload()
+	}
+}
+
+// Close disconnects every client.
+func (s *HMRServer) Close() {
+	s.mu.Lock()
+	clients := make([]*websocket.Conn, 0, len(s.clients))
+	for conn := range s.clients {
+		clients = append(clients, conn)
+		delete(s.clients, conn)
+	}
+	s.mu.Unlock()
+	for _, conn := range clients {
+		_ = conn.Close()
 	}
 }
