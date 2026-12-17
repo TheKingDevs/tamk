@@ -6,6 +6,15 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Fixed
+
+- **Manifest merge kept every library meta-data**: when several
+  libraries declare the same component (for example the shared
+  startup provider), the merge now folds their children together
+  instead of keeping only the first declaration whole. Dropping the
+  later declarations lost their meta-data entries and crashed
+  Compose apps at startup; verified on an emulator.
+
 ### Added
 
 - **Jetpack Compose**: `tamk create -t ui_apk --framework compose` now
