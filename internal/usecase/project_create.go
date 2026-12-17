@@ -317,13 +317,14 @@ func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *e
 		"-keyalg", "RSA",
 		"-keysize", "2048",
 		"-validity", "10000",
-		"-storepass", password,
-		"-keypass", password,
+		"-storepass:env", "TAMK_KS_PASS",
+		"-keypass:env", "TAMK_KS_PASS",
 		"-dname", fmt.Sprintf("CN=%s, OU=TAMK, O=TAMK, L=Unknown, ST=Unknown, C=UN",
 			escapeDNValue(project.Author)),
 	}
 
 	cmd := exec.CommandContext(ctx, "keytool", args...)
+	cmd.Env = append(os.Environ(), "TAMK_KS_PASS="+password)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 

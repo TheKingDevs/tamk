@@ -1,16 +1,18 @@
 package usecase
 
 import (
+	"archive/zip"
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/tools"
+	"github.com/TheKingDevs/tamk/pkg/download"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
@@ -112,54 +114,53 @@ func (uc *SetupEnvironmentUseCase) downloadSDK(ctx context.Context) error {
 	}
 
 	logger.Info("Downloading Android SDK...")
-
 	zipPath := filepath.Join(filepath.Dir(uc.cfg.SDKPath), sdkZipName)
-
-	req, err := http.NewRequestWithContext(ctx, "GET", sdkURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
+	if err := download.ToFile(ctx, sdkURL, zipPath, 512<<20); err != nil {
 		return fmt.Errorf("failed to download SDK: %w", err)
 	}
-	defer resp.Body.Close()
+	defer os.Remove(zipPath)
 
-	out, err := os.Create(zipPath)
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
-	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		return fmt.Errorf("failed to write SDK zip: %w", err)
-	}
-	out.Close()
-
+	// Extract only android.jar, in-process: no external unzip, no
+	// zip-slip surface, and nothing else from the archive hits the disk.
 	logger.Info("Extracting SDK...")
-	extractDir := filepath.Dir(uc.cfg.SDKPath)
-	unzipCmd := exec.CommandContext(ctx, "unzip", "-o", zipPath, "-d", extractDir)
-	if outBytes, err := unzipCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to extract SDK: %s: %w", string(outBytes), err)
+	reader, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("failed to open SDK zip: %w", err)
 	}
+	defer reader.Close()
 
-	// Find and move android.jar from extracted subdirectory
-	entries, _ := os.ReadDir(extractDir)
-	for _, entry := range entries {
-		if entry.IsDir() {
-			jarPath := filepath.Join(extractDir, entry.Name(), "android.jar")
-			if _, err := os.Stat(jarPath); err == nil {
-				os.Rename(jarPath, uc.cfg.SDKPath)
-				os.RemoveAll(filepath.Join(extractDir, entry.Name()))
-				break
-			}
+	for _, f := range reader.File {
+		if filepath.Base(f.Name) != "android.jar" || strings.Contains(f.Name, "..") {
+			continue
 		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		tmp, err := os.CreateTemp(filepath.Dir(uc.cfg.SDKPath), ".android-jar-*")
+		if err != nil {
+			rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(tmp, io.LimitReader(rc, 512<<20))
+		rc.Close()
+		closeErr := tmp.Close()
+		if copyErr != nil {
+			os.Remove(tmp.Name())
+			return copyErr
+		}
+		if closeErr != nil {
+			os.Remove(tmp.Name())
+			return closeErr
+		}
+		if err := os.Rename(tmp.Name(), uc.cfg.SDKPath); err != nil {
+			os.Remove(tmp.Name())
+			return err
+		}
+		logger.Success("SDK downloaded and extracted")
+		return nil
 	}
-
-	os.Remove(zipPath)
-	logger.Success("SDK downloaded and extracted")
-
-	return nil
+	return fmt.Errorf("android.jar not found in SDK archive")
 }
 
 func (uc *SetupEnvironmentUseCase) generateDebugKeystore(ctx context.Context) error {
@@ -171,7 +172,9 @@ func (uc *SetupEnvironmentUseCase) generateDebugKeystore(ctx context.Context) er
 	logger.Info("Generating debug keystore...")
 
 	ksDir := filepath.Dir(uc.cfg.Keystore)
-	os.MkdirAll(ksDir, 0o755)
+	if err := os.MkdirAll(ksDir, 0o700); err != nil {
+		return err
+	}
 
 	args := []string{
 		"-genkey", "-v",
@@ -180,19 +183,20 @@ func (uc *SetupEnvironmentUseCase) generateDebugKeystore(ctx context.Context) er
 		"-keyalg", "RSA",
 		"-keysize", "2048",
 		"-validity", "10000",
-		"-storepass", "android",
-		"-keypass", "android",
+		"-storepass:env", "TAMK_DEBUG_KS_PASS",
+		"-keypass:env", "TAMK_DEBUG_KS_PASS",
 		"-dname", "CN=Android Debug, OU=Android, O=Android, L=Unknown, ST=Unknown, C=US",
 	}
 
 	cmd := exec.CommandContext(ctx, "keytool", args...)
+	cmd.Env = append(os.Environ(), "TAMK_DEBUG_KS_PASS=android")
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("failed to generate keystore: %w", err)
 	}
 
-	if err := os.Chmod(uc.cfg.Keystore, 0o644); err != nil {
+	if err := os.Chmod(uc.cfg.Keystore, 0o600); err != nil {
 		return fmt.Errorf("failed to set keystore permissions: %w", err)
 	}
 

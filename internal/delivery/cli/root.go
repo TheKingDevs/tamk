@@ -125,8 +125,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 
 			pwd := password
 			if pwd == "" {
-				fmt.Print("Keystore password: ")
-				fmt.Scan(&pwd)
+				pwd = askSecret("Keystore password:")
 			}
 
 			targets, err := parseBuildTargets(buildTarget)

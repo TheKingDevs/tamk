@@ -38,6 +38,12 @@ func (e *AssetEncryptor) EncryptAssets(projectPath, password string) error {
 		if err != nil || info.IsDir() {
 			return nil
 		}
+		// Never encrypt through a symlink: that would overwrite the
+		// link target outside the project with ciphertext.
+		if info.Mode()&os.ModeSymlink != 0 {
+			logger.Warn(fmt.Sprintf("Skipping symlinked asset %s", path))
+			return nil
+		}
 
 		// Skip already encrypted files (check magic header)
 		if isEncryptedFile(path) {

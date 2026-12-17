@@ -18,8 +18,22 @@ import (
 )
 
 func artifactFilename(project *entity.Project, env, ext string) string {
+	// Defense in depth (config Load already validates): the artifact name
+	// must always be a plain file name, never a path.
 	slug := strings.ToLower(strings.ReplaceAll(project.Name, " ", "-"))
-	return fmt.Sprintf("%s-%s-%s.%s", slug, project.Version, env, ext)
+	slug = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, slug)
+	version := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' {
+			return r
+		}
+		return '-'
+	}, project.Version)
+	return filepath.Base(fmt.Sprintf("%s-%s-%s.%s", slug, version, env, ext))
 }
 
 func apkFilename(project *entity.Project, env string) string {
@@ -53,7 +67,17 @@ func extractMinSdkVersion(manifestPath string) string {
 	if end == -1 {
 		return "21"
 	}
-	return rest[:end]
+	value := rest[:end]
+	// The value is passed to aapt2/d8 as an argument; only digits pass.
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return "21"
+		}
+	}
+	if value == "" {
+		return "21"
+	}
+	return value
 }
 
 func resolveKeystorePath(projectPath, cfgKeystore string) string {
@@ -78,9 +102,10 @@ func validateKeystorePassword(keystorePath, password string) error {
 	// Use keytool to verify password by listing keystore contents
 	cmd := exec.Command("keytool", "-list",
 		"-keystore", keystorePath,
-		"-storepass", password,
+		"-storepass:env", "TAMK_KS_PASS",
 		"-noprompt",
 	)
+	cmd.Env = append(os.Environ(), "TAMK_KS_PASS="+password)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		logger.Debug(fmt.Sprintf("Keystore validation failed: %s", string(output)))
@@ -266,11 +291,12 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	signArgs := strings.Fields(apksignerPath)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
-		"--ks-pass", "pass:"+input.Password,
+		"--ks-pass", "env:TAMK_KS_PASS",
 		"--out", devAPK+".signed",
 		devAPK,
 	)
 	signCmd := exec.CommandContext(ctx, signArgs[0], signArgs[1:]...)
+	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
 	if err := uc.execute(signCmd); err != nil {
 		return nil, fmt.Errorf("failed to sign APK: %w", err)
 	}
@@ -440,11 +466,12 @@ func (uc *BuildProjectUseCase) buildAPK(
 	signArgs := strings.Fields(apksignerPath)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
-		"--ks-pass", "pass:"+input.Password,
+		"--ks-pass", "env:TAMK_KS_PASS",
 		"--out", finalPath,
 		unsignedPath,
 	)
 	signCmd := exec.CommandContext(ctx, signArgs[0], signArgs[1:]...)
+	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
 	if out, err := uc.executeOutput(signCmd); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, string(out))
 	}
@@ -568,12 +595,13 @@ func (uc *BuildProjectUseCase) buildAAB(
 	signArgs := strings.Fields(apksignerPath)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
-		"--ks-pass", "pass:"+input.Password,
+		"--ks-pass", "env:TAMK_KS_PASS",
 		"--min-sdk-version", minSdk,
 		"--out", finalPath,
 		aabPath,
 	)
 	signCmd := exec.CommandContext(ctx, signArgs[0], signArgs[1:]...)
+	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
 	if out, err := uc.executeOutput(signCmd); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, string(out))
 	}
@@ -679,15 +707,18 @@ func (uc *BuildProjectUseCase) compileAndDex(
 }
 
 func (uc *BuildProjectUseCase) PushAssetToDevice(ctx context.Context, projectPath, assetPath string) error {
-	if !strings.HasPrefix(assetPath, filepath.Join(projectPath, "src", "main", "assets")) {
+	assetsDir := filepath.Join(projectPath, "src", "main", "assets")
+	relPath, err := filepath.Rel(assetsDir, assetPath)
+	if err != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(os.PathSeparator)) {
 		return fmt.Errorf("asset must be inside src/main/assets/")
 	}
 
-	relPath, _ := filepath.Rel(filepath.Join(projectPath, "src", "main", "assets"), assetPath)
-	devicePath := "/data/local/tmp/tamk/" + relPath
-
+	devicePath := "/data/local/tmp/tamk/" + filepath.ToSlash(relPath)
 	deviceDir := filepath.Dir(devicePath)
-	mkdirCmd := exec.CommandContext(ctx, "adb", "shell", "mkdir", "-p", deviceDir)
+
+	// adb shell re-parses its arguments in the device shell, so every
+	// path is single-quoted before it crosses.
+	mkdirCmd := exec.CommandContext(ctx, "adb", "shell", "mkdir", "-p", shellQuote(deviceDir))
 	if err := mkdirCmd.Run(); err != nil {
 		return fmt.Errorf("failed to create device directory: %w", err)
 	}
@@ -699,11 +730,16 @@ func (uc *BuildProjectUseCase) PushAssetToDevice(ctx context.Context, projectPat
 
 	broadcastCmd := exec.CommandContext(ctx, "adb", "shell", "am", "broadcast",
 		"-a", "tamk.ACTION_REFRESH_ASSET",
-		"--es", "asset_path", devicePath,
+		"--es", "asset_path", shellQuote(devicePath),
 	)
-	broadcastCmd.Run()
+	_ = broadcastCmd.Run()
 
 	return nil
+}
+
+// shellQuote single-quotes a string for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // injectSecurityTemplates copies security templates to the project.

@@ -83,10 +83,17 @@ func askSecret(question string) string {
 		" " + logger.AnsiYellow + "❯" + logger.AnsiReset + " "
 	os.Stdout.WriteString(clr + "  " + prompt)
 
-	exec.Command("stty", "-echo").Run()
+	// ReadPassword disables echo on the real terminal. The previous
+	// stty subprocess had no stdin attached, failed silently, and the
+	// password echoed on screen.
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		secret, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Println()
+		if err == nil {
+			return strings.TrimSpace(string(secret))
+		}
+	}
 	input := readLine()
-	exec.Command("stty", "echo").Run()
-	fmt.Println()
 	return strings.TrimSpace(input)
 }
 

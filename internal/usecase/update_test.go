@@ -18,10 +18,12 @@ func TestUpdateUseCase_DetectLevel(t *testing.T) {
 		level   entity.UpdateLevel
 	}{
 		{"1.1.0", "1.0.0", "critical security fix", entity.UpdateLevelCritical},
-		{"1.1.0", "1.0.0", "bugfix release", entity.UpdateLevelPatch},
+		{"1.0.1", "1.0.0", "bugfix release", entity.UpdateLevelPatch},
+		{"1.1.0", "1.0.0", "prefix fixed", entity.UpdateLevelMinor},
 		{"2.0.0", "1.0.0", "new features", entity.UpdateLevelMajor},
 		{"1.1.0", "1.0.0", "minor improvements", entity.UpdateLevelMinor},
-		{"1.0.5", "1.0.0", "docs update", entity.UpdateLevelOptional},
+		{"1.0.5", "1.0.0", "docs update", entity.UpdateLevelPatch},
+		{"1.10.0", "1.9.0", "features", entity.UpdateLevelMinor},
 	}
 
 	for _, tt := range tests {
@@ -49,8 +51,8 @@ func TestUpdateUseCase_AutoInstall(t *testing.T) {
 	}
 
 	patch := &entity.UpdateInfo{Level: entity.UpdateLevelPatch}
-	if !uc.ShouldAutoInstall(patch) {
-		t.Error("PATCH should auto-install")
+	if uc.ShouldAutoInstall(patch) {
+		t.Error("PATCH should NOT auto-install")
 	}
 
 	minor := &entity.UpdateInfo{Level: entity.UpdateLevelMinor}

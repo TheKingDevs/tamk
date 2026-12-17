@@ -9,13 +9,13 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/pkg/download"
 )
 
 //go:embed binaries/windows/apksigner.jar
@@ -132,7 +132,7 @@ func (m *embeddedToolManager) downloadAAPT2() error {
 			}
 			defer out.Close()
 
-			_, err = io.Copy(out, rc)
+			_, err = io.Copy(out, io.LimitReader(rc, 256<<20))
 			return err
 		}
 	}
@@ -170,7 +170,7 @@ func (m *embeddedToolManager) downloadZipalign() error {
 			}
 			defer out.Close()
 
-			_, err = io.Copy(out, rc)
+			_, err = io.Copy(out, io.LimitReader(rc, 256<<20))
 			return err
 		}
 	}
@@ -179,17 +179,7 @@ func (m *embeddedToolManager) downloadZipalign() error {
 }
 
 func downloadFile(url string) ([]byte, error) {
-	resp, err := http.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d downloading %s", resp.StatusCode, url)
-	}
-
-	return io.ReadAll(resp.Body)
+	return download.Fetch(context.Background(), url, 256<<20)
 }
 
 func (m *embeddedToolManager) Bundletool(_ context.Context) (string, error) {
@@ -255,16 +245,32 @@ func (m *embeddedToolManager) extractZip(data []byte, targetDir string) error {
 		return fmt.Errorf("open zip: %w", err)
 	}
 
+	cleanDir := filepath.Clean(dir)
+	var total int64
 	for _, f := range zipReader.File {
 		fpath := filepath.Join(dir, f.Name)
+		// Zip-slip guard: entries must stay inside the target directory,
+		// and symlinks/special files are never materialized.
+		if fpath != cleanDir && !strings.HasPrefix(fpath, cleanDir+string(os.PathSeparator)) {
+			return fmt.Errorf("zip entry %q escapes target directory", f.Name)
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
 		if f.FileInfo().IsDir() {
-			os.MkdirAll(fpath, 0o755)
+			if err := os.MkdirAll(fpath, 0o755); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(fpath), 0o755); err != nil {
 			return err
 		}
-		outFile, err := os.OpenFile(fpath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, f.Mode())
+		mode := os.FileMode(0o644)
+		if f.Mode()&0o111 != 0 {
+			mode = 0o755
+		}
+		outFile, err := os.OpenFile(fpath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 		if err != nil {
 			return err
 		}
@@ -273,11 +279,15 @@ func (m *embeddedToolManager) extractZip(data []byte, targetDir string) error {
 			outFile.Close()
 			return err
 		}
-		_, err = io.Copy(outFile, rc)
+		written, err := io.Copy(outFile, io.LimitReader(rc, 1<<30))
 		rc.Close()
 		outFile.Close()
 		if err != nil {
 			return err
+		}
+		total += written
+		if total > 2<<30 {
+			return fmt.Errorf("extracted zip exceeds size limit")
 		}
 	}
 
@@ -376,7 +386,7 @@ func (m *embeddedToolManager) D8(_ context.Context) (string, error) {
 	return p, nil
 }
 
-func (m *embeddedToolManager) R8(_ context.Context) (string, error) {
+func (m *embeddedToolManager) R8(ctx context.Context) (string, error) {
 	if p, ok := m.cache.Get("r8"); ok {
 		return p, nil
 	}
@@ -390,14 +400,11 @@ func (m *embeddedToolManager) R8(_ context.Context) (string, error) {
 	r8Dir := m.toolsDir
 	r8Jar := filepath.Join(r8Dir, "r8.jar")
 	if _, err := os.Stat(r8Jar); os.IsNotExist(err) {
-		// Download R8 from Maven Central
 		r8URL := "https://storage.googleapis.com/r8-releases/raw/main/com/android/tools/r8/r8/8.2.24/r8-8.2.24.jar"
-		logger.Info("Downloading R8...")
-		cmd := exec.CommandContext(ctx, "curl", "-sL", "-o", r8Jar, r8URL)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("failed to download R8: %s: %w", string(out), err)
+		fmt.Println("Downloading R8...")
+		if err := download.ToFile(ctx, r8URL, r8Jar, 256<<20); err != nil {
+			return "", fmt.Errorf("failed to download R8: %w", err)
 		}
-		logger.Info("R8 downloaded successfully")
 	}
 
 	javaPath, err := findTool("java.exe")

@@ -4,16 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/pkg/download"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
@@ -38,15 +38,31 @@ type LibraryRegistry struct {
 type LibraryManager struct {
 	cfg      *config.Config
 	registry *LibraryRegistry
-	client   *http.Client
 	mu       sync.RWMutex
 }
 
 func NewLibraryManager(cfg *config.Config) *LibraryManager {
-	return &LibraryManager{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 60 * time.Second},
+	return &LibraryManager{cfg: cfg}
+}
+
+var libSegmentPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// validateRegistry rejects registry entries whose fields could escape the
+// libs directory or fetch code from an unexpected origin. The registry is
+// a file on disk and may come from an untrusted TAMK_HOME.
+func validateRegistry(reg *LibraryRegistry) error {
+	for key, lib := range reg.Libraries {
+		for _, seg := range []string{lib.Category, lib.Artifact, lib.Jar} {
+			if !libSegmentPattern.MatchString(seg) || strings.Contains(seg, "..") {
+				return fmt.Errorf("invalid library %q: unsafe path segment %q", key, seg)
+			}
+		}
+		u, err := url.Parse(lib.URL)
+		if err != nil || u.Scheme != "https" || u.Host != "repo1.maven.org" {
+			return fmt.Errorf("invalid library %q: URL must be https://repo1.maven.org/...", key)
+		}
 	}
+	return nil
 }
 
 func (m *LibraryManager) loadRegistry() error {
@@ -82,6 +98,9 @@ func (m *LibraryManager) loadRegistry() error {
 	var registry LibraryRegistry
 	if err := json.Unmarshal(data, &registry); err != nil {
 		return fmt.Errorf("failed to parse library registry: %w", err)
+	}
+	if err := validateRegistry(&registry); err != nil {
+		return err
 	}
 
 	m.registry = &registry
@@ -329,6 +348,16 @@ func (m *LibraryManager) isInstalled(artifact string) bool {
 }
 
 func (m *LibraryManager) InstallLibrary(ctx context.Context, artifact string) error {
+	return m.installLibrary(ctx, artifact, map[string]bool{})
+}
+
+func (m *LibraryManager) installLibrary(ctx context.Context, artifact string, visiting map[string]bool) error {
+	if visiting[artifact] {
+		return fmt.Errorf("cyclic library dependency involving %q", artifact)
+	}
+	visiting[artifact] = true
+	defer delete(visiting, artifact)
+
 	if err := m.loadRegistry(); err != nil {
 		return err
 	}
@@ -343,7 +372,7 @@ func (m *LibraryManager) InstallLibrary(ctx context.Context, artifact string) er
 	for _, dep := range lib.Dependencies {
 		if !m.isInstalled(dep) {
 			logger.Info(fmt.Sprintf("Installing dependency %s", dep))
-			if err := m.InstallLibrary(ctx, dep); err != nil {
+			if err := m.installLibrary(ctx, dep, visiting); err != nil {
 				return fmt.Errorf("failed to install dependency %s: %w", dep, err)
 			}
 		}
@@ -432,27 +461,5 @@ func (m *LibraryManager) GetInstalledLibraries() []string {
 }
 
 func (m *LibraryManager) downloadFile(ctx context.Context, url, destPath string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return err
-	}
-
-	resp, err := m.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
-	}
-
-	out, err := os.Create(destPath)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	_, err = io.Copy(out, resp.Body)
-	return err
+	return download.ToFile(ctx, url, destPath, 128<<20)
 }

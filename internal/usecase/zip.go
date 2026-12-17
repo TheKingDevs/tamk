@@ -25,6 +25,11 @@ func zipDir(src, dest string) error {
 		if path == src {
 			return nil
 		}
+		// Never follow symlinks: a link inside the project must not pull
+		// files from outside it into the repackaged APK/AAB.
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
 		rel, _ := filepath.Rel(src, path)
 		if d.IsDir() {
 			_, err := w.Create(rel + "/")
@@ -34,7 +39,7 @@ func zipDir(src, dest string) error {
 			Name:   rel,
 			Method: zip.Store,
 		}
-		header.SetModTime(time.Now())
+		header.Modified = time.Now()
 		fw, err := w.CreateHeader(header)
 		if err != nil {
 			return err
