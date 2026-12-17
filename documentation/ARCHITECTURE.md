@@ -274,7 +274,7 @@ type Config struct {
 - **Templates**: 19 `.tmpl` files
 - **Documentation**: 21 `.md` files + VERSIONING.txt
 - **Lines of code**: ~3,500 Go, ~300 Kotlin (templates)
-- **Go version**: 1.26.3
+- **Go version**: 1.26.12
 
 ---
 

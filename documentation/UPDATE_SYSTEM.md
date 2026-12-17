@@ -19,7 +19,7 @@ Sistema de atualizações automáticas com níveis de prioridade.
 | Nível | Descrição | Comportamento |
 | :--- | :--- | :--- |
 | 🔴 **CRITICAL** | Segurança, bugs críticos | Instalação **automática** |
-| 🟡 **PATCH** | Correções menores | Instalação **automática** |
+| 🟡 **PATCH** | Correções menores | Pergunta antes de instalar |
 | 🟢 **MAJOR** | Novas funcionalidades | **Pergunta** ao usuário |
 | 🔵 **MINOR** | Melhorias incrementais | **Pergunta** ao usuário |
 | ⚪ **OPTIONAL** | Cosmético/docs | **Notifica** apenas |
@@ -29,7 +29,7 @@ Sistema de atualizações automáticas com níveis de prioridade.
 1. **Versão semântica**: Compara major.minor.patch
 2. **Palavras-chave nas notas de release**:
    - `critical`, `security`, `urgent` → CRITICAL
-   - `patch`, `bugfix`, `fix` → PATCH
+   - O nível vem da diferença semver (major/minor/patch); só `critical`/`security`/`urgent` nas notas elevam para CRITICAL
    - Mudança major → MAJOR
    - Mudança minor → MINOR
 
@@ -54,14 +54,14 @@ tamk update
 ### Update Methods (auto-detected)
 
 1. **git**: `git pull --rebase --autostash` in TAMK_HOME
-2. **go install**: `go install github.com/TheKingDevs/tamk/cmd/tamk@latest`
+2. **go install**: `go install github.com/TheKingDevs/tamk/cmd/tamk@v<versão aprovada>` (nunca `@latest`)
 
 ### Fluxo
 
 ```
 1. Verificar GitHub API → cache válido?
 2. Nova versão? → Detectar nível
-3. CRITICAL/PATCH → Auto-instalar
+3. Somente CRITICAL → auto-instalar; demais níveis perguntam antes
 4. MAJOR/MINOR → Perguntar usuário
 5. Atualizar → Sucesso? → OK
 ```

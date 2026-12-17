@@ -4,6 +4,77 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ---
 
+## [Unreleased]
+
+### 🔒 Security
+
+- **HMR/dev server**: binds `127.0.0.1` only (was all interfaces), rejects
+  non-local WebSocket origins, caps clients and message size, uses
+  read/write deadlines, and broadcasts no longer block on a slow client.
+  Stopping dev mode now closes the HMR server and its clients, and the
+  `index.html` bridge backup/restore can no longer truncate the file or
+  overwrite a good backup.
+- **Install server**: the QR code URL carries a random per-session token;
+  the page and the APK download refuse requests without it. HTTP timeouts
+  added and port fallback is announced instead of silent.
+- **Project creation**: strict project-name validation (path traversal,
+  slashes and quotes rejected), existing non-empty destinations and
+  symlinks are refused, version/author/URL/package are validated in one
+  place, template placeholders are escaped per destination language
+  (Kotlin/JS/XML/HTML) in a single pass, and a cloned project's
+  `tamk.config` is validated on load. `secret/` is created `0700` and the
+  keystore DN value is escaped.
+- **Update system**: only strictly newer versions are offered (no
+  downgrade), comparison is numeric semver, the level comes from the
+  version diff (release-note words like "prefix" no longer trigger a
+  patch auto-install), only CRITICAL auto-installs, the cache lives in
+  the private user cache directory, git updates verify the origin remote
+  is this repository, and `go install` pins the approved version instead
+  of `@latest`. Release notes are stripped of terminal escape sequences.
+- **Downloads**: SDK, tools and libraries go through one hardened path —
+  HTTPS only, status checked, size limited, redirects cannot downgrade,
+  temp file plus atomic rename. SDK extraction reads only `android.jar`
+  in-process; zip extraction rejects zip-slip entries and symlinks.
+  The library registry is validated (safe path segments, Maven Central
+  HTTPS only) and cyclic dependencies are rejected.
+- **Passwords**: keystore passwords reach `keytool`/`apksigner` through
+  the environment instead of argv (visible in `ps`), the secret prompt
+  really disables echo, shell history masks `-p` values, and creating a
+  project without `-p` warns about the well-known default password.
+
+### 🐛 Fixed
+
+- Windows embedded-tools build compiles again (R8 referenced an undefined
+  context); D8 invoked as `java -jar ...` now executes correctly and tool
+  paths containing spaces survive. External `unzip`/`cp`/`zip` calls were
+  replaced by in-process helpers.
+- Watcher: restart no longer leaks the previous instance, reuse after
+  stop no longer panics, directories created after start are watched,
+  and removals/renames trigger rebuilds.
+- `tamk run` uses a per-run temp directory instead of a fixed
+  `.tamk-run` inside the project; `tamk install <port>` validates the
+  port; Ctrl+C cancels through one signal-aware context.
+- CI: Go pinned to 1.26.12 with `check-latest` (the unpinned `1.26`
+  resolved to a release with known `net/http` vulnerabilities), action
+  pins updated to real current SHAs (the previous gosec/CodeQL pins did
+  not resolve, so those scans never ran), the maintenance workflow opens
+  its PR from the semantic `chore` branch with a real diff in the body.
+
+### ⬆️ Updated
+
+- Go toolchain directive and CI: 1.26.3 → **1.26.12**.
+- Modules: `spf13/pflag` v1.0.9 → v1.1.0, `golang.org/x/sys` v0.46.0 →
+  v0.51.0, `golang.org/x/term` v0.44.0 → v0.49.0 (fsnotify, cobra,
+  go-qrcode and gorilla/websocket were already current).
+- GitHub Actions: checkout v7.0.1, setup-go v7.1.0, upload-artifact
+  v7.0.2, download-artifact v8.0.2, create-pull-request v8.1.4,
+  action-gh-release v3.0.6, gosec v2.30.0, codeql-action v4.39.7.
+- Dockerfile: Go 1.26.12 / Alpine 3.25 (3.21 is end-of-life) with
+  packages that exist in Alpine 3.25.
+- bundletool 1.17.1 → 1.18.3.
+
+---
+
 ## [1.0.0] - 2026-06-23
 
 ### ✨ Added
