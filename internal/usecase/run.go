@@ -100,7 +100,13 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 	}
 	runArgs = append(runArgs, mainClass)
 
-	runCmd := exec.CommandContext(ctx, "kotlin", runArgs...)
+	// The kotlin launcher ships next to kotlinc; PATH may not have it
+	// when the compiler came from `tamk setup`.
+	kotlinBin := filepath.Join(filepath.Dir(kotlincPath), "kotlin")
+	if _, err := os.Stat(kotlinBin); err != nil {
+		kotlinBin = "kotlin"
+	}
+	runCmd := exec.CommandContext(ctx, kotlinBin, runArgs...)
 	runCmd.Stdout = os.Stdout
 	runCmd.Stderr = os.Stderr
 	runCmd.Stdin = os.Stdin

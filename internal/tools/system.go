@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/TheKingDevs/tamk/internal/config"
 )
@@ -26,7 +27,20 @@ func newSystemManager(cfg Config) *systemToolManager {
 	}
 }
 
+// Setup extracts android.jar and downloads every build tool that is not
+// already available, so a clean machine can build after `tamk setup`
+// without hunting down aapt2/kotlinc/d8/apksigner/zipalign/bundletool.
 func (m *systemToolManager) Setup() error {
+	if err := m.ensureAndroidJar(); err != nil {
+		return err
+	}
+	return m.downloadMissingTools(context.Background())
+}
+
+// ensureAndroidJar extracts the embedded android.jar when the version
+// marker is stale. It never downloads: lazy callers (SDKJar during a
+// build) must not trigger a large tool download mid-build.
+func (m *systemToolManager) ensureAndroidJar() error {
 	if m.IsSetup() {
 		return nil
 	}
@@ -35,18 +49,51 @@ func (m *systemToolManager) Setup() error {
 		return fmt.Errorf("create tools dir: %w", err)
 	}
 
-	// Extract android.jar
 	jarPath := filepath.Join(m.toolsDir, "android.jar")
 	if err := os.WriteFile(jarPath, androidJar, 0o644); err != nil {
 		return fmt.Errorf("extract android.jar: %w", err)
 	}
 
-	// Write version marker
 	if err := writeVersion(m.toolsDir, config.Version); err != nil {
 		return fmt.Errorf("write version: %w", err)
 	}
 
 	return nil
+}
+
+// resolveTool finds a tool on the PATH/common locations first, then in the
+// tools directory populated by `tamk setup` (build-tools/, kotlinc/bin/,
+// or the directory root for jars).
+func (m *systemToolManager) resolveTool(name string) (string, error) {
+	if p, err := findTool(name); err == nil {
+		return p, nil
+	}
+	candidates := []string{
+		filepath.Join(m.toolsDir, name),
+		filepath.Join(m.toolsDir, "bin", name),
+		filepath.Join(m.toolsDir, "build-tools", name),
+		filepath.Join(m.toolsDir, "build-tools", "lib", name),
+		filepath.Join(m.toolsDir, "kotlinc", "bin", name),
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("%s not found in PATH or %s (run 'tamk setup' to download it)", name, m.toolsDir)
+}
+
+// javaTool resolves a jar-based tool to a "<java> -jar <jar>" reference.
+func (m *systemToolManager) javaTool(jarName string) (string, error) {
+	jar, err := m.resolveTool(jarName)
+	if err != nil {
+		return "", err
+	}
+	java, err := findTool("java")
+	if err != nil {
+		return "", fmt.Errorf("%s found but java is not available: install a JDK 21 and put it on the PATH (or set JAVA_HOME): %w", jarName, err)
+	}
+	return fmt.Sprintf("%s -jar %s", java, jar), nil
 }
 
 func (m *systemToolManager) IsSetup() bool {
@@ -63,23 +110,16 @@ func (m *systemToolManager) Bundletool(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	p, err := findTool("bundletool")
-	if err == nil {
+	p, err := m.resolveTool("bundletool")
+	if err == nil && !strings.HasSuffix(p, ".jar") {
 		m.cache.Set("bundletool", p)
 		return p, nil
 	}
 
-	jar, jarErr := findTool("bundletool.jar")
-	if jarErr != nil {
-		return "", fmt.Errorf("bundletool not found: install from https://github.com/google/bundletool/releases: %w", err)
+	p, err = m.javaTool("bundletool.jar")
+	if err != nil {
+		return "", fmt.Errorf("bundletool not available: %w", err)
 	}
-
-	java, javaErr := findTool("java")
-	if javaErr != nil {
-		return "", fmt.Errorf("bundletool.jar found but java not available: %w", javaErr)
-	}
-
-	p = fmt.Sprintf("%s -jar %s", java, jar)
 	m.cache.Set("bundletool", p)
 	return p, nil
 }
@@ -89,9 +129,9 @@ func (m *systemToolManager) AAPT2(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	p, err := findTool("aapt2")
+	p, err := m.resolveTool("aapt2")
 	if err != nil {
-		return "", fmt.Errorf("aapt2 not found: install via 'pkg install aapt2' (Termux) or 'apt install aapt' (Debian): %w", err)
+		return "", fmt.Errorf("aapt2 not available: %w", err)
 	}
 
 	m.cache.Set("aapt2", p)
@@ -103,17 +143,12 @@ func (m *systemToolManager) ApkSigner(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	p, err := findTool("apksigner")
+	p, err := m.resolveTool("apksigner")
 	if err != nil {
-		jar, jarErr := findTool("apksigner.jar")
-		if jarErr != nil {
-			return "", fmt.Errorf("apksigner not found: install Android SDK build-tools: %w", err)
+		p, err = m.javaTool("apksigner.jar")
+		if err != nil {
+			return "", fmt.Errorf("apksigner not available: %w", err)
 		}
-		java, javaErr := findTool("java")
-		if javaErr != nil {
-			return "", fmt.Errorf("apksigner.jar found but java not available: %w", javaErr)
-		}
-		p = fmt.Sprintf("%s -jar %s", java, jar)
 	}
 
 	m.cache.Set("apksigner", p)
@@ -125,9 +160,9 @@ func (m *systemToolManager) Zipalign(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	p, err := findTool("zipalign")
+	p, err := m.resolveTool("zipalign")
 	if err != nil {
-		return "", fmt.Errorf("zipalign not found: install Android SDK build-tools: %w", err)
+		return "", fmt.Errorf("zipalign not available: %w", err)
 	}
 
 	m.cache.Set("zipalign", p)
@@ -139,17 +174,12 @@ func (m *systemToolManager) D8(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	p, err := findTool("d8")
+	p, err := m.resolveTool("d8")
 	if err != nil {
-		jar, jarErr := findTool("d8.jar")
-		if jarErr != nil {
-			return "", fmt.Errorf("d8 not found: install Android SDK build-tools: %w", err)
+		p, err = m.javaTool("d8.jar")
+		if err != nil {
+			return "", fmt.Errorf("d8 not available: %w", err)
 		}
-		java, javaErr := findTool("java")
-		if javaErr != nil {
-			return "", fmt.Errorf("d8.jar found but java not available: %w", javaErr)
-		}
-		p = fmt.Sprintf("%s -jar %s", java, jar)
 	}
 
 	m.cache.Set("d8", p)
@@ -161,17 +191,30 @@ func (m *systemToolManager) R8(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	p, err := findTool("r8")
+	p, err := m.resolveTool("r8")
 	if err != nil {
-		jar, jarErr := findTool("r8.jar")
+		p, err = m.javaTool("r8.jar")
+	}
+	if err != nil {
+		// R8 ships inside d8.jar; its manifest main class is D8, so R8
+		// is launched by class name through -cp.
+		jar, jarErr := m.resolveTool("d8.jar")
 		if jarErr != nil {
-			return "", fmt.Errorf("r8 not found: install Android SDK build-tools: %w", err)
+			if d8, d8Err := m.resolveTool("d8"); d8Err == nil {
+				sibling := filepath.Join(filepath.Dir(d8), "lib", "d8.jar")
+				if _, statErr := os.Stat(sibling); statErr == nil {
+					jar, jarErr = sibling, nil
+				}
+			}
+		}
+		if jarErr != nil {
+			return "", fmt.Errorf("r8 not available: %w", err)
 		}
 		java, javaErr := findTool("java")
 		if javaErr != nil {
-			return "", fmt.Errorf("r8.jar found but java not available: %w", javaErr)
+			return "", fmt.Errorf("d8.jar found but java is not available: install a JDK 21 and put it on the PATH (or set JAVA_HOME): %w", javaErr)
 		}
-		p = fmt.Sprintf("%s -jar %s", java, jar)
+		p = fmt.Sprintf("%s -cp %s com.android.tools.r8.R8", java, jar)
 	}
 
 	m.cache.Set("r8", p)
@@ -183,9 +226,9 @@ func (m *systemToolManager) KotlinCompiler(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	p, err := findTool("kotlinc")
+	p, err := m.resolveTool("kotlinc")
 	if err != nil {
-		return "", fmt.Errorf("kotlinc not found: install Kotlin compiler: %w", err)
+		return "", fmt.Errorf("kotlinc not available: %w", err)
 	}
 
 	m.cache.Set("kotlinc", p)
@@ -214,8 +257,7 @@ func (m *systemToolManager) SDKJar() (string, error) {
 		}
 	}
 
-	// Extract if not setup
-	if err := m.Setup(); err != nil {
+	if err := m.ensureAndroidJar(); err != nil {
 		return "", err
 	}
 

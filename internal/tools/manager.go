@@ -102,6 +102,13 @@ func findTool(name string) (string, error) {
 		return path, nil
 	}
 
+	if (name == "java" || name == "keytool") && os.Getenv("JAVA_HOME") != "" {
+		candidate := filepath.Join(os.Getenv("JAVA_HOME"), "bin", name)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, nil
+		}
+	}
+
 	home, _ := os.UserHomeDir()
 	candidates := []string{
 		filepath.Join(home, ".local", "bin", name),

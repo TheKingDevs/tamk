@@ -42,10 +42,13 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 		SDKPath: uc.cfg.SDKPath,
 	})
 	logger.Info(fmt.Sprintf("Tools dir: %s", toolMgr.ToolsDir()))
-	if err := toolMgr.Setup(); err != nil {
-		logger.Warn(fmt.Sprintf("Failed to extract embedded tools: %v", err))
+	// Downloading the build tools is the point of setup on a clean
+	// machine; a failure here must not end in a false "setup complete".
+	toolsErr := toolMgr.Setup()
+	if toolsErr != nil {
+		logger.Warn(fmt.Sprintf("Build tools incomplete: %v", toolsErr))
 	} else {
-		logger.Success(fmt.Sprintf("Embedded tools extracted to %s", toolMgr.ToolsDir()))
+		logger.Success(fmt.Sprintf("Build tools ready in %s", toolMgr.ToolsDir()))
 	}
 
 	if err := uc.downloadSDK(ctx); err != nil {
@@ -56,11 +59,14 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 		return fmt.Errorf("failed to generate debug keystore: %w", err)
 	}
 
-	logger.Success("Environment setup complete")
 	logger.Info(fmt.Sprintf("SDK path: %s", uc.cfg.SDKPath))
 	logger.Info(fmt.Sprintf("Keystore path: %s", uc.cfg.Keystore))
 	logger.Info(fmt.Sprintf("Tools dir: %s", toolMgr.ToolsDir()))
 
+	if toolsErr != nil {
+		return fmt.Errorf("setup incomplete: %w", toolsErr)
+	}
+	logger.Success("Environment setup complete")
 	return nil
 }
 
@@ -81,14 +87,34 @@ func (uc *SetupEnvironmentUseCase) VerifyEnvironment() bool {
 		logger.Info("Keystore found")
 	}
 
-	tools := []string{"aapt2", "kotlinc", "d8", "apksigner", "zipalign", "keytool"}
-	for _, tool := range tools {
-		if _, err := exec.LookPath(tool); err != nil {
-			logger.Warn(fmt.Sprintf("Tool not found: %s", tool))
+	toolMgr := tools.New(tools.Config{
+		DevDir:  uc.cfg.DevDir,
+		SDKPath: uc.cfg.SDKPath,
+	})
+	ctx := context.Background()
+	resolvers := map[string]func(context.Context) (string, error){
+		"aapt2":      toolMgr.AAPT2,
+		"kotlinc":    toolMgr.KotlinCompiler,
+		"d8":         toolMgr.D8,
+		"apksigner":  toolMgr.ApkSigner,
+		"zipalign":   toolMgr.Zipalign,
+		"bundletool": toolMgr.Bundletool,
+	}
+	for _, name := range []string{"aapt2", "kotlinc", "d8", "apksigner", "zipalign", "bundletool"} {
+		if path, err := resolvers[name](ctx); err != nil {
+			logger.Warn(fmt.Sprintf("Tool not found: %s (%v)", name, err))
 			allGood = false
 		} else {
-			logger.Info(fmt.Sprintf("Tool found: %s", tool))
+			logger.Info(fmt.Sprintf("Tool found: %s (%s)", name, path))
 		}
+	}
+	if _, err := exec.LookPath("keytool"); err != nil {
+		if os.Getenv("JAVA_HOME") == "" {
+			logger.Warn("Tool not found: keytool (install a JDK 21 and put it on the PATH, or set JAVA_HOME)")
+			allGood = false
+		}
+	} else {
+		logger.Info("Tool found: keytool")
 	}
 
 	return allGood

@@ -386,7 +386,7 @@ func (m *embeddedToolManager) D8(_ context.Context) (string, error) {
 	return p, nil
 }
 
-func (m *embeddedToolManager) R8(ctx context.Context) (string, error) {
+func (m *embeddedToolManager) R8(_ context.Context) (string, error) {
 	if p, ok := m.cache.Get("r8"); ok {
 		return p, nil
 	}
@@ -394,16 +394,6 @@ func (m *embeddedToolManager) R8(ctx context.Context) (string, error) {
 	if !m.IsSetup() {
 		if err := m.Setup(); err != nil {
 			return "", err
-		}
-	}
-
-	r8Dir := m.toolsDir
-	r8Jar := filepath.Join(r8Dir, "r8.jar")
-	if _, err := os.Stat(r8Jar); os.IsNotExist(err) {
-		r8URL := "https://storage.googleapis.com/r8-releases/raw/main/com/android/tools/r8/r8/8.2.24/r8-8.2.24.jar"
-		fmt.Println("Downloading R8...")
-		if err := download.ToFile(ctx, r8URL, r8Jar, 256<<20); err != nil {
-			return "", fmt.Errorf("failed to download R8: %w", err)
 		}
 	}
 
@@ -415,7 +405,14 @@ func (m *embeddedToolManager) R8(ctx context.Context) (string, error) {
 		}
 	}
 
-	p := fmt.Sprintf("%s -jar %s", javaPath, r8Jar)
+	// R8 ships inside the embedded d8.jar; its manifest main class is
+	// D8, so R8 is launched by class name through -cp. (The previous
+	// standalone r8.jar download URL no longer exists.)
+	d8JarPath := filepath.Join(m.toolsDir, "d8.jar")
+	if _, err := os.Stat(d8JarPath); err != nil {
+		return "", fmt.Errorf("d8.jar not found for R8: %w", err)
+	}
+	p := fmt.Sprintf("%s -cp %s com.android.tools.r8.R8", javaPath, d8JarPath)
 	m.cache.Set("r8", p)
 	return p, nil
 }
