@@ -185,6 +185,49 @@ func TestMergeManifestsToolsRemove(t *testing.T) {
 	}
 }
 
+// Several libraries declare the same provider, each carrying its own
+// meta-data children. Dropping the later provider whole loses those
+// children and breaks the app at startup, so same-key elements must
+// merge their children instead.
+func TestMergeManifestsSharedProviderMetaData(t *testing.T) {
+	provider := func(meta string) []byte {
+		return []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="lib">
+    <application>
+        <provider android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup" android:exported="false">
+            ` + meta + `
+        </provider>
+    </application>
+</manifest>`)
+	}
+	libs := []*aarLibrary{
+		{Label: "lib-a", Package: "lib", ManifestData: provider(
+			`<meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" android:value="androidx.startup" />`)},
+		{Label: "lib-b", Package: "lib", ManifestData: provider(
+			`<meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup" />
+            <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" android:value="duplicate" />`)},
+	}
+	merged, err := mergeManifests([]byte(appManifest), libs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(merged)
+	if strings.Count(out, "androidx.startup.InitializationProvider") != 1 {
+		t.Errorf("shared provider must appear once\n%s", out)
+	}
+	for _, want := range []string{
+		"androidx.emoji2.text.EmojiCompatInitializer",
+		"androidx.lifecycle.ProcessLifecycleInitializer",
+	} {
+		if strings.Count(out, want) != 1 {
+			t.Errorf("merged manifest must carry %q exactly once\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `android:value="duplicate"`) {
+		t.Errorf("first meta-data must win over later duplicate\n%s", out)
+	}
+}
+
 // Release links use --non-final-ids (so the resource shrinker can
 // track R references); the parser must accept non-final fields too.
 func TestParseAppRJavaNonFinalIDs(t *testing.T) {

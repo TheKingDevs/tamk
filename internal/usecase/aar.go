@@ -368,8 +368,12 @@ func escapeXMLText(s string) string {
 //     how androidx.core's appComponentFactory reaches the final APK);
 //   - application children (activity, service, receiver, provider,
 //     meta-data, ...) and top-level permission/feature elements are
-//     keyed by android:name: the app's element wins whole, library
-//     elements are appended;
+//     keyed by android:name: the first element wins for attributes it
+//     sets, later elements with the same key fill attribute gaps and
+//     merge their children (meta-data, intent-filter, ...) instead of
+//     being dropped whole — several libraries declare the same
+//     provider with different meta-data children, and every child
+//     must survive the merge;
 //   - ${applicationId} placeholders in library manifests expand to the
 //     app package, and relative class names (.Foo) in library
 //     manifests expand against the library package;
@@ -439,7 +443,9 @@ func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error
 					if removed[elementKey(element)] {
 						continue
 					}
-					if findElement(appApplication.Children, element) == nil {
+					if existing := findElement(appApplication.Children, element); existing != nil {
+						mergeManifestElement(existing, element, removed)
+					} else {
 						appApplication.Children = append(appApplication.Children, element)
 					}
 				}
@@ -448,15 +454,10 @@ func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error
 					continue
 				}
 				if existing := findElement(app.Children, child); existing != nil {
-					// <queries> merges its children instead of the
-					// app element replacing the library's whole.
-					if child.Name == "queries" {
-						for _, q := range child.Children {
-							if findElement(existing.Children, q) == nil {
-								existing.Children = append(existing.Children, q)
-							}
-						}
-					}
+					// Same-key top-level elements (e.g. <queries>)
+					// merge their children instead of the first
+					// element replacing the library's whole.
+					mergeManifestElement(existing, child, removed)
 					continue
 				}
 				app.Children = append(app.Children, child)
@@ -503,6 +504,52 @@ func findElement(children []*manifestNode, want *manifestNode) *manifestNode {
 		}
 	}
 	return nil
+}
+
+// mergeManifestElement folds src into dst, two elements that share the
+// same key (element name + android:name). dst wins for attributes it
+// already sets; src fills gaps. Children merge recursively by key, so
+// meta-data declared by different libraries under the same provider
+// all survive. Unkeyed children (intent-filter, intent) accumulate
+// unless an identical one is already present.
+func mergeManifestElement(dst, src *manifestNode, removed map[string]bool) {
+	for _, attr := range src.Attrs {
+		if dst.attr(attr.Name) == "" {
+			dst.setAttr(attr.Name, attr.Value)
+		}
+	}
+	for _, child := range src.Children {
+		if removed[elementKey(child)] {
+			continue
+		}
+		if child.attr("android:name") == "" {
+			if !hasIdenticalChild(dst.Children, child) {
+				dst.Children = append(dst.Children, child)
+			}
+			continue
+		}
+		if existing := findElement(dst.Children, child); existing != nil {
+			mergeManifestElement(existing, child, removed)
+		} else {
+			dst.Children = append(dst.Children, child)
+		}
+	}
+}
+
+func hasIdenticalChild(children []*manifestNode, want *manifestNode) bool {
+	var wantBuf bytes.Buffer
+	want.writeXML(&wantBuf, "")
+	for _, child := range children {
+		if child.Name != want.Name {
+			continue
+		}
+		var buf bytes.Buffer
+		child.writeXML(&buf, "")
+		if buf.String() == wantBuf.String() {
+			return true
+		}
+	}
+	return false
 }
 
 func collectRemovals(n *manifestNode, removed map[string]bool) {
