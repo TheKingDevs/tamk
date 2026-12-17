@@ -54,6 +54,9 @@ type CreateProjectOutput struct {
 }
 
 func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProjectInput) (*CreateProjectOutput, error) {
+	if input.UIFramework == entity.UIFrameworkCompose {
+		return nil, ErrComposeUnsupported
+	}
 	// Validate every free-form input at this single entry point. The name
 	// becomes a directory, name/author/version/URL are embedded in
 	// generated Kotlin/XML/JS, and the author lands in the keystore DN.
@@ -114,8 +117,8 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		WebURL:      input.WebURL,
 		WebMode:     input.WebMode,
 		UIFramework: input.UIFramework,
-		MinSDK:      21,
-		TargetSDK:   30,
+		MinSDK:      config.DefaultMinSDK,
+		TargetSDK:   config.DefaultTargetSDK,
 	}
 
 	switch input.Type {
@@ -140,13 +143,14 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		return nil, fmt.Errorf("unsupported project type: %s", input.Type)
 	}
 
-	if input.Password != "" {
+	// Console projects run with 'tamk run' and never sign an APK, so they
+	// must not get a keystore even when -p is passed.
+	if input.Password != "" && input.Type != entity.ProjectTypeConsole {
 		if err := uc.generateKeystore(ctx, project, projectPath, input.Password); err != nil {
 			return nil, fmt.Errorf("failed to generate keystore: %w", err)
 		}
+		project.KeystorePath = filepath.Join(projectPath, "secret", "project.keystore")
 	}
-
-	project.KeystorePath = filepath.Join(projectPath, "secret", "project.keystore")
 
 	if err := uc.projRepo.Save(ctx, project, projectPath); err != nil {
 		return nil, fmt.Errorf("failed to save project config: %w", err)

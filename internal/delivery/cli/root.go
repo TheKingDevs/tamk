@@ -47,9 +47,13 @@ func NewRootCmd() *cobra.Command {
 	runUC := usecase.NewRunUseCase(toolMgr)
 
 	cmd := &cobra.Command{
-		Use:   "tamk",
-		Short: "Termux APK Manager Kit — build Android APKs from any platform",
-		Long:  `T.A.M.K (Termux APK Manager Kit) v` + config.Version + ` — Professional automation framework for native Android app development.`,
+		// main prints the returned error once; cobra must not also print
+		// it plus the full usage on every failure.
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Use:           "tamk",
+		Short:         "Termux APK Manager Kit — build Android APKs from any platform",
+		Long:          `T.A.M.K (Termux APK Manager Kit) v` + config.Version + ` — Professional automation framework for native Android app development.`,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			logger.Init(verbose)
 		},
@@ -106,7 +110,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	cmd.Flags().StringVarP(&author, "author", "a", "Developer", "Author name")
 	cmd.Flags().StringVar(&webURL, "url", "file:///android_asset/index.html", "WebApp URL (for webapp type)")
 	cmd.Flags().StringVar(&webMode, "web-mode", "internal", "Web content mode: internal, external")
-	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml, compose")
+	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml (compose not yet supported)")
 
 	return cmd
 }
@@ -122,6 +126,14 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 			ctx := cmd.Context()
 			if !projRepo.Exists(ctx, cwd) {
 				return fmt.Errorf("no project found in current directory: %w", errors.ErrProjectNotFound)
+			}
+			if project, err := projRepo.Load(ctx, cwd); err == nil {
+				if project.Type == entity.ProjectTypeConsole {
+					return fmt.Errorf("console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'")
+				}
+				if project.UIFramework == entity.UIFrameworkCompose {
+					return usecase.ErrComposeUnsupported
+				}
 			}
 
 			pwd := password
@@ -145,7 +157,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 				return err
 			}
 			if !result.Success {
-				return fmt.Errorf("build failed: %s: %w", result.ErrorMsg, errors.ErrBuildFailed)
+				return fmt.Errorf("%s", result.ErrorMsg)
 			}
 			if result.APKPath != "" {
 				logger.Success(fmt.Sprintf("APK ready: %s", result.APKPath))
