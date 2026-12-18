@@ -47,7 +47,7 @@ tamk update
 ## Funcionamento Interno
 
 ### Cache
-- Local: `os.TempDir() + "/tamk-update/update_cache.json"`
+- Local: per-user cache dir (`os.UserCacheDir()/tamk/update_cache.json`), falling back to the resolved temp root — never a predictable shared temp path, and never a bare `/tmp` inside Termux, where that path does not exist
 - TTL: 6 horas
 - Ignorado em `update` ou se corrompido
 

@@ -86,7 +86,7 @@ func ConfigFromEnv() *Config {
 }
 
 func (c *Config) detectEnvironment() {
-	if _, err := os.Stat("/data/data/com.termux"); err == nil {
+	if IsTermuxEnv() {
 		c.Env = EnvTermux
 		c.PkgMgr = "pkg"
 		return
@@ -119,8 +119,13 @@ func (c *Config) detectEnvironment() {
 	}
 
 	if c.Env == "" {
+		// Unknown environment: do not guess a package manager. Guessing
+		// "apt" here silently misrouted Termux installs whose detection
+		// had failed, and macOS/Windows never had apt to begin with.
 		c.Env = EnvUnknown
-		c.PkgMgr = "apt"
+		if runtime.GOOS == "darwin" {
+			c.PkgMgr = "brew"
+		}
 	}
 }
 
@@ -169,7 +174,7 @@ func (c *Config) GetTemplateDir(projectType string) string {
 
 	if c.Env == EnvTermux {
 		for _, p := range []string{"templates", filepath.Join("assets", "templates")} {
-			termuxPath := filepath.Join("/data/data/com.termux/files/usr", "opt", "tamk", p, projectType)
+			termuxPath := filepath.Join(TermuxPrefix(), "opt", "tamk", p, projectType)
 			if info, err := os.Stat(termuxPath); err == nil && info.IsDir() {
 				templateDirCache.Store(projectType, termuxPath)
 				return termuxPath
@@ -247,13 +252,27 @@ func SecurePath(base string, parts ...string) string {
 	return p
 }
 
+// HomeDir resolves the user's home directory without desktop
+// assumptions. The old fallback returned /root on Linux and /tmp
+// elsewhere; neither is writable inside Termux (there is no usable
+// /tmp at the standard path there), so every path derived from it
+// broke when HOME was scrubbed from the environment.
 func HomeDir() string {
-	home, err := os.UserHomeDir()
-	if err == nil {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return home
 	}
-	if runtime.GOOS == "linux" {
-		return "/root"
+	if home := os.Getenv("HOME"); home != "" {
+		return home
 	}
-	return "/tmp"
+	if prefix := TermuxPrefix(); prefix != "" {
+		// $PREFIX is .../files/usr; the Termux home is .../files/home.
+		return filepath.Join(filepath.Dir(prefix), "home")
+	}
+	if home := os.Getenv("TAMK_HOME"); home != "" {
+		return filepath.Dir(home)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		return cwd
+	}
+	return ""
 }

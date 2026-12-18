@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/download"
 )
 
@@ -70,7 +71,7 @@ var buildToolsFiles = map[string]bool{
 // the tools directory provides yet. It keeps going after a failure so one
 // broken download does not hide the others, and reports all of them.
 func (m *systemToolManager) downloadMissingTools(ctx context.Context) error {
-	if runtime.GOOS == "android" {
+	if config.IsTermuxEnv() {
 		// Termux: tools come from pkg, the Linux binaries would not run.
 		var missing []string
 		for _, name := range []string{"aapt2", "kotlinc", "d8", "apksigner", "zipalign"} {

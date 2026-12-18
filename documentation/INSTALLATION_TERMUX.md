@@ -54,7 +54,7 @@ bin/tamk version
 
 ```bash
 # Adicionar ao PATH da sessão atual
-export PATH="$HOME/tamk/bin:$PATH"
+export PATH="$HOME/.tamk/bin:$PATH"
 
 # Verificar
 tamk version
@@ -76,7 +76,7 @@ nano ~/.bashrc
 
 ```bash
 # Adicionar TAMK ao PATH
-export PATH="$HOME/tamk/bin:$PATH"
+export PATH="$HOME/.tamk/bin:$PATH"
 ```
 
 ### 3. Aplicar mudanças
@@ -152,7 +152,7 @@ sudo -u termux ...
 
 ```bash
 # Solução: Verificar PATH
-export PATH="$HOME/tamk/bin:$PATH"
+export PATH="$HOME/.tamk/bin:$PATH"
 
 # Ou recompilar o binário
 cd ~/tamk && go build -o bin/tamk ./cmd/tamk
@@ -267,7 +267,7 @@ cd ~/tamk
 go build -o bin/tamk ./cmd/tamk
 
 # 3. Adicionar ao PATH
-export PATH="$HOME/tamk/bin:$PATH"
+export PATH="$HOME/.tamk/bin:$PATH"
 ```
 
 **Nota**: O binário compilado será para ARM64 (arquitetura do Termux).

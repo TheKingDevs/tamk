@@ -109,23 +109,22 @@ func findTool(name string) (string, error) {
 		}
 	}
 
-	home, _ := os.UserHomeDir()
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", name),
-		filepath.Join("/usr", "local", "bin", name),
-		filepath.Join("/opt", "tamk", "bin", name),
-	}
-
-	if runtime.GOOS == "android" {
-		prefix := os.Getenv("PREFIX")
-		if prefix == "" {
-			prefix = "/data/data/com.termux/files/usr"
-		}
+	home := config.HomeDir()
+	var candidates []string
+	// Inside Termux the prefix is where pkg installs tools; the desktop
+	// locations below do not exist there, and a linux/arm64 build running
+	// in Termux must find them just like the android/arm64 build does.
+	if prefix := config.TermuxPrefix(); prefix != "" {
 		candidates = append(candidates,
 			filepath.Join(prefix, "bin", name),
 			filepath.Join(prefix, "opt", "tamk", "bin", name),
 		)
 	}
+	candidates = append(candidates,
+		filepath.Join(home, ".local", "bin", name),
+		filepath.Join("/usr", "local", "bin", name),
+		filepath.Join("/opt", "tamk", "bin", name),
+	)
 
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # =============================================================================
 # T.A.M.K - Termux APK Manager Kit • macOS Installer
 # Version: 1.0.0
@@ -6,6 +6,23 @@
 # =============================================================================
 
 set -euo pipefail
+
+# Temporary files must not assume /tmp: Termux has no usable /tmp at
+# the standard path; its temp dir is $PREFIX/tmp, with TMPDIR pointing
+# there only when the environment is intact.
+tamk_tmp_dir() {
+    if [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; then
+        echo "$TMPDIR"
+    elif [ -n "${PREFIX:-}" ]; then
+        mkdir -p "$PREFIX/tmp" && echo "$PREFIX/tmp"
+    elif [ -n "${HOME:-}" ]; then
+        mkdir -p "$HOME/.cache/tamk" && echo "$HOME/.cache/tamk"
+    else
+        mktemp -d
+    fi
+}
+LOG_DIR="$(tamk_tmp_dir)"
+mkdir -p "$LOG_DIR"
 
 VERSION="1.0.0"
 INSTALL_DIR="${TAMK_HOME:-$HOME/.tamk}"
@@ -100,9 +117,9 @@ install_binary() {
     if ! go build -trimpath \
         -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=${VERSION}'" \
         -o "$tmp_dir/tamk" \
-        ./cmd/tamk 2>/tmp/tamk_build.log; then
+        ./cmd/tamk 2>$LOG_DIR/tamk_build.log; then
         err "Build failed:"
-        tail -5 /tmp/tamk_build.log
+        tail -5 $LOG_DIR/tamk_build.log
         rm -rf "$tmp_dir"
         exit 1
     fi

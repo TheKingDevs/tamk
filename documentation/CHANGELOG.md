@@ -8,6 +8,21 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Termux has no /tmp**: temporary directories now resolve through a
+  single resolver (`TMPDIR` when valid, then `$PREFIX/tmp` in Termux,
+  then tamk-owned cache directories) instead of assuming the desktop
+  `/tmp` path, which does not exist in Termux and broke `tamk run`, the
+  update cache fallback and every child tool when `TMPDIR` was scrubbed
+  from the environment. The CLI also exports a working `TMPDIR` for the
+  tools it spawns. Installers, the update script and the pre-commit hook
+  no longer write logs to `/tmp` or carry a fixed `/bin/bash` shebang
+  (Termux has no interpreter at the standard paths, so direct execution
+  failed with "bad interpreter"). Home resolution no longer falls back
+  to `/root` or `/tmp`, Termux detection is unified
+  (`TERMUX_VERSION`, `PREFIX`, package directory, android build), the
+  HMR server falls back to an ephemeral loopback port when 8765 is busy
+  instead of dying silently, and `make build-arm` now produces the
+  android/arm64 binary Termux actually runs.
 - **Manifest merge kept every library meta-data**: when several
   libraries declare the same component (for example the shared
   startup provider), the merge now folds their children together

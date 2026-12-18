@@ -1,4 +1,9 @@
-#!/bin/bash
+# No shebang on purpose: Termux has no interpreter at the standard
+# /bin or /usr/bin paths, so a fixed interpreter line makes direct
+# execution fail there with "bad interpreter". Without one, the
+# invoking shell interprets this script; the next line re-execs it
+# under bash when the invoking shell is not bash already.
+[ -z "${BASH_VERSION:-}" ] && exec bash "$0" "$@"
 # =============================================================================
 # T.A.M.K - Termux APK Manager Kit • Legacy Installer
 # This script redirects to the platform-specific installer.
@@ -22,7 +27,7 @@ echo ""
 detect_platform() {
     case "$(uname -s)" in
         Linux*)
-            if [[ -d "/data/data/com.termux" ]] || [[ "${PREFIX:-}" == *"/com.termux"* ]]; then
+            if [[ -n "${TERMUX_VERSION:-}" ]] || [[ -d "/data/data/com.termux" ]] || [[ "${PREFIX:-}" == *"/com.termux"* ]]; then
                 echo "termux"
             elif [[ -f /etc/os-release ]]; then
                 . /etc/os-release

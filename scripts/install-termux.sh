@@ -1,4 +1,9 @@
-#!/bin/bash
+# No shebang on purpose: Termux has no interpreter at the standard
+# /bin or /usr/bin paths, so a fixed interpreter line makes direct
+# execution fail there with "bad interpreter". Without one, the
+# invoking shell interprets this script; the next line re-execs it
+# under bash when the invoking shell is not bash already.
+[ -z "${BASH_VERSION:-}" ] && exec bash "$0" "$@"
 # =============================================================================
 # T.A.M.K - Termux APK Manager Kit • Installer
 # Version: 1.0.0
@@ -7,10 +12,27 @@
 
 set -euo pipefail
 
+# Temporary files must not assume /tmp: Termux has no usable /tmp at
+# the standard path; its temp dir is $PREFIX/tmp, with TMPDIR pointing
+# there only when the environment is intact.
+tamk_tmp_dir() {
+    if [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; then
+        echo "$TMPDIR"
+    elif [ -n "${PREFIX:-}" ]; then
+        mkdir -p "$PREFIX/tmp" && echo "$PREFIX/tmp"
+    elif [ -n "${HOME:-}" ]; then
+        mkdir -p "$HOME/.cache/tamk" && echo "$HOME/.cache/tamk"
+    else
+        mktemp -d
+    fi
+}
+LOG_DIR="$(tamk_tmp_dir)"
+mkdir -p "$LOG_DIR"
+
 VERSION="1.0.0"
 INSTALL_DIR="${TAMK_HOME:-$HOME/.tamk}"
 BIN_DIR="$INSTALL_DIR/bin"
-TOOLS_DIR="$INSTALL_DIR/tools/linux"
+TOOLS_DIR="$INSTALL_DIR/tools/android"
 
 # Colors
 RED='\033[0;31m'
@@ -31,7 +53,7 @@ err()      { echo -e "${RED}  ✗${NC} $1"; }
 # =============================================================================
 
 check_termux() {
-    if [[ ! -d "/data/data/com.termux" ]] && [[ "${PREFIX:-}" != *"/com.termux"* ]]; then
+    if [[ -z "${TERMUX_VERSION:-}" ]] && [[ ! -d "/data/data/com.termux" ]] && [[ "${PREFIX:-}" != *"/com.termux"* ]]; then
         err "This script is for Termux only"
         echo "  Use install-linux.sh for other Linux distros"
         exit 1
@@ -94,9 +116,9 @@ install_binary() {
     if ! go build -trimpath \
         -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=${VERSION}'" \
         -o "$tmp_dir/tamk" \
-        ./cmd/tamk 2>/tmp/tamk_build.log; then
+        ./cmd/tamk 2>$LOG_DIR/tamk_build.log; then
         err "Build failed:"
-        tail -5 /tmp/tamk_build.log
+        tail -5 $LOG_DIR/tamk_build.log
         rm -rf "$tmp_dir"
         exit 1
     fi

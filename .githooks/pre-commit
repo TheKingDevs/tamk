@@ -1,4 +1,6 @@
-#!/bin/sh
+# No shebang on purpose: Termux has no /bin/sh at the standard path.
+# Git falls back to interpreting hooks without one with its shell,
+# which is the Termux shell there and /bin/sh on desktop Linux.
 # Pre-commit hook: fmt, vet, staticcheck, benchmarks, tests
 # Fail fast — exit on first failure.
 
@@ -27,18 +29,24 @@ run_stage "go vet" go vet ./internal/... ./pkg/... ./cmd/...
 run_stage "go test (short)" go test -count=1 -short ./internal/... ./pkg/...
 
 # Performance regression guard: fail if benchmarks regress >10%
-BENCH_FILE="/tmp/tamk-bench-$(git rev-parse HEAD).txt"
-BENCH_OLD="/tmp/tamk-bench-baseline.txt"
+# Bench files must not assume /tmp (absent at the standard path in
+# Termux): TMPDIR when intact, $PREFIX/tmp there, cache dir otherwise.
+TMP_DIR=${TMPDIR:-}
+if [ -z "$TMP_DIR" ] && [ -n "${PREFIX:-}" ]; then TMP_DIR="$PREFIX/tmp"; fi
+if [ -z "$TMP_DIR" ]; then TMP_DIR="${HOME:-.}/.cache/tamk"; fi
+mkdir -p "$TMP_DIR"
+BENCH_FILE="$TMP_DIR/tamk-bench-$(git rev-parse HEAD).txt"
+BENCH_OLD="$TMP_DIR/tamk-bench-baseline.txt"
 
 run_stage "benchmarks (baseline)" go test -bench=. -benchmem -run=^$ -count=1 \
     ./pkg/watcher/ ./internal/repository/filesystem/ 2>/dev/null \
     | tee "$BENCH_FILE" >/dev/null
 
 if [ -f "$BENCH_OLD" ]; then
-    benchstat "$BENCH_OLD" "$BENCH_FILE" 2>/dev/null | grep -E '\+[0-9]+\.[0-9]+%' >/tmp/bench-regress.txt || true
-    if [ -s /tmp/bench-regress.txt ]; then
+    benchstat "$BENCH_OLD" "$BENCH_FILE" 2>/dev/null | grep -E '\+[0-9]+\.[0-9]+%' >"$TMP_DIR/bench-regress.txt" || true
+    if [ -s "$TMP_DIR/bench-regress.txt" ]; then
         red "⚠ Performance regression detected (>10% slowdown):"
-        cat /tmp/bench-regress.txt
+        cat "$TMP_DIR/bench-regress.txt"
         exit $FAIL
     fi
     green "✓ No significant performance regression"

@@ -27,6 +27,7 @@ type DevModeUseCase struct {
 	watcher  *watcher.Watcher
 	hmr      *HMRServer
 	hmrSrv   *http.Server
+	hmrPort  int
 
 	password      string
 	projectPath   string
@@ -76,25 +77,48 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 		return fmt.Errorf("assets directory not found: %w", errors.ErrBuildFailed)
 	}
 
+	// Bind before injecting the bridge so the injected script carries
+	// the port that actually listened. Port 8765 is preferred, but a
+	// collision (second dev session, another tool) used to kill HMR
+	// silently; fall back to an ephemeral loopback port instead.
+	// Loopback only: binding every interface would only expose project
+	// paths to the LAN.
+	listener, err := net.Listen("tcp", "127.0.0.1:8765")
+	if err != nil {
+		listener, err = net.Listen("tcp", "127.0.0.1:0")
+		if err == nil {
+			logger.Warn("HMR port 8765 busy, using an ephemeral port")
+		}
+	}
+	if err != nil {
+		logger.Warn(fmt.Sprintf("HMR WebSocket server failed to start: %v", err))
+		uc.hmrPort = 8765
+	} else if addr, ok := listener.Addr().(*net.TCPAddr); ok {
+		uc.hmrPort = addr.Port
+	} else {
+		uc.hmrPort = 8765
+	}
+
 	if err := uc.injectDevBridge(); err != nil {
+		if listener != nil {
+			_ = listener.Close()
+		}
 		return fmt.Errorf("failed to inject dev bridge: %w", err)
 	}
 
 	uc.watcher = watcher.New(uc.onFileChanged, 500*time.Millisecond)
 	if err := uc.watcher.Start(uc.assetsDir); err != nil {
 		uc.restoreBackup()
+		if listener != nil {
+			_ = listener.Close()
+		}
 		return fmt.Errorf("failed to start file watcher: %w", err)
 	}
 
 	uc.hmr = NewHMRServer(uc.assetsDir)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", uc.hmr.HandleWebSocket)
-	// Loopback only: the bridge connects to ws://localhost:8765, so binding
-	// every interface would only expose project paths to the LAN.
-	listener, err := net.Listen("tcp", "127.0.0.1:8765")
-	if err != nil {
-		logger.Warn(fmt.Sprintf("HMR WebSocket server failed to start: %v", err))
-	} else {
+	if listener != nil {
 		uc.hmrSrv = &http.Server{
 			Handler:           mux,
 			ReadHeaderTimeout: 5 * time.Second,
@@ -111,7 +135,7 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 				logger.Debug(fmt.Sprintf("HMR server stopped: %v", err))
 			}
 		}()
-		logger.Success(fmt.Sprintf("HMR server started on port %d", 8765))
+		logger.Success(fmt.Sprintf("HMR server started on port %d", uc.hmrPort))
 	}
 
 	logger.Success("Dev mode started")
@@ -225,7 +249,7 @@ func (uc *DevModeUseCase) injectDevBridge() error {
 		return fmt.Errorf("index.html not found: %w", err)
 	}
 
-	if strings.Contains(string(data), "ws://localhost:8765") {
+	if strings.Contains(string(data), "tamk-hmr-bridge") || strings.Contains(string(data), "ws://localhost:8765") {
 		// Bridge already injected (previous run died before restoring).
 		// Keep the existing backup untouched so restore still works.
 		uc.backupPath = indexPath + ".tamk_backup"
@@ -238,9 +262,14 @@ func (uc *DevModeUseCase) injectDevBridge() error {
 		return fmt.Errorf("failed to back up index.html: %w", err)
 	}
 
-	bridgeScript := `<script>
+	port := uc.hmrPort
+	if port == 0 {
+		port = 8765
+	}
+	bridgeScript := fmt.Sprintf(`<script>
+/* tamk-hmr-bridge */
 (function() {
-    var ws = new WebSocket('ws://localhost:8765');
+    var ws = new WebSocket('ws://localhost:%d');
     ws.onmessage = function(e) {
         var msg = JSON.parse(e.data);
         if (msg.type === 'reload') { location.reload(); }
@@ -254,7 +283,7 @@ func (uc *DevModeUseCase) injectDevBridge() error {
         ws.send(JSON.stringify({type: 'hello', url: window.location.href}));
     };
 })();
-</script>`
+</script>`, port)
 
 	content := string(data)
 	if strings.Contains(content, "</body>") {
@@ -316,7 +345,7 @@ func (uc *DevModeUseCase) GetStatus() map[string]any {
 	}
 	if uc.hmr != nil {
 		status["hmr_clients"] = uc.hmr.ClientCount()
-		status["hmr_port"] = 8765
+		status["hmr_port"] = uc.hmrPort
 	}
 	return status
 }

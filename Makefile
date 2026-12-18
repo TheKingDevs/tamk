@@ -1,4 +1,4 @@
-.PHONY: build build-linux build-arm install run test test-short lint vet fmt check tidy clean coverage pre-commit dev setup docker-build docker-up bench mocks help
+.PHONY: build build-linux build-arm build-linux-arm install run test test-short lint vet fmt check tidy clean coverage pre-commit dev setup docker-build docker-up bench mocks help
 
 APP_NAME = tamk
 BIN_DIR = bin
@@ -13,7 +13,12 @@ build:
 build-linux:
 	GOOS=linux GOARCH=amd64 go build $(LDFLAGS) -o $(BIN_DIR)/$(APP_NAME)-linux-amd64 ./cmd/$(APP_NAME)
 
+# Termux runs android/arm64 binaries; a linux/arm64 build there reports
+# GOOS=linux and silently disables every Termux branch in the code.
 build-arm:
+	GOOS=android GOARCH=arm64 go build $(LDFLAGS) -o $(BIN_DIR)/$(APP_NAME)-android-arm64 ./cmd/$(APP_NAME)
+
+build-linux-arm:
 	GOOS=linux GOARCH=arm64 go build $(LDFLAGS) -o $(BIN_DIR)/$(APP_NAME)-linux-arm64 ./cmd/$(APP_NAME)
 
 install:
@@ -81,7 +86,7 @@ help:
 	@echo 'Development:'
 	@echo '  build          Build the binary (default)'
 	@echo '  build-linux    Build for linux/amd64'
-	@echo '  build-arm      Build for linux/arm64'
+	@echo '  build-arm      Build for android/arm64 (Termux)'
 	@echo '  install        go install'
 	@echo '  run            Build and run'
 	@echo '  dev            Run in dev mode'

@@ -49,7 +49,12 @@ func NewUpdateRepository() *UpdateRepository {
 	// the cache write then follows.
 	base, err := os.UserCacheDir()
 	if err != nil {
-		base = os.TempDir()
+		// No HOME/XDG: fall back to the resolved temp root, never to a
+		// bare os.TempDir() that points at a nonexistent /tmp in Termux.
+		base, err = config.TempDir()
+		if err != nil {
+			base = config.HomeDir()
+		}
 	}
 	cacheDir := filepath.Join(base, "tamk")
 	_ = os.MkdirAll(cacheDir, 0o700)

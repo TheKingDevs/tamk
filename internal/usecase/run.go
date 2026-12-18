@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
@@ -47,8 +48,10 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 
 	// Per-run temp directory: a fixed .tamk-run inside the project
 	// collided between concurrent runs and RemoveAll deleted whatever
-	// the user already had there.
-	tmpDir, err := os.MkdirTemp("", "tamk-run-*")
+	// the user already had there. config.MkdirTemp resolves a writable
+	// temp root even inside Termux, where /tmp does not exist and a
+	// scrubbed TMPDIR would send os.MkdirTemp to that missing path.
+	tmpDir, err := config.MkdirTemp("tamk-run-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}

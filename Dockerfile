@@ -28,6 +28,6 @@ RUN apk add --no-cache 'ca-certificates>~20261020' openjdk21-jdk~21.0 curl~8 zip
 COPY --from=builder /tamk /usr/local/bin/tamk
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
-EXPOSE 8080 8765
+EXPOSE 9090 8765
 
 ENTRYPOINT ["tamk"]
