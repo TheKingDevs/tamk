@@ -1,6 +1,6 @@
 # 📄 Templates Completos para WebApp
 
-Código-fonte completo de todos os templates em `templates/webapp/`.
+Código-fonte completo de todos os templates em `internal/bundled/templates/webapp/`, embutidos no binario. Override opcional em `~/.tamk/templates/webapp/`; veja [SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
 
 ---
 

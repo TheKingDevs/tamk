@@ -28,6 +28,10 @@ tamk/                                    # Project root
 │       └── main.go                     # Go entry point -> cobra root command
 │
 ├── internal/                           # Clean Architecture layers
+│   ├── bundled/                        # Embedded assets (go:embed, leaf package)
+│   │   ├── bundled.go                  # Template/catalog access + override precedence
+│   │   ├── libraries.json              # Library catalog (embedded)
+│   │   └── templates/                  # 32 .tmpl files (webapp, ui_apk, console, security)
 │   ├── config/                         # Config (config.go, env detection)
 │   ├── delivery/
 │   │   ├── cli/
@@ -76,37 +80,9 @@ tamk/                                    # Project root
 │   └── qrcode/
 │       └── qrcode.go                  # QR code terminal renderer
 │
-├── configs/
-│   └── config.yaml                    # User-facing config sample
-│
 ├── assets/                            # Static resources
 │   └── images/
 │       └── logo.png                   # Project logo
-│
-├── templates/                         # Template system (.tmpl)
-│   ├── webapp/                        # WebApp (11 files)
-│   │   ├── AndroidManifest.xml.tmpl
-│   │   ├── MainActivity.kt.tmpl
-│   │   ├── index.html.tmpl
-│   │   ├── strings.xml.tmpl
-│   │   ├── styles.xml.tmpl
-│   │   ├── icon.xml.tmpl
-│   │   ├── network_security_config.xml.tmpl
-│   │   ├── gitignore_root.tmpl
-│   │   ├── gitignore_assets.tmpl
-│   │   ├── css/
-│   │   │   └── styles.css.tmpl
-│   │   └── js/
-│   │       └── app.js.tmpl
-│   ├── console/                       # Console (1 file)
-│   │   └── Main.kt.tmpl
-│   └── ui_apk/                        # UI APK (6 files)
-│       ├── AndroidManifest.xml.tmpl
-│       ├── MainActivity.kt.tmpl
-│       ├── activity_main.xml.tmpl
-│       ├── strings.xml.tmpl
-│       ├── styles.xml.tmpl
-│       └── icon.xml.tmpl
 │
 ├── bin/                               # Compiled binary output
 │   └── tamk                           # Go binary
@@ -122,6 +98,7 @@ tamk/                                    # Project root
 │   ├── HMR_GUIDE.md                   # HMR quick guide
 │   ├── HMR_EXAMPLES.md                # HMR practical examples
 │   ├── UPDATE_SYSTEM.md               # Update system
+│   ├── SELF_CONTAINED_BINARY.md       # Embedded assets, state, global install
 │   ├── BANNER_UTILS.md                # Banner API
 │   ├── WEBAPP_TEMPLATES.md            # WebApp templates
 │   ├── CONSOLE_TEMPLATES.md           # Console templates

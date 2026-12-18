@@ -52,12 +52,22 @@ pkg install -y golang openjdk-21 kotlin wget zip apksigner aapt2 git
 
 ### Instalacao Rapida
 
+O binario e autossuficiente: templates e catalogo de bibliotecas vao
+embutidos nele, entao copiar so o executavel para um local global e a
+instalacao completa, de qualquer diretorio. O estado do usuario fica
+em `~/.tamk`. Detalhes em
+[documentation/SELF_CONTAINED_BINARY.md](documentation/SELF_CONTAINED_BINARY.md).
+
 ```bash
 git clone https://github.com/TheKingDevs/tamk.git
 cd tamk
-make build
-cp bin/tamk $PREFIX/bin/
+make build-arm
+cp bin/tamk-android-arm64 $PREFIX/bin/tamk
+chmod +x $PREFIX/bin/tamk
 ```
+
+Linux/macOS: `~/.local/bin/tamk`. Windows:
+`%LocalAppData%\Programs\tamk\tamk.exe`.
 
 ### Via Script
 
@@ -200,8 +210,9 @@ Um WebSocket client e injetado no `index.html` para conectar em `ws://localhost:
 
 ### Metodos
 
-1. **git** — `git pull --rebase --autostash` em TAMK_HOME
-2. **go install** — `go install github.com/TheKingDevs/tamk/cmd/tamk@latest`
+O update substitui so o executavel instalado, no lugar, com o asset
+exato da plataforma conferido contra o `SHA256SUMS.txt` da release
+quando publicado; `~/.tamk` nunca e tocado.
 
 ---
 
@@ -268,6 +279,7 @@ CLI (Cobra) → Use Cases → Domain Entities → Templates → Projeto Gerado
 | [documentation/DEV_GUIDE.md](documentation/DEV_GUIDE.md) | Guia de desenvolvimento |
 | [documentation/HMR_SYSTEM.md](documentation/HMR_SYSTEM.md) | Documentacao HMR |
 | [documentation/UPDATE_SYSTEM.md](documentation/UPDATE_SYSTEM.md) | Sistema de atualizacoes |
+| [documentation/SELF_CONTAINED_BINARY.md](documentation/SELF_CONTAINED_BINARY.md) | Binario autossuficiente, overrides e instalacao global |
 | [PRD/workflow.md](PRD/workflow.md) | Product Requirements Document |
 
 ---

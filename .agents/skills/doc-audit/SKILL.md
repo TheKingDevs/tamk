@@ -28,7 +28,7 @@ pkg/errors/errors.go
 pkg/logger/logger.go
 pkg/watcher/watcher.go
 pkg/qrcode/qrcode.go
-templates/**/*.tmpl
+internal/bundled/templates/**/*.tmpl
 Makefile
 ```
 
@@ -44,7 +44,7 @@ For each check, compare what docs claim vs what code actually defines:
 | 4 | **Use case methods** | AGENTS.md §Use Case Layer table | `internal/usecase/*.go` (func signatures) |
 | 5 | **Repository interfaces** | AGENTS.md §Repository Layer table | `internal/domain/repository/*.go` (interface methods) |
 | 6 | **Repository implementations** | AGENTS.md §Repository Layer table | `internal/repository/**/*.go` |
-| 7 | **Template files** | AGENTS.md §Template System table | `templates/**/*.tmpl` (glob) |
+| 7 | **Template files** | AGENTS.md §Template System table | `internal/bundled/templates/**/*.tmpl` (glob) |
 | 8 | **Error sentinels** | AGENTS.md §Errors table | `pkg/errors/errors.go` (var block) |
 | 9 | **Watcher extensions** | AGENTS.md §File Watcher | `pkg/watcher/watcher.go` (WatchExtensions map) |
 | 10 | **Watcher ignore dirs** | AGENTS.md §File Watcher | `pkg/watcher/watcher.go` (IgnoreDirs map) |

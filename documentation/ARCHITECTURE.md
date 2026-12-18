@@ -216,7 +216,7 @@ const Version = "1.0.0"
 type Config struct {
     Version  string
     Env      Environment  // "termux" | "smartide" | "unknown"
-    TAMKHome string       // Base path ($TAMK_HOME or auto-detected)
+    TAMKHome string       // State root ($TAMK_HOME or $HOME/.tamk)
     DevDir   string       // development/
     SDKPath  string       // development/sdk/android.jar
     Keystore string       // development/secret/debug.keystore
@@ -225,12 +225,14 @@ type Config struct {
 
 ### Template Resolution
 
-`GetTemplateDir()` searches in order:
-1. `$TAMK_HOME/templates/{type}/`
-2. Source-relative `templates/{type}/`
-3. `cwd/templates/{type}/`
-4. `/data/data/com.termux/files/usr/opt/tamk/templates/{type}/`
-5. `/usr/opt/tamk/templates/{type}/`
+Templates and the library catalog are embedded in the binary
+(`internal/bundled/`). Reads resolve in exactly two steps:
+1. a user override at `$TAMK_HOME/templates/{type}/{name}` (or
+   `$TAMK_HOME/libs/libraries.json` for the catalog), when it exists;
+2. the embedded asset.
+
+Nothing is read from the working directory or an install tree. See
+[SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
 
 ---
 

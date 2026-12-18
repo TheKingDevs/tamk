@@ -1,299 +1,79 @@
 # 📱 Instalação do TAMK no Termux (Android)
 
-Guia para usar T.A.M.K (Termux APK Manager Kit) diretamente no Termux sem precisar de compilação.
+O binário do T.A.M.K é autossuficiente: templates e catálogo de
+bibliotecas vão embutidos nele. Instalar é colocar o executável em
+`$PREFIX/bin` — o único diretório do PATH padrão do Termux — e usar
+de qualquer diretório. Não é preciso exportar `TAMK_HOME`, editar o
+`~/.bashrc` nem implantar assets. O estado do usuário fica em
+`~/.tamk`. Veja [SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
 
-## 📋 TAMK como Binário Go
-
-O T.A.M.K agora é compilado como um binário Go, suportando arquitetura ARM64. Basta compilar diretamente no Termux ou usar o script de instalação.
-
-## 🚀 Instalação Rápida no Termux
-
-### 1. Instalar Dependências
+## Dependências
 
 ```bash
-# Atualizar Termux
-pkg update
-pkg upgrade
-
-# Instalar Go e ferramentas essenciais
-pkg install golang git openjdk-21 kotlin wget zip apksigner aapt2
-
-# Opcional: para melhor experiência
-pkg install nano vim
+pkg update && pkg upgrade
+pkg install -y golang openjdk-21 kotlin wget zip apksigner aapt2 git
 ```
 
-### 2. Clonar ou Descarregar o TAMK
+## Instalação a partir do código-fonte
 
-**Opção A: Clonar do GitHub**
 ```bash
-cd ~
 git clone https://github.com/TheKingDevs/tamk.git
 cd tamk
+make build-arm
+cp bin/tamk-android-arm64 $PREFIX/bin/tamk
+chmod +x $PREFIX/bin/tamk
 ```
 
-**Opção B: Descarregar do ZIP**
-```bash
-cd ~
-wget https://github.com/TheKingDevs/tamk/archive/refs/heads/main.zip
-unzip main.zip
-cd tamk-main
-```
+`make build-arm` gera o binário `android/arm64`, que é o que o Termux
+executa; um build `linux/arm64` desliga os caminhos específicos do
+Termux.
 
-### 3. Compilar o Binário
-
-```bash
-# Compilar o binário Go
-cd ~/tamk
-go build -o bin/tamk ./cmd/tamk
-
-# Verificar
-bin/tamk version
-```
-
-### 4. Adicionar ao PATH
+## Instalação pelo script
 
 ```bash
-# Adicionar ao PATH da sessão atual
-export PATH="$HOME/.tamk/bin:$PATH"
-
-# Verificar
-tamk version
-tamk --help
+bash scripts/install-termux.sh
 ```
 
-## 🔧 Configurar PATH Permanente
+O script compila e instala em `$PREFIX/bin/tamk` atomicamente, sem
+implantar assets e sem editar arquivos de shell.
 
-Para não precisar exportar o PATH manualmente sempre:
-
-### 1. Editar ~/.bashrc (ou ~/.profile no Termux)
+## Instalação a partir de uma release
 
 ```bash
-# Abrir editor
-nano ~/.bashrc
+pkg install wget
+wget https://github.com/TheKingDevs/tamk/releases/download/<versão>/tamk-android-arm64
+chmod +x tamk-android-arm64
+mv tamk-android-arm64 $PREFIX/bin/tamk
 ```
 
-### 2. Adicionar no final do arquivo
+Confira o download contra o `SHA256SUMS.txt` da release.
 
-```bash
-# Adicionar TAMK ao PATH
-export PATH="$HOME/.tamk/bin:$PATH"
-```
-
-### 3. Aplicar mudanças
-
-```bash
-# Sair do Termux e reabrir, ou:
-source ~/.bashrc
-```
-
-### 4. Agora use normalmente
+## Verificação e primeiros passos
 
 ```bash
 tamk version
-tamk --help
-tamk create
+tamk setup     # baixa o SDK e gera a keystore de debug em ~/.tamk
+tamk create    # assistente de criação (de qualquer diretório)
+tamk build     # dentro do projeto criado
 ```
 
-## 📁 Estrutura de Uso
+## Atualização e remoção
 
-Após instalar:
+`tamk update` substitui só o executável em `$PREFIX/bin`, sem tocar
+em `~/.tamk`. Para remover: `rm $PREFIX/bin/tamk` e, se quiser apagar
+o estado, `rm -rf ~/.tamk`.
 
-```
-~/tamk/                    # Código fonte do TAMK
-  ├── cmd/tamk/main.go    # Entrada principal (Go)
-  ├── internal/           # Clean Architecture layers
-  ├── pkg/                # Pacotes compartilhados
-  ├── templates/          # Templates de projeto
-  └── documentation/
+## Migração de instalações antigas
 
-~/.tamk/                   # Configuração do usuário
-  ├── projects/            # Seus projetos Android
-  ├── config.json          # Configurações
-  └── keystore/            # Keystores assinadas
-```
+Se existir `~/.tamk/templates/` ou `~/.tamk/libs/libraries.json` de
+um instalador antigo, esses arquivos são overrides e vencem os assets
+embutidos. Apague-os se não foram personalizados. Um binário antigo
+em `~/.tamk/bin/` pode ser removido.
 
-## 🎯 Primeiros Passos
+## Limites do Termux
 
-```bash
-# 1. Ver versão
-tamk version
-
-# 2. Criar novo projeto
-tamk create
-# Escolher tipo: UI, Console ou WebApp
-
-# 3. Entrar no diretório do projeto
-cd ~/.tamk/projects/meu-projeto
-
-# 4. Compilar
-tamk build -p minha-senha
-
-# 5. Instalar no dispositivo
-tamk install
-```
-
-## 🔐 Permissões no Termux
-
-**Importante**: Termux não requer `sudo` (já roda como usuário sem root necessário em muitos casos).
-
-Se precisar de permissões especiais:
-
-```bash
-# Alguns comandos podem pedir:
-su
-
-# Ou usar:
-sudo -u termux ...
-```
-
-## 🆘 Solução de Problemas
-
-### Problema: "tamk: command not found"
-
-```bash
-# Solução: Verificar PATH
-export PATH="$HOME/.tamk/bin:$PATH"
-
-# Ou recompilar o binário
-cd ~/tamk && go build -o bin/tamk ./cmd/tamk
-```
-
-### Problema: "Permission denied" ao executar
-
-```bash
-# Solução: Tornar executable
-chmod +x ~/tamk/bin/tamk
-
-# Executar diretamente:
-~/tamk/bin/tamk version
-```
-
-### Problema: "java: command not found"
-
-```bash
-# Solução: Instalar OpenJDK no Termux
-pkg install openjdk-21
-
-# Verificar
-java -version
-```
-
-### Problema: "aapt2: command not found"
-
-```bash
-# Aapt2 precisa ser baixado ou compilado
-# Para Termux, use alternativa:
-pkg install android-tools
-
-# Ou configure SDK manualmente:
-tamk setup
-```
-
-### Problema: Arquivo muito grande ao clonar
-
-```bash
-# Use shallow clone
-git clone --depth 1 https://github.com/TheKingDevs/tamk.git
-```
-
-## 💡 Dicas para Termux
-
-### 1. Usar com Screen
-
-Para manter sessões ativas:
-
-```bash
-# Instalar screen
-pkg install screen
-
-# Iniciar sessão nomeada
-screen -S tamk
-
-# Rodar TAMK
-tamk dev
-
-# Desconectar: Ctrl+A, depois D
-# Reconectar: screen -r tamk
-```
-
-### 2. Função Shell Personalizada
-
-```bash
-# Adicionar à ~/.bashrc
-tamk_quick() {
-    echo "🚀 TAMK Quick Menu"
-    echo "1) tamk version"
-    echo "2) tamk create"
-    echo "3) tamk build"
-    echo "4) tamk dev"
-    echo "5) tamk --help"
-    read -p "Escolha: " opt
-    
-    case $opt in
-        1) tamk version ;;
-        2) tamk create ;;
-        3) read -p "Senha: " pass && tamk build -p "$pass" ;;
-        4) tamk dev ;;
-        5) tamk --help ;;
-    esac
-}
-
-# Usar: tamk_quick
-```
-
-### 3. Executar em Background
-
-```bash
-# Rodar em background
-nohup tamk dev &
-
-# Ver processos
-ps aux | grep tamk
-
-# Matar processo
-pkill -f "tamk dev"
-```
-
-## 📦 Compilar o Binário Go para ARM
-
-Para compilar o binário Go diretamente no Termux:
-
-```bash
-# 1. Instalar Go
-pkg install golang
-
-# 2. Compilar o binário
-cd ~/tamk
-go build -o bin/tamk ./cmd/tamk
-
-# 3. Adicionar ao PATH
-export PATH="$HOME/.tamk/bin:$PATH"
-```
-
-**Nota**: O binário compilado será para ARM64 (arquitetura do Termux).
-
-## 📚 Próximas Ações
-
-1. ✅ Instale Go e dependências
-2. ✅ Clone ou baixe TAMK
-3. ✅ Compile o binário com `go build`
-4. ✅ Execute `tamk create`
-5. ✅ Desenvolva seu projeto Android!
-
-## 🔗 Recursos Úteis
-
-- [Termux Wiki](https://wiki.termux.com/)
-- [Termux GitHub](https://github.com/termux/termux-app)
-- [TAMK Documentation](../documentation/)
-- [TAMK Quick Start](../documentation/QUICKSTART.md)
-
-## 📞 Suporte
-
-- Termux issues: https://github.com/termux/termux-app/issues
-- TAMK issues: https://github.com/TheKingDevs/tamk/issues
-
----
-
-<div align="center">
-  <sub>TAMK v1.0.0 | Termux Edition</sub>
-</div>
+Não há `/usr` nem `/tmp` utilizável no caminho padrão (o temporário é
+`$PREFIX/tmp`), e `/sdcard` é `noexec`, sem symlink nem chmod — por
+isso o binário fica em `$PREFIX/bin` e o estado em `~/.tamk`, ambos no
+diretório privado do app. Fontes e detalhes em
+[SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).

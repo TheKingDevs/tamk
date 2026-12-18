@@ -100,6 +100,10 @@ cmd/tamk/main.go
 │   ├── entity/                        # Project, Build, Template, Keystore, Update, Security
 │   ├── valueobject/                   # ProjectName, Version, PackageName
 │   └── repository/                    # Interface contracts (ports)
+├── internal/bundled/
+│   ├── bundled.go                    # Embedded templates + catalog (leaf package)
+│   ├── libraries.json                # Library catalog (embedded)
+│   └── templates/                    # 32 .tmpl files (embedded)
 ├── internal/config/
 │   └── config.go                     # Version, SDK, env, paths
 ├── internal/repository/
@@ -109,8 +113,6 @@ cmd/tamk/main.go
 │   ├── manager.go                     # ToolManager interface
 │   ├── system.go                      # System tools (Linux/macOS/Android)
 │   └── embedded.go                    # Embedded tools (Windows)
-├── configs/
-│   └── config.yaml                   # User-facing config sample
 └── pkg/
     ├── logger/logger.go               # Structured slog-based logger with ANSI colors
     ├── errors/errors.go               # Domain error types
@@ -204,19 +206,16 @@ tamk/
 │   │   ├── system_stub.go           # Windows stub for system tools
 │   │   ├── embedded_stub.go         # Non-Windows stub for embedded tools
 │   │   └── sdk_embed.go             # go:embed for android.jar
+│   ├── bundled/                      # Embedded assets (go:embed, leaf package)
+│   │   ├── bundled.go                # Template/catalog access + override precedence
+│   │   ├── libraries.json            # Library catalog (embedded)
+│   │   └── templates/                # .tmpl files per project type (embedded)
 │   └── config/                       # Internal config (config.go, env detection)
-├── configs/
-│   ├── config.yaml                  # User-facing config sample
 ├── pkg/                             # Shared utilities
 │   ├── logger/logger.go             # Structured slog-based logger with ANSI colors
 │   ├── errors/errors.go             # Domain error types
 │   ├── watcher/watcher.go           # fsnotify-based file watcher
 │   └── qrcode/qrcode.go            # QR code terminal renderer
-├── templates/                       # .tmpl files per project type
-│   ├── webapp/                      # 11 templates (xml/, kotlin/, css/, js/)
-│   ├── console/                     # 1 template
-│   ├── ui_apk/                      # 6 templates (xml/, kotlin/)
-│   └── security/kotlin/             # 5 security templates
 ├── scripts/                         # Platform-specific installers
 │   ├── install-termux.sh            # Termux installer
 │   ├── install-linux.sh             # Multi-distro Linux installer
@@ -350,7 +349,12 @@ MyWebApp/
 
 ## TEMPLATE SYSTEM
 
-### Location: `templates/{type}/`
+### Location: `internal/bundled/templates/{type}/` (embedded in the binary)
+
+Reads resolve in exactly two steps: a user override at
+`$TAMK_HOME/templates/{type}/{name}` when it exists, otherwise the
+embedded template. Nothing is read from the working directory or an
+install tree. See `documentation/SELF_CONTAINED_BINARY.md`.
 
 ### Template Files
 
@@ -364,10 +368,10 @@ MyWebApp/
 ### Template Processing Flow (in `internal/repository/filesystem/template_repository.go`)
 
 ```
-1. Read .tmpl file from tmpl_dir via TemplateRepository
+1. Resolve the .tmpl via TemplateRepository (override, then embedded)
 2. Apply replacements via strings.Replacer ({{PLACEHOLDER}})
 3. Write to final_path in project directory
-4. Skip missing templates with WARNING (non-fatal)
+4. A missing or unreadable template is a hard error (never skipped)
 ```
 
 ### MainActivity.kt.tmpl Key Features (WebApp)
@@ -578,8 +582,10 @@ delivery/cli/  (wires dependencies, handles CLI input)
 
 ### Update Methods (auto-detected)
 
-1. **git**: `git pull --rebase --autostash` in TAMK_HOME
-2. **go install**: `go install github.com/TheKingDevs/tamk/cmd/tamk@latest`
+The running executable is replaced in place with the exact release
+asset for the platform (checksum-verified when the release publishes
+`SHA256SUMS.txt`, staged binary run before the swap). State and
+overrides under `~/.tamk` are never touched.
 
 ---
 
@@ -634,7 +640,7 @@ ASCII art logo loaded and rendered during `tamk create` and `tamk version`.
 | Environment detection | Termux (`/data/data/com.termux`), Debian, Ubuntu, Arch/Manjaro, Fedora, unknown |
 | Secure paths | `SecurePath()` with `filepath.Join()` + `filepath.Clean()` + prefix check |
 | Path validation | Ensures all paths are under home or cwd |
-| Template resolution | `GetTemplateDir(type)` — searches TAMK_HOME, source dir, cwd, system paths |
+| Template resolution | Embedded (`internal/bundled/`); explicit override under `$TAMK_HOME/templates/` wins; never cwd or install tree |
 
 ### QR Code (`pkg/qrcode/qrcode.go`)
 
@@ -789,8 +795,8 @@ find decompiled -name "*.java" | grep -E "(Guardian|RASP)"
 
 | File | Purpose |
 | :--- | :--- |
-| `templates/security/kotlin/GuardianBridge.kt.tmpl` | Main security class |
-| `templates/security/kotlin/RASPSecurityModule.kt.tmpl` | Runtime protection |
+| `internal/bundled/templates/security/kotlin/GuardianBridge.kt.tmpl` | Main security class |
+| `internal/bundled/templates/security/kotlin/RASPSecurityModule.kt.tmpl` | Runtime protection |
 | `internal/domain/entity/security.go` | SecurityConfig entity |
 | `internal/usecase/asset_encryptor.go` | AES-256-GCM encryption |
 | `documentation/GUARDIAN_SECURITY.md` | Full documentation |
@@ -840,7 +846,7 @@ RASPSecurityModule.start(context, 5000L) { threat ->
 14. **Build cache** — APK existence is verified (`os.Stat`) alongside hash comparison; do not remove this check.
 15. **Never remove existing code** — Do not delete functions, features, files, or interface methods without explicit user approval. If a critical case truly requires removal, report in the anchored summary: (a) why removal is necessary, (b) what problem the removed code caused, (c) what replaces it. The user must explicitly approve before removal.
 16. **Only improve, fix, or update** — The default stance is to extend and enhance existing code, not replace or delete. When you find broken code, fix it — do not rip it out and start over.
-17. **Libraries registry** — `libs/libraries.json` is the shipped library catalog. If missing at runtime, code in `LibraryManager.loadRegistry()` auto-creates it from embedded defaults. Keep both the shipped file and the Go embedded defaults in sync.
+17. **Libraries registry** — `internal/bundled/libraries.json` is the shipped library catalog, embedded in the binary and the single source of truth. A user override at `$TAMK_HOME/libs/libraries.json` wins when present; the embedded catalog is never persisted to disk.
 
 ---
 
@@ -853,32 +859,32 @@ Every agent MUST validate the following before marking a task as done:
 #### 1. Build Pipeline Test (REQUIRED)
 ```bash
 # Rebuild tamk binary
-cd /root/projects/golang/tamk && go build -o /root/.tamk/bin/tamk ./cmd/tamk
+go build -o bin/tamk ./cmd/tamk && cp bin/tamk "$PREFIX/bin/tamk"  # or ~/.local/bin/tamk on Linux/macOS
 
 # Create and build ALL 3 project types using flags (non-interactive)
-cd /root/testes
-/root/.tamk/bin/tamk create -n RegTestUIAPK -t ui_apk -v 1.0.0 -a Agent
-/root/.tamk/bin/tamk create -n RegTestWebLocal -t webapp -v 1.0.0 -a Agent --web-mode internal
-/root/.tamk/bin/tamk create -n RegTestWebExtern -t webapp -v 1.0.0 -a Agent --web-mode external --url https://example.com
+cd "$(mktemp -d)"
+tamk create -n RegTestUIAPK -t ui_apk -v 1.0.0 -a Agent
+tamk create -n RegTestWebLocal -t webapp -v 1.0.0 -a Agent --web-mode internal
+tamk create -n RegTestWebExtern -t webapp -v 1.0.0 -a Agent --web-mode external --url https://example.com
 
 # Build all 3
-cd /root/testes/RegTestUIAPK && /root/.tamk/bin/tamk build -p test123
-cd /root/testes/RegTestWebLocal && /root/.tamk/bin/tamk build -p test123
-cd /root/testes/RegTestWebExtern && /root/.tamk/bin/tamk build -p test123
+cd "$(mktemp -d)"/RegTestUIAPK && tamk build -p test123
+cd "$(mktemp -d)"/RegTestWebLocal && tamk build -p test123
+cd "$(mktemp -d)"/RegTestWebExtern && tamk build -p test123
 ```
 
 **ALL 3 builds MUST succeed. If any fails, the change has a regression.**
 
 #### 2. Go Tests (REQUIRED)
 ```bash
-cd /root/projects/golang/tamk && go test ./... -count=1
+go test ./... -count=1
 ```
 
 **ALL tests MUST pass. No exceptions.**
 
 #### 3. Build & Vet (REQUIRED)
 ```bash
-cd /root/projects/golang/tamk && go build ./... && go vet ./...
+go build ./... && go vet ./...
 ```
 
 ### What Constitutes a Regression
@@ -893,14 +899,14 @@ cd /root/projects/golang/tamk && go build ./... && go vet ./...
 
 ### Regression Test Projects Location
 
-Test projects for validation are created in `/root/testes/`:
+Test projects for validation are created in a scratch directory:
 - `RegTestUIAPK/` — Native Android UI project
 - `RegTestWebLocal/` — WebApp with local assets
 - `RegTestWebExtern/` — WebApp with external URL
 
 **Always clean up after testing:**
 ```bash
-rm -rf /root/testes/RegTest*
+rm -rf RegTest*
 ```
 
 ### Anti-Regression Checklist (per task)
@@ -919,16 +925,17 @@ rm -rf /root/testes/RegTest*
 
 ## CRITICAL NOTES
 
-- **Templates**: All templates in `templates/` — never modify without testing both creation and build.
+- **Templates**: All templates in `internal/bundled/templates/`, embedded in the binary — never modify without testing both creation and build. Every mapping must resolve to an embedded template (coverage test).
 - **Keystore**: Sensitive files in `secret/` — never log or expose passwords in error output.
 - **Environment**: Assumes Termux with Go 1.26+, OpenJDK 21, Kotlin, aapt2, apksigner, zipalign.
-- **SDK Path**: Configured via `internal/config/config.go` from `TAMK_HOME` or auto-detected; falls back to `tamk setup`.
+- **SDK Path**: Derived in `internal/config/config.go` from the state root (`$TAMK_HOME` or `$HOME/.tamk`, never from the executable location); falls back to `tamk setup`.
 - **Build Cache**: `.build_cache` file for hash comparison + APK existence check; `assets/cache/` for temp files — safe to delete.
 - **Dev Bridge**: Inline JS injected/removed by dev mode; `index.html.tamk_backup` preserved.
-- **Config Singleton**: `config.New()` instantiates fresh config per call — consistent paths rely on `TAMK_HOME` env var.
+- **Config Singleton**: `config.New()` instantiates fresh config per call — paths derive from the one state root (`$TAMK_HOME` or `$HOME/.tamk`).
 - **Async Lifecycle**: Dev server runs goroutines; proper shutdown via context cancellation + WaitGroup.
 - **fsnotify**: Optional dependency; dev mode fails gracefully if not available.
-- **Libraries Registry**: `libs/libraries.json` is the shipped library catalog. Both the shipped JSON file and the embedded Go defaults in `LibraryManager.loadRegistry()` must be kept in sync. If one is updated, the other must reflect the change.
+- **Libraries Registry**: `internal/bundled/libraries.json` is the shipped library catalog, embedded in the binary; there is no second copy to keep in sync. `$TAMK_HOME/libs/libraries.json` is a user override, never auto-created.
+- **Self-contained binary**: Copying the executable alone to a global location (`$PREFIX/bin`, `~/.local/bin`, `%LocalAppData%\Programs\tamk`) is a complete install. Never reintroduce filesystem asset lookup outside the documented `TAMK_HOME` overrides. See `documentation/SELF_CONTAINED_BINARY.md`.
 - **Clean Architecture**: Never break the Dependency Rule — `internal/` packages must only import inward.
 
 ---

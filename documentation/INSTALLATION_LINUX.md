@@ -1,166 +1,52 @@
 # 🐧 Instalação do TAMK no Linux
 
-Guia completo para instalar o T.A.M.K (Termux APK Manager Kit) no Linux.
+O binário do T.A.M.K é autossuficiente: templates e catálogo de
+bibliotecas vão embutidos nele. A instalação coloca o executável em
+`~/.local/bin/tamk`, sem sudo, sem implantar assets e sem editar
+arquivos de shell. O estado do usuário fica em `~/.tamk`. Veja
+[SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
 
-## 📋 Pré-requisitos
+## Dependências
 
-- Linux com suporte a bash (Ubuntu, Debian, Fedora, Arch, etc.)
-- Permissões de sudo para instalação global
-- Espaço em disco: ~250MB
+Go 1.26+ para compilar; OpenJDK 21, Kotlin, `aapt2`, `apksigner` e
+`zip` para compilar APKs (ou deixe o `tamk setup` baixar as
+ferramentas de build para `~/.tamk/tools`).
 
-## 🚀 Instalação Rápida
-
-### 1. Download do Pacote
-
-Baixe o arquivo ZIP mais recente:
-
-```bash
-# Opção 1: Usando wget
-wget https://seu-servidor.com/tamk-proprietary-1.0.0-linux.zip
-
-# Opção 2: Usando curl
-curl -O https://seu-servidor.com/tamk-proprietary-1.0.0-linux.zip
-```
-
-### 2. Extrair e Instalar
+## Instalação
 
 ```bash
-# Extrair o arquivo
-unzip tamk-proprietary-1.0.0-linux.zip
-
-# Oferecer permissão ao script
-chmod +x install.sh
-
-# Executar instalação
-sudo ./install.sh
-```
-
-### 3. Verificar Instalação
-
-```bash
-# Testar versão
+git clone https://github.com/TheKingDevs/tamk.git
+cd tamk
+bash scripts/install-linux.sh
 tamk version
-
-# Ver ajuda
-tamk --help
 ```
 
-✅ Se os comandos acima funcionarem, a instalação foi bem-sucedida!
-
-## 📍 Locais de Instalação
-
-Após a instalação, os seguintes locais são usados:
-
-- **Binário**: `/opt/tamk/tamk` (diretório completo com dependências)
-- **Link**: `/usr/local/bin/tamk` (comando global)
-- **Configuração**: `~/.tamk/` (arquivos do usuário)
-
-## 🔧 Uso Global
-
-Após a instalação, você pode usar TAMK em qualquer terminal:
+Se `~/.local/bin` não estiver no seu PATH, o instalador avisa e
+mostra a linha exata para adicionar ao seu arquivo de shell:
 
 ```bash
-# Criar novo projeto
-tamk create
-
-# Compilar projeto atual
-tamk build -p sua-senha
-
-# Instalar APK no dispositivo
-tamk install
-
-# Modo desenvolvimento com live reload
-tamk dev
-
-# Ver opções
-tamk --help
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-## 🗑️ Desinstalação
-
-Para remover completamente o TAMK:
+Também dá para instalar manualmente a partir de uma release ou de um
+build local:
 
 ```bash
-# Remover instalação global
-sudo rm -rf /opt/tamk
-
-# Remover link simbólico
-sudo rm -f /usr/local/bin/tamk
-
-# Remover configurações do usuário (opcional)
-rm -rf ~/.tamk/
+make build
+mkdir -p ~/.local/bin
+cp bin/tamk ~/.local/bin/tamk
+chmod +x ~/.local/bin/tamk
 ```
 
-## 🔄 Atualização
+## Atualização e remoção
 
-Para atualizar para uma versão mais recente:
+`tamk update` substitui só o executável instalado, sem tocar em
+`~/.tamk`. Para remover: `rm ~/.local/bin/tamk` e, se quiser apagar o
+estado, `rm -rf ~/.tamk`.
 
-```bash
-# Verificar atualizações disponíveis
-tamk update
+## Migração de instalações antigas
 
-# Ou reinstalar manualmente
-sudo rm -rf /opt/tamk /usr/local/bin/tamk
-sudo ./install.sh [novo-arquivo.zip]
-```
-
-## 🆘 Solução de Problemas
-
-### Problema: Permissão Negada ao Instalar
-
-```bash
-# Solução: Use sudo
-sudo ./install.sh
-```
-
-### Problema: zip: command not found
-
-```bash
-# Instale unzip
-sudo apt install unzip          # Debian/Ubuntu
-sudo dnf install unzip          # Fedora/RHEL
-sudo pacman -S unzip            # Arch
-```
-
-### Problema: tamk command not found após instalação
-
-```bash
-# Verifique se o link existe
-ls -la /usr/local/bin/tamk
-
-# Se não existir, reinstale
-sudo ./install.sh
-```
-
-### Problema: /usr/local/bin não está no PATH
-
-```bash
-# Tente com caminho completo
-/usr/local/bin/tamk version
-
-# Se funcionar, adicione ao PATH em ~/.bashrc ou ~/.zshrc
-export PATH="/usr/local/bin:$PATH"
-```
-
-## 📝 Distribuições Testadas
-
-- ✅ Ubuntu 20.04+
-- ✅ Debian 11+
-- ✅ Fedora 35+
-- ✅ Arch Linux
-- ✅ Linux Mint 20+
-
-## 📞 Suporte
-
-Se encontrar problemas:
-
-1. Verifique a versão: `tamk version`
-2. Veja os logs: `tamk --verbose --help`
-3. Consulte a documentação: `/opt/tamk/README.md`
-4. Reporte issues em: https://github.com/TheKingDevs/tamk/issues
-
----
-
-<div align="center">
-  <sub>TAMK v1.0.0 | Instalação Linux</sub>
-</div>
+Se existir `~/.tamk/templates/` ou `~/.tamk/libs/libraries.json` de
+um instalador antigo, esses arquivos são overrides e vencem os assets
+embutidos. Apague-os se não foram personalizados. Um binário antigo
+em `~/.tamk/bin/` pode ser removido.

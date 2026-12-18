@@ -152,8 +152,9 @@ type Config struct {
     Version    string       // "1.0.0"
     Env        Environment  // "termux" | "debian" | "ubuntu" | "arch" | "fedora" | "unknown"
     EnvType    string       // TAMK_ENV env var
-    TAMKHome   string       // Installation root
+    TAMKHome   string       // State root ($TAMK_HOME or $HOME/.tamk)
     DevDir     string       // development/
+    ToolsDir   string       // tools/{os}/
     SDKPath    string       // development/sdk/android.jar
     Keystore   string       // development/secret/debug.keystore
     PkgMgr     string       // Detected package manager
@@ -161,8 +162,7 @@ type Config struct {
 }
 
 func New() *Config
-func ConfigFromEnv() *Config
-func (c *Config) GetTemplateDir(templateType string) string
+func DisplayVersion() string
 func (c *Config) GetProjectDir(name string) string
 func (c *Config) IsTermux() bool
 func (c *Config) Validate() error
@@ -173,7 +173,7 @@ func (c *Config) DetectPackageName(author, name string) string
 
 ## 2. Templates
 
-### WebApp (`templates/webapp/`)
+### WebApp (`internal/bundled/templates/webapp/`, embedded)
 
 | Template | Destination | Purpose |
 | :--- | :--- | :--- |
@@ -190,7 +190,7 @@ func (c *Config) DetectPackageName(author, name string) string
 | `gitignore_root.tmpl` | `.gitignore` | Project root |
 | `gitignore_assets.tmpl` | `src/main/assets/.gitignore` | Assets (internal) |
 
-### UI APK (`templates/ui_apk/`)
+### UI APK (`internal/bundled/templates/ui_apk/`, embedded)
 
 | Template | Destination | Purpose |
 | :--- | :--- | :--- |
@@ -201,7 +201,7 @@ func (c *Config) DetectPackageName(author, name string) string
 | `styles.xml.tmpl` | `res/values/styles.xml` | Theme |
 | `icon.xml.tmpl` | `res/drawable/ic_launcher*.xml` | Icon |
 
-### Console (`templates/console/`)
+### Console (`internal/bundled/templates/console/`, embedded)
 
 | Template | Destination | Purpose |
 | :--- | :--- | :--- |

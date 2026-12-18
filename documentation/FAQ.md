@@ -84,7 +84,19 @@ Use a senha definida na criação: `tamk build -p SUA_SENHA`. Perdeu? Não há r
 
 ### `tamk` não reconhecido?
 
-Reinicie o Termux ou `source ~/.bashrc`. Verifique se `$PREFIX/bin/tamk` existe e tem permissão de execução.
+Verifique se o binário está no local global da plataforma
+(`$PREFIX/bin/tamk` no Termux, `~/.local/bin/tamk` no Linux/macOS) e
+tem permissão de execução. No Linux/macOS, confira se `~/.local/bin`
+está no PATH.
+
+### "required template ... not found" ao criar projeto?
+
+Templates vão embutidos no binário, então isso indica um override
+quebrado em `~/.tamk/templates/` (por exemplo, implantado por um
+instalador antigo) ou um binário muito antigo. Apague
+`~/.tamk/templates/` e `~/.tamk/libs/libraries.json` se não foram
+personalizados e atualize o binário. Veja
+[SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
 
 ### Build pula ("Nada mudou")?
 

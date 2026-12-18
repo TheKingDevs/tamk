@@ -8,6 +8,31 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Self-contained binary**: templates and the library catalog are
+  embedded in the executable (`internal/bundled/`), so copying only
+  the binary to a global location (`$PREFIX/bin` on Termux,
+  `~/.local/bin` on Linux/macOS, `%LocalAppData%\Programs\tamk` on
+  Windows) is a complete install that works from any directory.
+  Previously a lone binary failed project creation with
+  `required template xml/AndroidManifestCompose.xml.tmpl not found`,
+  the state root was derived from the executable path (pointing at
+  `$PREFIX` or `/usr/local` for global installs), templates were also
+  read from the working directory, Guardian templates were skipped
+  silently when missing while the log claimed they were injected, the
+  persisted default catalog froze at first run and shadowed
+  binary-only upgrades, and a `v`-prefixed version stamp rendered as
+  `vv1.0.0-55-g7f7cdd3`. Reads now resolve through one documented
+  precedence — an explicit user override under `~/.tamk` wins,
+  otherwise the embedded asset — state defaults to `~/.tamk`
+  regardless of the executable location, installers deploy nothing
+  but the binary, and `tamk update` replaces only the executable in
+  place (verified against the release `SHA256SUMS.txt` when
+  published). The never-read `configs/config.yaml` sample, which
+  carried a plaintext debug-password field, was removed. See
+  `documentation/SELF_CONTAINED_BINARY.md`, including the migration
+  note for previously deployed `~/.tamk/templates` and
+  `~/.tamk/libs/libraries.json` overrides.
+
 - **Termux has no /tmp**: temporary directories now resolve through a
   single resolver (`TMPDIR` when valid, then `$PREFIX/tmp` in Termux,
   then tamk-owned cache directories) instead of assuming the desktop

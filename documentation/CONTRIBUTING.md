@@ -37,7 +37,7 @@ Sistema de Arquivos
 
 ### 1. Templates (Prioridade Alta)
 
-Novos layouts em `templates/`:
+Novos layouts em `internal/bundled/templates/` (embutidos no binario; todo mapping precisa de um template correspondente, e o teste de cobertura falha se um ficar orfao):
 - `login_activity.xml.tmpl` + `LoginActivity.kt.tmpl`
 - `settings_activity.xml.tmpl` com PreferenceFragment
 - `compose_activity.tmpl` (Jetpack Compose)
