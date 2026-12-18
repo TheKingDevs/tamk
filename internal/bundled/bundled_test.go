@@ -1,6 +1,8 @@
 package bundled
 
 import (
+	"bytes"
+	"image/png"
 	"strings"
 	"testing"
 )
@@ -77,32 +79,63 @@ func TestTemplateCreditsAndLauncherIcons(t *testing.T) {
 			t.Errorf("%s/%s missing organization credit", tc.typ, tc.name)
 		}
 	}
-	backgrounds := map[string]bool{}
+	// Each Android type carries its own launcher artwork: an adaptive
+	// foreground PNG at every density plus square and round fallback
+	// mipmaps for pre-API 26 launchers, over a background in the color
+	// the artwork was drawn on (white for the XML bell and the Compose
+	// counter, black for the WebApp globe).
+	wantBackground := map[string]string{
+		"xml": "#FFFFFF", "compose": "#FFFFFF", "webapp": "#000000",
+	}
+	foregroundSizes := map[string]int{
+		"mdpi": 108, "hdpi": 162, "xhdpi": 216, "xxhdpi": 324, "xxxhdpi": 432,
+	}
+	fallbackSizes := map[string]int{
+		"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192,
+	}
 	for _, tc := range []struct{ typ, kind string }{
 		{"ui_apk", "xml"},
 		{"ui_apk", "compose"},
 		{"webapp", "webapp"},
 	} {
-		for _, part := range []string{"background", "foreground", "fallback", "adaptive"} {
-			data, err := Template(tc.typ, "xml/icon_"+tc.kind+"_"+part+".xml.tmpl")
+		background, err := Template(tc.typ, "xml/icon_"+tc.kind+"_background.xml.tmpl")
+		if err != nil {
+			t.Fatalf("%s icon background: %v", tc.kind, err)
+		}
+		if !strings.Contains(string(background), wantBackground[tc.kind]) {
+			t.Errorf("%s background = %s, want fill %s", tc.kind, background, wantBackground[tc.kind])
+		}
+		adaptive, err := Template(tc.typ, "xml/icon_"+tc.kind+"_adaptive.xml.tmpl")
+		if err != nil {
+			t.Fatalf("%s adaptive icon: %v", tc.kind, err)
+		}
+		if !strings.Contains(string(adaptive), "<adaptive-icon") ||
+			!strings.Contains(string(adaptive), "@drawable/ic_launcher_foreground") {
+			t.Errorf("%s adaptive icon malformed:\n%s", tc.kind, adaptive)
+		}
+		for dpi, size := range foregroundSizes {
+			data, err := Template(tc.typ, "icons/"+tc.kind+"/foreground-"+dpi+".png")
 			if err != nil {
-				t.Fatalf("%s icon %s: %v", tc.kind, part, err)
+				t.Fatalf("%s foreground %s: %v", tc.kind, dpi, err)
 			}
-			if strings.Contains(string(data), "#6200EE") {
-				t.Errorf("%s icon %s still has the prototype purple", tc.kind, part)
-			}
-			if part == "background" {
-				backgrounds[string(data)] = true
-			}
-			if part == "adaptive" && !strings.Contains(string(data), "<adaptive-icon") {
-				t.Errorf("%s adaptive icon malformed", tc.kind)
-			}
-			if part == "foreground" && !strings.Contains(string(data), "#3DDC84") {
-				t.Errorf("%s foreground missing Android head green", tc.kind)
+			cfg, err := png.DecodeConfig(bytes.NewReader(data))
+			if err != nil || cfg.Width != size || cfg.Height != size {
+				t.Errorf("%s foreground %s = %dx%d (%v), want %dx%d",
+					tc.kind, dpi, cfg.Width, cfg.Height, err, size, size)
 			}
 		}
-	}
-	if len(backgrounds) != 3 {
-		t.Errorf("launcher backgrounds = %d distinct, want 3 (one per type)", len(backgrounds))
+		for dpi, size := range fallbackSizes {
+			for _, name := range []string{"launcher-", "launcher-round-"} {
+				data, err := Template(tc.typ, "icons/"+tc.kind+"/"+name+dpi+".png")
+				if err != nil {
+					t.Fatalf("%s %s%s: %v", tc.kind, name, dpi, err)
+				}
+				cfg, err := png.DecodeConfig(bytes.NewReader(data))
+				if err != nil || cfg.Width != size || cfg.Height != size {
+					t.Errorf("%s %s%s = %dx%d (%v), want %dx%d",
+						tc.kind, name, dpi, cfg.Width, cfg.Height, err, size, size)
+				}
+			}
+		}
 	}
 }

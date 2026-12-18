@@ -35,7 +35,7 @@ func NewTemplateRepository(cfg *config.Config) *TemplateRepository {
 }
 
 func (r *TemplateRepository) LoadTemplateForType(ctx context.Context, projectType, name string) (string, error) {
-	if !strings.HasSuffix(name, ".tmpl") {
+	if !strings.HasSuffix(name, ".tmpl") && !strings.HasSuffix(name, ".png") {
 		name += ".tmpl"
 	}
 	data, override, err := bundled.Load(r.cfg.TAMKHome, projectType, name)
@@ -116,9 +116,6 @@ func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateM
 		{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
 		{Dest: "res/values/styles.xml", Template: "xml/styles.xml.tmpl"},
 		{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_webapp_background.xml.tmpl"},
-		{Dest: "res/drawable/ic_launcher_foreground.xml", Template: "xml/icon_webapp_foreground.xml.tmpl"},
-		{Dest: "res/mipmap/ic_launcher.xml", Template: "xml/icon_webapp_fallback.xml.tmpl"},
-		{Dest: "res/mipmap/ic_launcher_round.xml", Template: "xml/icon_webapp_fallback.xml.tmpl"},
 		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_webapp_adaptive.xml.tmpl"},
 		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_webapp_adaptive.xml.tmpl"},
 		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
@@ -127,6 +124,7 @@ func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateM
 		{Dest: "src/main/kotlin/", Template: "kotlin/MainActivity.kt.tmpl"},
 		{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
 	}
+	mappings = append(mappings, iconMappings("webapp")...)
 	if internal {
 		mappings = append(mappings,
 			entity.TemplateMapping{Dest: "src/main/assets/index.html", Template: "index.html.tmpl", Internal: true},
@@ -140,14 +138,11 @@ func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateM
 
 func (r *TemplateRepository) getUIAPKMappings(compose bool) []entity.TemplateMapping {
 	if compose {
-		return []entity.TemplateMapping{
+		return append([]entity.TemplateMapping{
 			{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifestCompose.xml.tmpl"},
 			{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
 			{Dest: "res/values/styles.xml", Template: "xml/styles_compose.xml.tmpl"},
 			{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_compose_background.xml.tmpl"},
-			{Dest: "res/drawable/ic_launcher_foreground.xml", Template: "xml/icon_compose_foreground.xml.tmpl"},
-			{Dest: "res/mipmap/ic_launcher.xml", Template: "xml/icon_compose_fallback.xml.tmpl"},
-			{Dest: "res/mipmap/ic_launcher_round.xml", Template: "xml/icon_compose_fallback.xml.tmpl"},
 			{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_compose_adaptive.xml.tmpl"},
 			{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_compose_adaptive.xml.tmpl"},
 			{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
@@ -155,17 +150,14 @@ func (r *TemplateRepository) getUIAPKMappings(compose bool) []entity.TemplateMap
 			{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
 			{Dest: "src/main/kotlin/", Template: "kotlin/MainActivityCompose.kt.tmpl"},
 			{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
-		}
+		}, iconMappings("compose")...)
 	}
-	return []entity.TemplateMapping{
+	return append([]entity.TemplateMapping{
 		{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifest.xml.tmpl"},
 		{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main.xml.tmpl"},
 		{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
 		{Dest: "res/values/styles.xml", Template: "xml/styles.xml.tmpl"},
 		{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_xml_background.xml.tmpl"},
-		{Dest: "res/drawable/ic_launcher_foreground.xml", Template: "xml/icon_xml_foreground.xml.tmpl"},
-		{Dest: "res/mipmap/ic_launcher.xml", Template: "xml/icon_xml_fallback.xml.tmpl"},
-		{Dest: "res/mipmap/ic_launcher_round.xml", Template: "xml/icon_xml_fallback.xml.tmpl"},
 		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
 		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
 		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
@@ -173,7 +165,38 @@ func (r *TemplateRepository) getUIAPKMappings(compose bool) []entity.TemplateMap
 		{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
 		{Dest: "src/main/kotlin/", Template: "kotlin/MainActivity.kt.tmpl"},
 		{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
+	}, iconMappings("xml")...)
+}
+
+// iconMappings returns the launcher icon files for one template kind:
+// the adaptive-icon foreground PNG at every density (108dp canvas,
+// artwork inside the safe zone) and the pre-API 26 fallback mipmaps
+// (square and round). The artwork ships embedded in the binary; a
+// user override under $TAMK_HOME/templates/<type>/icons/<kind>/ wins
+// through the same precedence as every other template.
+func iconMappings(kind string) []entity.TemplateMapping {
+	densities := []string{"mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"}
+	mappings := make([]entity.TemplateMapping, 0, len(densities)*3)
+	for _, dpi := range densities {
+		mappings = append(mappings,
+			entity.TemplateMapping{
+				Dest:     "res/drawable-" + dpi + "/ic_launcher_foreground.png",
+				Template: "icons/" + kind + "/foreground-" + dpi + ".png",
+				Binary:   true,
+			},
+			entity.TemplateMapping{
+				Dest:     "res/mipmap-" + dpi + "/ic_launcher.png",
+				Template: "icons/" + kind + "/launcher-" + dpi + ".png",
+				Binary:   true,
+			},
+			entity.TemplateMapping{
+				Dest:     "res/mipmap-" + dpi + "/ic_launcher_round.png",
+				Template: "icons/" + kind + "/launcher-round-" + dpi + ".png",
+				Binary:   true,
+			},
+		)
 	}
+	return mappings
 }
 
 func (r *TemplateRepository) getConsoleMappings() []entity.TemplateMapping {

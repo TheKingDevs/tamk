@@ -31,7 +31,7 @@ tamk/                                    # Project root
 │   ├── bundled/                        # Embedded assets (go:embed, leaf package)
 │   │   ├── bundled.go                  # Template/catalog access + override precedence
 │   │   ├── libraries.json              # Library catalog (embedded)
-│   │   └── templates/                  # 32 .tmpl files (webapp, ui_apk, console, security)
+│   │   └── templates/                  # 36 .tmpl files + 45 launcher icon PNGs (webapp, ui_apk, console, security)
 │   ├── config/                         # Config (config.go, env detection)
 │   ├── delivery/
 │   │   ├── cli/

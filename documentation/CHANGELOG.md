@@ -8,6 +8,17 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Changed
 
+- **Launcher artwork per template**: the vector launcher icons are
+  replaced by raster artwork drawn for each template — a bell with a
+  paper plane for the XML app, a counter (+ 0 -) for the Compose app
+  and a globe with a cursor for WebApps. Each ships as an adaptive
+  icon (foreground PNG at mdpi..xxxhdpi over a background in the
+  color the artwork was drawn on: white, white and black) with round
+  variants and square/round fallback mipmaps for pre-API 26
+  launchers. The PNGs are embedded in the binary (palette-quantized,
+  about 309 KiB total) and a user override under
+  `$TAMK_HOME/templates/<type>/icons/<kind>/` still wins.
+
 - **Install offer and text loading**: the wizard's missing-JDK block
   now breathes — warning title, explanation word-wrapped to the real
   terminal width (never breaking a word in the middle), the exact
