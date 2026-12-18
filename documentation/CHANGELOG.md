@@ -49,7 +49,11 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   versions are cleaned on load instead of breaking builds. Every
   Android template (XML, Compose, WebApp) now starts at
   minSdk 24 / targetSdk 36; previously XML/WebApp started at the
-  stale 21/30 while Compose started at 24/36.
+  stale 21/30 while Compose started at 24/36. Builds now compile
+  against an android.jar at least at the project's targetSdk
+  (downloaded and cached like the Compose platform jar), so
+  target-36 manifest attributes link instead of failing against the
+  embedded API 30 jar.
 
 - **Build tools resolve on Termux instead of only erroring**:
   `tamk build` no longer answers a missing aapt2/kotlinc/apksigner/

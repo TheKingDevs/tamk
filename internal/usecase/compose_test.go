@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TheKingDevs/tamk/internal/domain/entity"
 )
 
 func TestValidateRegistryAARAndHosts(t *testing.T) {
@@ -117,5 +119,19 @@ func TestSkipMavenCoordinate(t *testing.T) {
 	}
 	if skipMavenCoordinate(mavenCoordinate{Group: "org.jetbrains.kotlinx", Artifact: "kotlinx-coroutines-core-jvm", Version: "1.9.0"}) {
 		t.Error("coroutines must not be skipped")
+	}
+}
+
+func TestRequiredCompileSDK(t *testing.T) {
+	xml := &entity.Project{Type: entity.ProjectTypeUIAPK, TargetSDK: 36}
+	if got := requiredCompileSDK(xml, false); got != 36 {
+		t.Errorf("xml target 36 compile SDK = %d, want 36", got)
+	}
+	if got := requiredCompileSDK(xml, true); got != composeCompileSDK {
+		t.Errorf("compose compile SDK = %d, want %d", got, composeCompileSDK)
+	}
+	legacy := &entity.Project{Type: entity.ProjectTypeUIAPK, TargetSDK: 30}
+	if got := requiredCompileSDK(legacy, false); got != 30 {
+		t.Errorf("legacy target 30 compile SDK = %d, want 30", got)
 	}
 }
