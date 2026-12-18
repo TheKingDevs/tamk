@@ -243,36 +243,111 @@ object TamkWebRuntime {
     }
 
     /**
-     * Themes the bars from the loaded page: its theme-color meta
-     * when present, otherwise the body background. Call from
-     * onPageFinished. A dark site therefore gets dark bars with
-     * light icons instead of a white navigation bar under dark
-     * content.
+     * Themes the bars from the loaded page. Call from
+     * onPageFinished.
+     *
+     * The page reports both its theme-color meta and its real
+     * visible background (the computed background sampled at the top
+     * of the viewport, composited through body/html). A theme-color
+     * close in luminance to that background wins, as the site
+     * intended; a vivid accent theme-color over a near-black page
+     * (or a dark brand color over a white page) is a highlight, not
+     * the surface under the bars, so the background wins instead of
+     * cutting a bright band across the design. Icon contrast then
+     * follows the chosen color in applyBarColor.
      */
     fun applyPageTheme(webView: WebView) {
         val activity = webView.context as? Activity ?: return
         val js = """
             (function() {
+                var theme = null;
                 var metas = document.querySelectorAll('meta[name="theme-color"]');
                 for (var i = 0; i < metas.length; i++) {
                     var media = metas[i].getAttribute('media');
                     if (!media || window.matchMedia(media).matches) {
                         var content = metas[i].getAttribute('content');
-                        if (content) return content;
+                        if (content) { theme = content; break; }
                     }
                 }
-                if (document.body) {
-                    var bg = getComputedStyle(document.body).backgroundColor;
-                    if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return bg;
+                // Sample what is actually painted at the top of the
+                // viewport: walk from the topmost element up through
+                // body/html, compositing translucent layers, so a
+                // transparent body over a dark root container (or a
+                // dark header over a light page) reports the color
+                // the status bar sits on.
+                var chain = [];
+                var el = document.elementFromPoint(
+                    Math.floor(window.innerWidth / 2), 1);
+                while (el) { chain.push(el); el = el.parentElement; }
+                if (document.body && chain.indexOf(document.body) < 0) {
+                    chain.push(document.body);
                 }
-                return getComputedStyle(document.documentElement).backgroundColor;
+                if (chain.indexOf(document.documentElement) < 0) {
+                    chain.push(document.documentElement);
+                }
+                var r = 0, g = 0, b = 0, a = 0;
+                for (var j = 0; j < chain.length && a < 0.999; j++) {
+                    var bg = getComputedStyle(chain[j]).backgroundColor;
+                    var m = /rgba?\(([^)]+)\)/.exec(bg || '');
+                    if (!m) continue;
+                    var parts = m[1].split(/[,\/]/);
+                    if (parts.length < 3) continue;
+                    var alpha = parts.length > 3 ?
+                        parseFloat(parts[3]) : 1;
+                    if (!(alpha > 0)) continue;
+                    var weight = (1 - a) * Math.min(alpha, 1);
+                    r += weight * parseFloat(parts[0]);
+                    g += weight * parseFloat(parts[1]);
+                    b += weight * parseFloat(parts[2]);
+                    a += weight;
+                }
+                var background = null;
+                if (a > 0) {
+                    // Any remaining transparency shows the WebView's
+                    // default white.
+                    r += (1 - a) * 255;
+                    g += (1 - a) * 255;
+                    b += (1 - a) * 255;
+                    background = 'rgb(' + Math.round(r) + ',' +
+                        Math.round(g) + ',' + Math.round(b) + ')';
+                }
+                return JSON.stringify(
+                    { theme: theme, background: background });
             })()
         """.trimIndent()
         webView.evaluateJavascript(js) { value ->
-            val raw = value?.trim()?.trim('"')?.replace("\\\"", "\"") ?: return@evaluateJavascript
-            val color = parseCssColor(raw) ?: return@evaluateJavascript
-            applyBarColor(activity, color)
+            val raw = value ?: return@evaluateJavascript
+            val text = try {
+                JSONObject("{\"v\":" + raw + "}").getString("v")
+            } catch (e: Exception) {
+                return@evaluateJavascript
+            }
+            val page = try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                return@evaluateJavascript
+            }
+            fun colorOf(key: String): Int? {
+                val css = page.optString(key)
+                if (css.isEmpty() || css == "null") return null
+                return parseCssColor(css)
+            }
+            val chosen = chooseBarColor(
+                colorOf("theme"), colorOf("background"))
+                ?: return@evaluateJavascript
+            applyBarColor(activity, chosen)
         }
+    }
+
+    // How far apart (relative luminance) theme-color and the real
+    // background may be before the theme-color stops describing the
+    // surface under the bars. Mirrored and tested on the Go side.
+    private fun chooseBarColor(themeColor: Int?, pageBackground: Int?): Int? {
+        if (pageBackground == null) return themeColor
+        if (themeColor == null) return pageBackground
+        val gap = Math.abs(
+            luminance(themeColor) - luminance(pageBackground))
+        return if (gap > 0.18) pageBackground else themeColor
     }
 
     private fun parseCssColor(raw: String): Int? {

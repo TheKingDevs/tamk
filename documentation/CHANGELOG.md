@@ -106,6 +106,15 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **WebApp bars follow the page background, not an accent
+  theme-color**: a vivid green `theme-color` over a near-black site
+  painted bright bars across the dark design. The runtime now
+  samples the real visible background at the top of the page
+  (composited through body/html) and lets it win when the
+  theme-color diverges from it in luminance; a theme-color close to
+  the background still wins, and icon contrast follows the chosen
+  color. Light sites keep light bars with dark icons.
+
 - **`web_url` edits now take effect**: the build re-reads
   `tamk.config` on every build (start URL, mode, name, version,
   company, package, framework, SDK levels are in the cache key and
