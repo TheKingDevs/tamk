@@ -59,7 +59,7 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 	if toolsErr != nil {
 		logger.Warn(fmt.Sprintf("Build tools incomplete: %v", toolsErr))
 	} else {
-		logger.Success(fmt.Sprintf("Build tools ready in %s", toolMgr.ToolsDir()))
+		logger.Success(fmt.Sprintf("Build tools ready in %s", config.DisplayPath(toolMgr.ToolsDir())))
 	}
 
 	if err := uc.downloadSDK(ctx); err != nil {

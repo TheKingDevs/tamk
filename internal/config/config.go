@@ -234,6 +234,46 @@ func packageSegment(s, fallback string) string {
 	return seg
 }
 
+// DisplayPath renders a path the way a person reads it on a narrow
+// terminal: relative to the current directory when the target lives
+// there ("./MyApp", "./MyApp/app.apk"), "~"-shortened when it lives
+// under the home directory, and absolute only when neither applies.
+// The absolute form is what made the success screen wrap mid-path on
+// a phone ("/data/data/com.termux/files/home/projects/..."), burying
+// the one part the user actually needs: where, relative to here.
+func DisplayPath(path string) string {
+	if path == "" {
+		return path
+	}
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return filepath.ToSlash(clean)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		if rel, err := filepath.Rel(cwd, clean); err == nil {
+			switch {
+			case rel == ".":
+				return "."
+			case rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)):
+				return "./" + filepath.ToSlash(rel)
+			case !strings.HasPrefix(rel, ".."+string(os.PathSeparator)+".."):
+				// One level up is still short and unambiguous
+				// ("../MyApp"); deeper climbs read worse than "~".
+				return filepath.ToSlash(rel)
+			}
+		}
+	}
+	if home := HomeDir(); home != "" {
+		if clean == home {
+			return "~"
+		}
+		if strings.HasPrefix(clean, home+string(os.PathSeparator)) {
+			return "~/" + filepath.ToSlash(strings.TrimPrefix(clean, home+string(os.PathSeparator)))
+		}
+	}
+	return filepath.ToSlash(clean)
+}
+
 func SecurePath(base string, parts ...string) string {
 	elem := append([]string{base}, parts...)
 	p := filepath.Join(elem...)

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -103,6 +104,46 @@ func TestDisplayVersionNeverDoublesV(t *testing.T) {
 		}
 		if cfg := New(); cfg.Version != tc.want {
 			t.Errorf("Config.Version with Version=%q = %q, want %q", tc.stamped, cfg.Version, tc.want)
+		}
+	}
+}
+
+// DisplayPath names a path relative to where the user stands, so a
+// success line on a phone reads "./MyApp" instead of the absolute
+// Termux path wrapping mid-word.
+func TestDisplayPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserHomeDir uses USERPROFILE on Windows, not HOME")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	work := filepath.Join(home, "projects", "golang")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Resolve the home the same way Getwd resolved the cwd (symlinked
+	// temp dirs), so the "~" cases compare like with like.
+	home = filepath.Dir(filepath.Dir(cwd))
+
+	cases := []struct{ path, want string }{
+		{filepath.Join(cwd, "MyApp"), "./MyApp"},
+		{filepath.Join(cwd, "MyApp", "app.apk"), "./MyApp/app.apk"},
+		{cwd, "."},
+		{filepath.Join(filepath.Dir(cwd), "Other"), "../Other"},
+		{filepath.Join(home, "elsewhere", "MyApp"), "~/elsewhere/MyApp"},
+		{home, "~"},
+		{"/opt/elsewhere/MyApp", "/opt/elsewhere/MyApp"},
+		{"relative/path", "relative/path"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := DisplayPath(tc.path); got != tc.want {
+			t.Errorf("DisplayPath(%q) = %q, want %q", tc.path, got, tc.want)
 		}
 	}
 }

@@ -21,8 +21,14 @@ func TestNextStepHint(t *testing.T) {
 	if got := nextStepHint("MyApp", "console"); got != "cd MyApp && tamk run" {
 		t.Errorf("console hint = %q, want tamk run", got)
 	}
-	if got := nextStepHint("MyApp", "ui_apk"); got != "cd MyApp && tamk build -p <senha>" {
-		t.Errorf("ui hint = %q, want tamk build", got)
+	// No password flag in the hint: tamk build asks for the
+	// keystore password with a hidden prompt, and a password in
+	// argv lands in shell history and the process list.
+	if got := nextStepHint("MyApp", "ui_apk"); got != "cd MyApp && tamk build" {
+		t.Errorf("ui hint = %q, want tamk build without a password flag", got)
+	}
+	if got := nextStepHint("MyApp", "webapp"); got != "cd MyApp && tamk build" {
+		t.Errorf("webapp hint = %q, want tamk build without a password flag", got)
 	}
 }
 

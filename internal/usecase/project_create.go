@@ -197,8 +197,10 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		return fail(fmt.Errorf("failed to save project config: %w", err))
 	}
 
-	logger.Success("Project created successfully in " + projectPath)
-
+	// No "project created" log line here: the caller confirms with
+	// the success screen (name, folder, next step), and a second
+	// confirmation carrying the absolute path was the clutter that
+	// wrapped across the phone screen right after the password.
 	return &CreateProjectOutput{
 		ProjectPath: projectPath,
 		Project:     project,
@@ -390,7 +392,11 @@ func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *e
 		return fmt.Errorf("failed to set keystore permissions: %w", err)
 	}
 
-	logger.Success("Keystore generated in " + keystorePath)
+	// Confirmation only: the success screen right after names the
+	// keystore path (secret/project.keystore, relative to the
+	// project folder), and even that short path pushed this line
+	// past a 44-column phone terminal.
+	logger.Success("Keystore generated")
 	return nil
 }
 

@@ -38,6 +38,7 @@ func Init(verbose bool) {
 	handler := &consoleHandler{
 		level: programLevel,
 		w:     os.Stderr,
+		color: colorEnabled(term.IsTerminal(int(os.Stderr.Fd())), os.LookupEnv),
 	}
 	slog.SetDefault(slog.New(handler))
 }
@@ -46,6 +47,7 @@ func SetOutput(w io.Writer) {
 	handler := &consoleHandler{
 		level: programLevel,
 		w:     w,
+		color: writerColorEnabled(w),
 	}
 	slog.SetDefault(slog.New(handler))
 }
@@ -122,7 +124,18 @@ func colorEnabled(isTerminal bool, lookupEnv func(string) (string, bool)) bool {
 type consoleHandler struct {
 	level *slog.LevelVar
 	w     io.Writer
+	// color is decided for this handler's own stream: log lines go
+	// to stderr, so a piped stderr (or NO_COLOR, or TERM=dumb) must
+	// not collect escape codes just because stdout is a terminal.
+	color bool
 	mu    sync.Mutex
+}
+
+// writerColorEnabled reports whether w may carry ANSI color: only a
+// real terminal file, never a pipe, buffer or log file.
+func writerColorEnabled(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && colorEnabled(term.IsTerminal(int(f.Fd())), os.LookupEnv)
 }
 
 func (h *consoleHandler) Enabled(_ context.Context, level slog.Level) bool {
@@ -158,7 +171,11 @@ func (h *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	fmt.Fprintf(h.w, "%s[%s]%s %s", color, label, AnsiReset, r.Message)
+	if h.color {
+		fmt.Fprintf(h.w, "%s[%s]%s %s", color, label, AnsiReset, r.Message)
+	} else {
+		fmt.Fprintf(h.w, "[%s] %s", label, r.Message)
+	}
 
 	r.Attrs(func(a slog.Attr) bool {
 		if a.Value.Kind() != slog.KindGroup {

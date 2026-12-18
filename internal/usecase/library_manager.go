@@ -292,7 +292,7 @@ func (m *LibraryManager) installLibrary(ctx context.Context, artifact string, vi
 		return fmt.Errorf("failed to download library: %w", err)
 	}
 
-	logger.Success(fmt.Sprintf("Installed %s at %s", lib.Name, jarPath))
+	logger.Success(fmt.Sprintf("Installed %s at %s", lib.Name, config.DisplayPath(jarPath)))
 	return nil
 }
 
@@ -415,7 +415,7 @@ func (m *LibraryManager) installAARLibrary(ctx context.Context, lib *LibraryInfo
 			return fmt.Errorf("install %s: %w", artifact.Coordinate, err)
 		}
 	}
-	logger.Success(fmt.Sprintf("Installed %s %s with %d artifacts at %s", lib.Name, lib.Version, len(artifacts), installDir))
+	logger.Success(fmt.Sprintf("Installed %s %s with %d artifacts at %s", lib.Name, lib.Version, len(artifacts), config.DisplayPath(installDir)))
 	return nil
 }
 

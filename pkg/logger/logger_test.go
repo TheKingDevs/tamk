@@ -24,6 +24,11 @@ func TestWarnAndSuccessLabels(t *testing.T) {
 	if !strings.Contains(out, "[STEP]") {
 		t.Errorf("step output = %q, want [STEP] label", out)
 	}
+	// A buffer is not a terminal: no escape codes may leak into
+	// captured output, whatever stdout happens to be.
+	if strings.Contains(out, "\033") {
+		t.Errorf("escape codes leaked into non-terminal output: %q", out)
+	}
 }
 
 func TestColorEnabled(t *testing.T) {
