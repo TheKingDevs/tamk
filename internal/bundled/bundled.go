@@ -18,7 +18,9 @@ package bundled
 import (
 	"embed"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -57,6 +59,44 @@ func Template(projectType, name string) ([]byte, error) {
 // name, for example SecurityTemplate("GuardianBridge.kt.tmpl").
 func SecurityTemplate(name string) ([]byte, error) {
 	return Template("security/kotlin", name)
+}
+
+// Load resolves a template through the single documented precedence:
+//
+//  1. a user override at <overrideRoot>/templates/<type>/<name>, when
+//     that file exists (overrideRoot is TAMK_HOME);
+//  2. the template embedded in the binary.
+//
+// It returns the override path when one was used, so callers can log
+// it. Nothing is read from the working directory or an install tree.
+// An override that exists but cannot be read is an error, not a
+// silent fallback to different content than the user installed.
+func Load(overrideRoot, projectType, name string) (data []byte, overridePath string, err error) {
+	if err := ValidatePath(projectType); err != nil {
+		return nil, "", fmt.Errorf("invalid template type: %w", err)
+	}
+	if err := ValidatePath(name); err != nil {
+		return nil, "", fmt.Errorf("invalid template name: %w", err)
+	}
+
+	override := filepath.Join(overrideRoot, "templates",
+		filepath.FromSlash(projectType), filepath.FromSlash(name))
+	data, err = os.ReadFile(override) // #nosec G304 -- override path is built from the validated type/name under the user's own TAMK_HOME
+	switch {
+	case err == nil:
+		return data, override, nil
+	case os.IsNotExist(err):
+		// No override: fall through to the embedded template.
+	default:
+		return nil, "", fmt.Errorf("template override %s exists but cannot be read: %w", override, err)
+	}
+
+	data, err = Template(projectType, name)
+	if err != nil {
+		return nil, "", fmt.Errorf("required template %s/%s not found (no override at %s and none embedded in this binary): %w",
+			projectType, name, override, err)
+	}
+	return data, "", nil
 }
 
 // LibrariesJSON returns the bundled library catalog. The returned slice

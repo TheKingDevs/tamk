@@ -95,7 +95,7 @@ func (m *embeddedToolManager) Setup() error {
 	}
 
 	// Write version marker
-	if err := writeVersion(m.toolsDir, config.Version); err != nil {
+	if err := writeVersion(m.toolsDir, config.DisplayVersion()); err != nil {
 		return fmt.Errorf("write version: %w", err)
 	}
 
@@ -227,7 +227,7 @@ func (m *embeddedToolManager) downloadBundletool() error {
 
 func (m *embeddedToolManager) IsSetup() bool {
 	ver := readVersion(m.toolsDir)
-	return ver == config.Version
+	return ver == config.DisplayVersion()
 }
 
 func (m *embeddedToolManager) ToolsDir() string {

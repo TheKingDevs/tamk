@@ -77,7 +77,7 @@ func (r *UpdateRepository) CheckForUpdates(ctx context.Context, currentVersion s
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-	req.Header.Set("User-Agent", "tamk-updater/"+config.Version)
+	req.Header.Set("User-Agent", "tamk-updater/"+config.DisplayVersion())
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := r.client.Do(req)
@@ -124,29 +124,39 @@ func (r *UpdateRepository) CheckForUpdates(ctx context.Context, currentVersion s
 	}
 
 	latestTag := strings.TrimPrefix(best.TagName, "v")
+	assetURL, checksumURL := pickAssetURLs(best)
 	info := &entity.UpdateInfo{
 		CurrentVersion: currentVersion,
 		LatestVersion:  latestTag,
 		Level:          r.DetectUpdateLevel(latestTag, currentVersion, best.Body),
 		ReleaseNotes:   best.Body,
-		DownloadURL:    pickAssetURL(best),
+		DownloadURL:    assetURL,
+		ChecksumURL:    checksumURL,
 		ReleaseDate:    best.PublishedAt,
 	}
 	r.saveCache(info)
 	return info, nil
 }
 
-func pickAssetURL(release *githubRelease) string {
-	want := runtime.GOOS + "-" + runtime.GOARCH
+// pickAssetURLs returns the release asset built for this platform and
+// the release checksum file, when published. Asset names are exact
+// (tamk-<goos>-<goarch>[.exe], as the release workflow builds them):
+// falling back to "the first asset" could install a binary for the
+// wrong platform over a working one.
+func pickAssetURLs(release *githubRelease) (assetURL, checksumURL string) {
+	want := "tamk-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		want += ".exe"
+	}
 	for _, asset := range release.Assets {
-		if strings.Contains(strings.ToLower(asset.Name), want) {
-			return asset.BrowserDownloadURL
+		switch asset.Name {
+		case want:
+			assetURL = asset.BrowserDownloadURL
+		case "SHA256SUMS.txt":
+			checksumURL = asset.BrowserDownloadURL
 		}
 	}
-	if len(release.Assets) > 0 {
-		return release.Assets[0].BrowserDownloadURL
-	}
-	return ""
+	return assetURL, checksumURL
 }
 
 var criticalNotes = regexp.MustCompile(`(?i)\b(critical|security|urgent)\b`)
@@ -172,10 +182,24 @@ func (r *UpdateRepository) DetectUpdateLevel(latestVersion, currentVersion, rele
 	}
 }
 
-func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath string) error {
+// validateReleaseURL only accepts this project's own release assets
+// over HTTPS. Update metadata comes from the network; a tampered or
+// redirected response must not turn the updater into a downloader for
+// arbitrary executables.
+func validateReleaseURL(rawURL string) error {
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("refusing non-HTTPS update URL %q", rawURL)
+	if err != nil || u.Scheme != "https" || u.Host != "github.com" ||
+		!strings.HasPrefix(u.Path, "/TheKingDevs/tamk/releases/download/") {
+		return fmt.Errorf("refusing update URL %q: only this project's GitHub release assets are accepted", rawURL)
+	}
+	return nil
+}
+
+const maxUpdateBytes = 200 << 20
+
+func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath string) error {
+	if err := validateReleaseURL(rawURL); err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
@@ -189,6 +213,9 @@ func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("failed to download update: HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxUpdateBytes {
+		return fmt.Errorf("update download is %d bytes, over the %d byte limit", resp.ContentLength, maxUpdateBytes)
+	}
 
 	// Download to a temp file in the same directory and rename, so an
 	// interrupted download never leaves a truncated binary in place.
@@ -198,7 +225,16 @@ func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath 
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if _, err := io.Copy(tmp, io.LimitReader(resp.Body, 200<<20)); err != nil {
+	written, err := io.Copy(tmp, io.LimitReader(resp.Body, maxUpdateBytes+1))
+	if err != nil {
+		tmp.Close()
+		return err
+	}
+	if written > maxUpdateBytes {
+		tmp.Close()
+		return fmt.Errorf("update download exceeds the %d byte limit", maxUpdateBytes)
+	}
+	if err := tmp.Chmod(0o755); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -206,6 +242,34 @@ func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath 
 		return err
 	}
 	return os.Rename(tmpName, destPath)
+}
+
+// FetchText downloads a small text asset (the release checksum file)
+// under the same URL rules as the binary itself.
+func (r *UpdateRepository) FetchText(ctx context.Context, rawURL string) (string, error) {
+	if err := validateReleaseURL(rawURL); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to download %s: %w", rawURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("failed to download %s: HTTP %d", rawURL, resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > 1<<20 {
+		return "", fmt.Errorf("download from %s exceeds the 1 MiB limit", rawURL)
+	}
+	return string(data), nil
 }
 
 func (r *UpdateRepository) GetCachePath() string {

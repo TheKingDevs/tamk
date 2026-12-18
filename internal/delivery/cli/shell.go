@@ -221,7 +221,7 @@ func (s *shellState) changeDir(args []string) error {
 }
 
 func (s *shellState) showVersion() error {
-	fmt.Printf("T.A.M.K \033[1m%s\033[0m\n", config.Version)
+	fmt.Printf("T.A.M.K \033[1mv%s\033[0m\n", config.DisplayVersion())
 	fmt.Printf("Environment: %s\n", s.cfg.Env)
 	fmt.Printf("TAMK Home: %s\n", s.cfg.TAMKHome)
 	fmt.Printf("Working dir: %s\n", s.cwd)
