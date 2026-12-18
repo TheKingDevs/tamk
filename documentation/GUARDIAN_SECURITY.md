@@ -291,7 +291,7 @@ fun decryptAsset(encryptedData: ByteArray, password: String): ByteArray {
 
 ### GuardianBridge.kt
 
-**Location**: `templates/security/kotlin/GuardianBridge.kt.tmpl`
+**Location**: `internal/bundled/templates/security/kotlin/GuardianBridge.kt.tmpl` (embedded; optional override in `~/.tamk/templates/security/kotlin/`)
 
 **Package**: `{{PACKAGE}}.security`
 
@@ -323,7 +323,7 @@ enum class SecurityThreat {
 
 ### RASPSecurityModule.kt
 
-**Location**: `templates/security/kotlin/RASPSecurityModule.kt.tmpl`
+**Location**: `internal/bundled/templates/security/kotlin/RASPSecurityModule.kt.tmpl` (embedded)
 
 **Package**: `{{PACKAGE}}.security`
 
@@ -511,10 +511,13 @@ For maximum security, always combine:
 ## File Structure
 
 ```
-templates/security/
+internal/bundled/templates/security/
 └── kotlin/
     ├── GuardianBridge.kt.tmpl      # Main security class
-    └── RASPSecurityModule.kt.tmpl  # Runtime protection
+    ├── RASPSecurityModule.kt.tmpl  # Runtime protection
+    ├── CertificatePinner.kt.tmpl
+    ├── IntegrityVerifier.kt.tmpl
+    └── StringObfuscator.kt.tmpl
 
 internal/
 ├── domain/entity/

@@ -1,223 +1,50 @@
 # 🪟 Instalação do TAMK no Windows
 
-Guia completo para instalar o T.A.M.K (Termux APK Manager Kit) no Windows 10/11.
+O binário do T.A.M.K é autossuficiente: templates e catálogo de
+bibliotecas vão embutidos nele. A instalação coloca o executável em
+`%LocalAppData%\Programs\tamk\tamk.exe`, sem administrador, sem
+implantar assets e sem definir `TAMK_HOME`. O estado do usuário fica
+em `%USERPROFILE%\.tamk`. Veja
+[SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
 
-## 📋 Pré-requisitos
+## Dependências
 
-- Windows 10 ou Windows 11
-- Permissões de Administrador
-- ~250MB de espaço em disco livre
-- 7-Zip, WinRAR ou ferramenta similar (ou use Windows Subsystem for Linux)
+Go 1.26+ para compilar (https://go.dev/dl/); um JDK 21 para compilar
+APKs, ou deixe o `tamk setup` baixar as ferramentas de build para
+`%USERPROFILE%\.tamk\tools`.
 
-## 🚀 Instalação Rápida (GUI)
+## Instalação
 
-### 1. Download do Pacote
-
-Baixe o arquivo ZIP mais recente:
-
-```
-https://seu-servidor.com/tamk-proprietary-1.0.0-windows.zip
-```
-
-### 2. Extrair o Arquivo
-
-Clique com botão direito no arquivo ZIP → **Extrair Tudo...**
-
-Ou use 7-Zip:
-- Clique direito → 7-Zip → Extrair para "tamk"
-
-### 3. Instalar Globalmente
-
-Dentro da pasta extraída, crie um arquivo `install.bat`:
-
-```batch
-@echo off
-REM TAMK Installer para Windows
-setlocal enabledelayedexpansion
-
-REM Verificar permissões de admin
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Erro: Execute como Administrador
-    timeout /t 5
-    exit /b 1
-)
-
-echo [INFO] Iniciando instalacao do TAMK...
-
-REM Criar diretorio de instalacao
-if not exist "C:\Program Files\TAMK" mkdir "C:\Program Files\TAMK"
-
-REM Copiar arquivos
-echo [INFO] Copiando arquivos...
-xcopy /E /I /Y tamk "C:\Program Files\TAMK\tamk"
-
-REM Adicionar ao PATH (criar comando .bat em System32)
-echo [INFO] Criando comando global...
-(
-    echo @echo off
-    echo "C:\Program Files\TAMK\tamk\tamk.exe" %%*
-) > "C:\Windows\System32\tamk.bat"
-
-echo.
-echo ========================================
-echo   TAMK instalado com sucesso!
-echo ========================================
-echo.
-echo Abra um novo Command Prompt e execute:
-echo   tamk --help
-echo.
-pause
+```cmd
+git clone https://github.com/TheKingDevs/tamk.git
+cd tamk
+scripts\install-windows.bat
 ```
 
-Duplo clique em `install.bat` → **Executar como Administrador**
-
-### 4. Verificar Instalação
-
-Abra um novo **Command Prompt** ou **PowerShell**:
+O instalador adiciona `%LocalAppData%\Programs\tamk` ao PATH do
+usuário uma única vez. Abra um terminal novo e verifique:
 
 ```cmd
 tamk version
-tamk --help
-```
-
-✅ Se os comandos funcionarem, está pronto!
-
-## 📍 Locais de Instalação
-
-Após a instalação:
-
-- **Executável**: `C:\Program Files\TAMK\tamk\tamk.exe`
-- **Comando**: `tamk.bat` em `C:\Windows\System32\`
-- **Configuração**: `%USERPROFILE%\.tamk\`
-
-## 🔧 Uso Global
-
-```cmd
-REM Criar novo projeto
 tamk create
-
-REM Compilar projeto
-tamk build -p sua-senha
-
-REM Modo desenvolvimento
-tamk dev
-
-REM Ver opções
-tamk --help
 ```
 
-## 🗑️ Desinstalação
+Também dá para usar o `tamk-windows-amd64.exe` de uma release:
+renomeie para `tamk.exe`, coloque em
+`%LocalAppData%\Programs\tamk` e adicione esse diretório ao PATH do
+usuário. Confira o download contra o `SHA256SUMS.txt` da release.
 
-### Via GUI
+## Atualização e remoção
 
-1. Abra **Painel de Controle** → **Programas e Recursos**
-2. Procure por "TAMK" (se instalado via MSI)
-3. Clique em **Desinstalar**
+`tamk update` substitui só o executável instalado, sem tocar em
+`%USERPROFILE%\.tamk`. Para remover, apague
+`%LocalAppData%\Programs\tamk` e, se quiser apagar o estado,
+`%USERPROFILE%\.tamk`.
 
-### Via Command Prompt (Como Administrador)
+## Migração de instalações antigas
 
-```cmd
-REM Remover comando global
-del C:\Windows\System32\tamk.bat
-
-REM Remover arquivos de instalação
-rmdir /s /q "C:\Program Files\TAMK"
-
-REM Remover configurações (opcional)
-rmdir /s /q "%USERPROFILE%\.tamk"
-```
-
-## 🔄 Atualização
-
-```cmd
-REM Verificar atualizações
-tamk update
-
-REM Ou reinstalar manualmente
-REM 1. Desinstale a versão atual
-REM 2. Extraia o novo pacote ZIP
-REM 3. Execute install.bat novamente
-```
-
-## 🆘 Solução de Problemas
-
-### Problema: "tamk não é reconhecido como comando interno"
-
-**Solução 1**: Feche e reabra o Command Prompt/PowerShell
-
-**Solução 2**: Adicione ao PATH manualmente:
-- Clique direito em **Este PC** → **Propriedades**
-- → **Configurações avançadas do sistema**
-- → **Variáveis de Ambiente...**
-- Edite `PATH` e adicione: `C:\Program Files\TAMK\tamk`
-- Clique OK e reinicie o terminal
-
-**Solução 3**: Use o caminho completo:
-```cmd
-"C:\Program Files\TAMK\tamk\tamk.exe" --version
-```
-
-### Problema: "Acesso Negado" ao instalar
-
-```cmd
-REM Execute o install.bat como Administrador:
-REM Clique direito em install.bat → Executar como Administrador
-```
-
-### Problema: Antivírus bloqueia a execução
-
-- Adicione `C:\Program Files\TAMK\` à lista de exclusão do antivírus
-- Ou desabilite temporariamente o antivírus durante a instalação
-
-### Problema: Script de instalação não funciona
-
-Use o **PowerShell** em vez de Command Prompt:
-
-```powershell
-# Como Administrador
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-.\install.ps1
-```
-
-## 💾 Instalação Portável (Sem instalar globalmente)
-
-Se preferir usar sem instalar:
-
-1. Extraia o ZIP para uma pasta (ex: `C:\TAMK`)
-2. Use o caminho completo: `C:\TAMK\tamk\tamk.exe --version`
-3. Ou crie um atalho no desktop
-
-## 🔌 WSL (Windows Subsystem for Linux)
-
-Se usará TAMK no WSL, siga o guia de **Instalação Linux**:
-
-```bash
-# Dentro do WSL
-wsl
-wget https://seu-servidor.com/tamk-proprietary-1.0.0-linux.zip
-unzip tamk-proprietary-1.0.0-linux.zip
-sudo ./install.sh
-```
-
-## 📝 Versões Testadas
-
-- ✅ Windows 10 (build 19041+)
-- ✅ Windows 11 (build 22000+)
-- ✅ Windows Server 2019+
-
-## 📞 Suporte
-
-Se encontrar problemas:
-
-1. Verifique a versão: `tamk version`
-2. Use PowerShell em vez de Command Prompt
-3. Execute como Administrador
-4. Consulte: `C:\Program Files\TAMK\README.md`
-5. Reporte issues em: https://github.com/TheKingDevs/tamk/issues
-
----
-
-<div align="center">
-  <sub>TAMK v1.0.0 | Instalação Windows</sub>
-</div>
+Se existir `%USERPROFILE%\.tamk\templates\` ou
+`%USERPROFILE%\.tamk\libs\libraries.json` de um instalador antigo,
+esses arquivos são overrides e vencem os assets embutidos. Apague-os
+se não foram personalizados. Um binário antigo em
+`%USERPROFILE%\.tamk\bin\` pode ser removido.

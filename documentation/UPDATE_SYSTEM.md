@@ -51,10 +51,17 @@ tamk update
 - TTL: 6 horas
 - Ignorado em `update` ou se corrompido
 
-### Update Methods (auto-detected)
+### Update Method
 
-1. **git**: `git pull --rebase --autostash` in TAMK_HOME
-2. **go install**: `go install github.com/TheKingDevs/tamk/cmd/tamk@v<versão aprovada>` (nunca `@latest`)
+The binary is the whole distribution (templates and catalog are
+embedded), so an update replaces exactly one file: the running
+executable, in place, wherever it was installed (`$PREFIX/bin`,
+`~/.local/bin`, `%LocalAppData%\Programs\tamk`). The exact release
+asset for the platform is downloaded over HTTPS from this project's
+releases, verified against the release `SHA256SUMS.txt` when
+published and by running the staged binary before the swap. State
+and overrides under `~/.tamk` are never touched. See
+[SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
 
 ### Fluxo
 

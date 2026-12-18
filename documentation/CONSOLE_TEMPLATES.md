@@ -1,6 +1,6 @@
 # 📄 Templates para Console
 
-Templates em `templates/console/`.
+Templates em `internal/bundled/templates/console/`, embutidos no binario. Override opcional em `~/.tamk/templates/console/`; veja [SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
 
 ---
 
