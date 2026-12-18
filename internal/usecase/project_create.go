@@ -221,7 +221,6 @@ func (uc *CreateProjectUseCase) createWebAppStructure(ctx context.Context, proje
 		"secret",
 		"res/values",
 		"res/drawable",
-		"res/mipmap",
 		"res/mipmap-anydpi-v26",
 		"res/xml",
 		"src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/"),
@@ -258,7 +257,6 @@ func (uc *CreateProjectUseCase) createUIAPKStructure(ctx context.Context, projec
 		"res/layout",
 		"res/values",
 		"res/drawable",
-		"res/mipmap",
 		"res/mipmap-anydpi-v26",
 		"res/xml",
 		"src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/"),
@@ -302,7 +300,10 @@ func (uc *CreateProjectUseCase) processMappings(
 		if strings.HasPrefix(dest, "src/main/kotlin/") {
 			dest = "src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/") + "/MainActivity.kt"
 		}
-		content := uc.tmplRepo.ApplyPlaceholdersFor(dest, tmplContent, placeholders)
+		content := tmplContent
+		if !m.Binary {
+			content = uc.tmplRepo.ApplyPlaceholdersFor(dest, tmplContent, placeholders)
+		}
 
 		if err := uc.tmplRepo.WriteTemplate(ctx, projectPath, dest, content); err != nil {
 			return fmt.Errorf("failed to write %s: %w", dest, err)

@@ -103,7 +103,7 @@ cmd/tamk/main.go
 ├── internal/bundled/
 │   ├── bundled.go                    # Embedded templates + catalog (leaf package)
 │   ├── libraries.json                # Library catalog (embedded)
-│   └── templates/                    # 32 .tmpl files (embedded)
+│   └── templates/                    # 36 .tmpl files + 45 launcher icon PNGs (embedded)
 ├── internal/config/
 │   └── config.go                     # Version, SDK, env, paths
 ├── internal/repository/
