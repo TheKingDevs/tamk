@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
@@ -338,6 +339,10 @@ func newVersionCmd() *cobra.Command {
 		Short: "Show version information",
 		Run: func(cmd *cobra.Command, args []string) {
 			cfg := config.New()
+			// Logo only on a terminal; piped version output stays
+			// plain and stable. Help deliberately carries no art:
+			// it is reference text, often piped or captured.
+			fmt.Print(versionHeader(term.IsTerminal(int(os.Stdout.Fd())), termWidth(), currentBannerStyle(), config.DisplayVersion()))
 			fmt.Printf("T.A.M.K v%s\n", config.DisplayVersion())
 			fmt.Printf("Environment: %s\n", cfg.Env)
 			fmt.Printf("TAMK Home: %s\n", cfg.TAMKHome)

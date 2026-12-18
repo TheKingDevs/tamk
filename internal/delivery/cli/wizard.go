@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 
@@ -30,26 +29,21 @@ func termWidth() int {
 	if err != nil {
 		w, _, err = term.GetSize(int(os.Stderr.Fd()))
 	}
-	if err != nil || w < 40 {
+	if err != nil || w <= 0 {
 		return 80
 	}
 	return w
-}
-
-func center(text string, width int) string {
-	clean := stripANSI(text)
-	padding := (width - len(clean)) / 2
-	if padding < 0 {
-		padding = 0
-	}
-	return strings.Repeat(" ", padding) + text
 }
 
 func separator(char, color string, width int) string {
 	if width <= 0 {
 		width = termWidth()
 	}
-	return color + strings.Repeat(char, width) + logger.AnsiReset
+	line := strings.Repeat(char, width)
+	if !logger.ColorEnabled() {
+		return line
+	}
+	return color + line + logger.AnsiReset
 }
 
 func stripANSI(s string) string {
@@ -98,51 +92,19 @@ func askSecret(question string) string {
 }
 
 func showBanner() {
-	_, _ = os.Stdout.WriteString("\033[H\033[2J")
+	// Clearing the screen is a terminal operation; never emit the
+	// escape sequence into a pipe or log.
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		_, _ = os.Stdout.WriteString("\033[H\033[2J")
+	}
 	w := termWidth()
-
-	art := renderArt("TAMK", w)
-	if art != "" {
-		fmt.Println(art)
-	} else {
-		fmt.Println(center(logger.AnsiCyan+"  ╔══════════════════════════════╗"+logger.AnsiReset, w))
-		fmt.Println(center(logger.AnsiCyan+"  ║     T.A.M.K v"+config.DisplayVersion()+"     ║"+logger.AnsiReset, w))
-		fmt.Println(center(logger.AnsiCyan+"  ╚══════════════════════════════╝"+logger.AnsiReset, w))
-	}
+	fmt.Println(renderBanner(w, []string{
+		"Termux APK Manager Kit",
+		"Terminal Wizard · v" + config.DisplayVersion(),
+	}, currentBannerStyle()))
 	fmt.Println()
-	fmt.Println(center(logger.AnsiGray+logger.AnsiDim+"Termux APK Manager Kit"+logger.AnsiReset, w))
-	fmt.Println(center(logger.AnsiGray+logger.AnsiDim+"Terminal Wizard"+logger.AnsiReset, w))
+	fmt.Println(separator("─", logger.AnsiGray, w))
 	fmt.Println()
-	fmt.Println(center(separator("─", logger.AnsiGray, 0), w))
-	fmt.Println()
-}
-
-func tryToilet(text string) []byte {
-	out, err := exec.Command("toilet", text).Output()
-	if err == nil && len(out) > 0 {
-		return out
-	}
-	fonts := []string{"mono12", "bigmono12", "ascii12", "future", "smblock"}
-	for _, font := range fonts {
-		o, err := exec.Command("toilet", "-f", font, text).Output()
-		if err == nil && len(o) > 0 {
-			return o
-		}
-	}
-	return nil
-}
-
-func renderArt(text string, width int) string {
-	out := tryToilet(text)
-	if len(out) == 0 {
-		return ""
-	}
-	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	var result []string
-	for _, line := range lines {
-		result = append(result, center(logger.AnsiCyan+line+logger.AnsiReset, width))
-	}
-	return strings.Join(result, "\n")
 }
 
 func showSuccessBanner(name, projType, projPath, pkg string) {

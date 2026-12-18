@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+
+	"golang.org/x/term"
 )
 
 type Level slog.Level
@@ -97,6 +99,25 @@ const (
 	AnsiBlue   = "\033[34m"
 	AnsiPurple = "\033[35m"
 )
+
+// ColorEnabled reports whether ANSI color may be written to stdout:
+// only on a real terminal, never into a pipe or log file, and never
+// when the user opted out with NO_COLOR or a dumb terminal. Every
+// surface that paints output (banner, shell prompt, separators)
+// decides through here so escapes cannot leak into redirected output.
+func ColorEnabled() bool {
+	return colorEnabled(term.IsTerminal(int(os.Stdout.Fd())), os.LookupEnv)
+}
+
+func colorEnabled(isTerminal bool, lookupEnv func(string) (string, bool)) bool {
+	if _, optedOut := lookupEnv("NO_COLOR"); optedOut {
+		return false
+	}
+	if termName, _ := lookupEnv("TERM"); termName == "dumb" {
+		return false
+	}
+	return isTerminal
+}
 
 type consoleHandler struct {
 	level *slog.LevelVar

@@ -25,3 +25,29 @@ func TestWarnAndSuccessLabels(t *testing.T) {
 		t.Errorf("step output = %q, want [STEP] label", out)
 	}
 }
+
+func TestColorEnabled(t *testing.T) {
+	lookup := func(pairs map[string]string) func(string) (string, bool) {
+		return func(key string) (string, bool) {
+			value, ok := pairs[key]
+			return value, ok
+		}
+	}
+	cases := []struct {
+		name       string
+		isTerminal bool
+		env        map[string]string
+		want       bool
+	}{
+		{"terminal", true, map[string]string{"TERM": "xterm-256color"}, true},
+		{"pipe", false, map[string]string{"TERM": "xterm-256color"}, false},
+		{"NO_COLOR set", true, map[string]string{"NO_COLOR": "1"}, false},
+		{"NO_COLOR empty still opts out", true, map[string]string{"NO_COLOR": ""}, false},
+		{"TERM=dumb", true, map[string]string{"TERM": "dumb"}, false},
+	}
+	for _, tc := range cases {
+		if got := colorEnabled(tc.isTerminal, lookup(tc.env)); got != tc.want {
+			t.Errorf("%s: colorEnabled = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

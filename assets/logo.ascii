@@ -1,0 +1,55 @@
+# TAMK logo: Android robot + wordmark, drawn with block characters.
+#
+# Format
+# ------
+# Plain text only: no escape codes in this file, so it stays readable
+# and editable in any editor and renders with identical layout with
+# or without color. Two variants follow, each introduced by a header:
+#
+#   @full robot=24 caption=11
+#   @compact robot=16 caption=8
+#
+# robot=N   columns [0,N) are the robot and are colored Android green;
+#           the wordmark to their right is colored sky blue.
+# caption=N first art row (0-based) where the renderer places caption
+#           lines (subtitle, version) to the right of the robot, in
+#           gray, aligned with the wordmark column. Captions are
+#           supplied at render time so the version never goes
+#           stale in this file.
+#           If a caption does not fit beside the art at the current
+#           terminal width, captions move below the art instead.
+#
+# The full variant is 58 columns wide; the compact one is 37. The
+# renderer picks full, compact, or a plain text fallback by terminal
+# width, so the robot is never truncated or wrapped mid-drawing.
+# Keep every line within its variant width and keep the robot inside
+# its N columns when editing; tests enforce both.
+
+@full robot=24 caption=11
+    ▀█▄          ▄█▀
+      ▀█▄      ▄█▀
+        ▀█▄  ▄█▀
+      ▄▄▄██████▄▄▄         ██████    ███   ██   ██ ██   ██
+    ▄██████████████▄         ██     ██ ██  ███ ███ ██  ██
+    ████  ████  ████         ██    ██   ██ ██ █ ██ ██ ██
+    ████████████████         ██    ███████ ██   ██ ████
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀         ██    ██   ██ ██   ██ ██ ██
+ ██ ████████████████ ██      ██    ██   ██ ██   ██ ██  ██
+ ██ ████████████████ ██      ██    ██   ██ ██   ██ ██   ██
+ ██ ████████████████ ██
+ ▀▀ ████████████████ ▀▀
+     ▀████████████▀
+       ███    ███
+       ███    ███
+
+@compact robot=16 caption=8
+  ▀█▄      ▄█▀
+    ▀█▄  ▄█▀
+    ▄██████▄      ████  ██  █  █ █  █
+   ███ ██ ███      ██  █  █ █▄▄█ █ █
+   ██████████      ██  ████ █ ██ ██
+▄▄ ▄▄▄▄▄▄▄▄▄▄ ▄▄   ██  █  █ █  █ █ █
+██ ██████████ ██   ██  █  █ █  █ █  █
+██ ██████████ ██
+   ▀████████▀
+     ██  ██

@@ -57,6 +57,20 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **Professional logo banner**: the create wizard, the interactive
+  shell and `tamk version` (on a terminal) now show a colored ASCII
+  logo — a green Android robot beside a TAMK wordmark — from
+  `assets/logo.ascii`, embedded in the binary as the single source
+  of the art. It adapts to terminal width (58-column full art,
+  37-column compact art for phones in portrait, plain text below
+  that, never a truncated robot) and to color capability
+  (truecolor, 256-color, basic ANSI, or no color at all in pipes,
+  with `NO_COLOR`, or on `TERM=dumb`, with identical layout). The
+  previous banner depended on an external `toilet` binary when
+  present and fell back to a plain box; the logo now renders the
+  same everywhere with no subprocess. Piped `tamk version` output
+  is unchanged plain text, and `help` carries no art.
+
 - **Jetpack Compose**: `tamk create -t ui_apk --framework compose` now
   generates a real Compose project (ComponentActivity, Material3 theme,
   stateful counter screen, minSdk 24 / targetSdk 36) and `tamk build`
