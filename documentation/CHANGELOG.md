@@ -24,14 +24,21 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   stages (Kotlin compile, R8, D8). Percentages only ever come from
   measured progress; in pipes, `NO_COLOR` or `TERM=dumb` there is no
   animation and no escape codes, just plain start/finish lines.
-- **Installer logo**: `assets/logo-installer.ascii` is the
-  installers' own art — the Android robot and TAMK wordmark with a
-  download arrow landing in a tray, full (58 cols) and compact
-  (37 cols) variants, colored by region on real terminals only.
-  `setup-install.sh` and the Termux/Linux/macOS installers embed the
-  art (they run standalone) with a test keeping the embedded copies
-  identical to the asset file; the old box banner is gone and
-  installer colors no longer leak into pipes or logs.
+- **Logo v2 and installer banner**: the identity is now the Android
+  head with antennas beside the TAMK wordmark (full 58 cols, compact
+  37 cols, redrawn K), shared by the product banner and the
+  installers and told apart by caption. `setup-install.sh` handing
+  off to a platform installer shows the logo once, not twice; a
+  platform installer run directly still shows it. Embedded copies in
+  the standalone scripts stay byte-identical to the asset files by
+  test, and colors never leak into pipes, `NO_COLOR` or `TERM=dumb`.
+- **Template credits and launcher icons**: every official template
+  credits "Desenvolvido pela TheKingDevs" on its surface (the project
+  author remains project data), and the prototype purple-square
+  launcher is replaced by per-type adaptive icons — Android head on
+  navy with XML brackets, on purple with Compose shapes, on teal
+  with a WebApp globe — with round variants and pre-adaptive
+  fallbacks.
 
 ### Fixed
 

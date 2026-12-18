@@ -36,8 +36,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     HomeScreen(
                         title = "{{NAME}}",
-                        version = "v{{VERSION}}",
-                        author = "{{AUTHOR}}"
+                        version = "v{{VERSION}}"
                     )
                 }
             }
@@ -52,7 +51,7 @@ fun AppTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun HomeScreen(title: String, version: String, author: String) {
+fun HomeScreen(title: String, version: String) {
     // State held in composition: tapping the button recomposes only
     // the text that reads the counter.
     var count by remember { mutableIntStateOf(0) }
@@ -86,7 +85,7 @@ fun HomeScreen(title: String, version: String, author: String) {
         }
         Spacer(modifier = Modifier.height(32.dp))
         Text(
-            text = "Desenvolvido por $author",
+            text = "Desenvolvido pela TheKingDevs",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

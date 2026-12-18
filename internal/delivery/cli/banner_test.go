@@ -30,16 +30,16 @@ func TestRenderBannerFullWithColor(t *testing.T) {
 	if !strings.Contains(plain, "Terminal Wizard · v9.9.9") {
 		t.Errorf("banner missing version caption:\n%s", plain)
 	}
-	if got := len(strings.Split(plain, "\n")); got != 15 {
-		t.Errorf("full banner = %d lines, want 15", got)
+	if got := len(strings.Split(plain, "\n")); got != 10 {
+		t.Errorf("full banner = %d lines, want 10", got)
 	}
 	if w := maxLineWidth(out); w > 80 {
 		t.Errorf("full banner width %d exceeds terminal 80", w)
 	}
 	// Captions sit beside the robot, on the caption rows.
 	lines := strings.Split(plain, "\n")
-	if !strings.Contains(lines[11], "Termux APK Manager Kit") {
-		t.Errorf("line 11 = %q, want subtitle beside robot", lines[11])
+	if !strings.Contains(lines[8], "Termux APK Manager Kit") {
+		t.Errorf("line 8 = %q, want subtitle beside head", lines[8])
 	}
 }
 
@@ -69,14 +69,14 @@ func TestRenderBannerNarrowTerminals(t *testing.T) {
 	if !strings.Contains(compact, "█") || !strings.Contains(compact, "v9.9.9") {
 		t.Errorf("compact banner missing art or version:\n%s", compact)
 	}
-	if lines := strings.Split(compact, "\n"); len(lines) != 10 ||
-		!strings.Contains(lines[8], "Termux APK Manager Kit") {
+	if lines := strings.Split(compact, "\n"); len(lines) != 9 ||
+		!strings.Contains(lines[7], "Termux APK Manager Kit") {
 		t.Errorf("compact banner captions not beside robot:\n%s", compact)
 	}
-	// 38 columns: subtitle no longer fits beside, moves below.
+	// 38 columns: compact art and captions still fit whole.
 	below := renderBanner(38, wizardCaptions, styleNone)
-	if lines := strings.Split(below, "\n"); len(lines) != 12 {
-		t.Errorf("38-col banner = %d lines, want 10 art + 2 captions below", len(lines))
+	if lines := strings.Split(below, "\n"); len(lines) != 9 {
+		t.Errorf("38-col banner = %d lines, want 9", len(lines))
 	}
 	if w := maxLineWidth(below); w > 38 {
 		t.Errorf("38-col banner width %d exceeds terminal", w)

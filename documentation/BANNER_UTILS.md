@@ -40,11 +40,11 @@ ansiReset, ansiCyan, ansiGreen, ansiYellow, ansiRed, ansiGray, ansiBlue
 
 ## Banner no CLI (`internal/delivery/cli/banner.go`)
 
-A arte do logo é texto puro em `assets/logo.ascii` (robô Android +
+A arte do logo é texto puro em `assets/logo.ascii` (cabeça do Android com antenas +
 wordmark TAMK desenhados com caracteres de bloco), embutida no
 binário via `go:embed` pelo pacote `assets/` — fonte única, nada é
 lido do disco em runtime e nenhuma ferramenta externa é executada.
-O formato do arquivo (variantes `@full` 58×15 e `@compact` 37×10,
+O formato do arquivo (variantes `@full` 58×9 e `@compact` 37×8,
 colunas do robô, linha de legenda) está documentado no próprio
 arquivo. A cor é aplicada pelo renderizador por região: robô em
 verde Android (`#3DDC84`), wordmark em azul céu, legendas em cinza;

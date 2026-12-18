@@ -214,6 +214,8 @@ func (uc *CreateProjectUseCase) createWebAppStructure(ctx context.Context, proje
 		"secret",
 		"res/values",
 		"res/drawable",
+		"res/mipmap",
+		"res/mipmap-anydpi-v26",
 		"res/xml",
 		"src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/"),
 	}
@@ -248,7 +250,9 @@ func (uc *CreateProjectUseCase) createUIAPKStructure(ctx context.Context, projec
 		"secret",
 		"res/layout",
 		"res/values",
+		"res/drawable",
 		"res/mipmap",
+		"res/mipmap-anydpi-v26",
 		"res/xml",
 		"src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/"),
 	}

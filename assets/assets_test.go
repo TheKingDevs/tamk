@@ -28,12 +28,12 @@ func TestLogoVariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Logo: %v", err)
 	}
-	if full.Width != 58 || len(full.Lines) != 15 || full.RobotWidth != 24 {
-		t.Errorf("full = %d cols x %d lines, robot %d; want 58x15, robot 24",
+	if full.Width != 58 || len(full.Lines) != 9 || full.RobotWidth != 24 {
+		t.Errorf("full = %d cols x %d lines, robot %d; want 58x9, robot 24",
 			full.Width, len(full.Lines), full.RobotWidth)
 	}
-	if compact.Width != 37 || len(compact.Lines) != 10 || compact.RobotWidth != 16 {
-		t.Errorf("compact = %d cols x %d lines, robot %d; want 37x10, robot 16",
+	if compact.Width != 37 || len(compact.Lines) != 8 || compact.RobotWidth != 12 {
+		t.Errorf("compact = %d cols x %d lines, robot %d; want 37x8, robot 12",
 			compact.Width, len(compact.Lines), compact.RobotWidth)
 	}
 	// The robot must stay inside its columns on every line, or the
@@ -75,8 +75,9 @@ func TestParseLogoRejectsMalformed(t *testing.T) {
 	}
 }
 
-// The installer logo is its own art (download arrow into a tray)
-// in the same family and format as the product logo.
+// The installer logo is the same v2 identity as the product logo
+// (Android head with antennas + wordmark); the caption tells the
+// installer apart, not different art.
 func TestInstallerLogoVariants(t *testing.T) {
 	onDisk, err := os.ReadFile("logo-installer.ascii")
 	if err != nil {
@@ -92,18 +93,22 @@ func TestInstallerLogoVariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InstallerLogo: %v", err)
 	}
-	if full.Width != 58 || len(full.Lines) != 15 || full.RobotWidth != 24 {
-		t.Errorf("full = %d cols x %d lines, robot %d; want 58x15, robot 24",
+	if full.Width != 58 || len(full.Lines) != 9 || full.RobotWidth != 24 {
+		t.Errorf("full = %d cols x %d lines, robot %d; want 58x9, robot 24",
 			full.Width, len(full.Lines), full.RobotWidth)
 	}
-	if compact.Width != 37 || len(compact.Lines) != 10 || compact.RobotWidth != 16 {
-		t.Errorf("compact = %d cols x %d lines, robot %d; want 37x10, robot 16",
+	if compact.Width != 37 || len(compact.Lines) != 8 || compact.RobotWidth != 12 {
+		t.Errorf("compact = %d cols x %d lines, robot %d; want 37x8, robot 12",
 			compact.Width, len(compact.Lines), compact.RobotWidth)
 	}
-	// Distinct from the product logo: the arrow/tray rows exist.
-	joined := strings.Join(full.Lines, "\n")
-	if !strings.Contains(joined, "▄██████▄") || !strings.Contains(joined, "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀") {
-		t.Error("installer art lost its download arrow/tray")
+	// Same art as the product logo, line for line.
+	logoFull, logoCompact, err := Logo()
+	if err != nil {
+		t.Fatalf("Logo: %v", err)
+	}
+	if strings.Join(full.Lines, "\n") != strings.Join(logoFull.Lines, "\n") ||
+		strings.Join(compact.Lines, "\n") != strings.Join(logoCompact.Lines, "\n") {
+		t.Error("installer art differs from the product logo art")
 	}
 	for name, variant := range map[string]LogoVariant{"full": full, "compact": compact} {
 		for i, line := range variant.Lines {

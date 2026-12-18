@@ -1,4 +1,5 @@
-# TAMK logo: Android robot + wordmark, drawn with block characters.
+# TAMK logo: Android head with antennas + TAMK wordmark, drawn with
+# block characters (identity v2: head only, no body).
 #
 # Format
 # ------
@@ -6,50 +7,40 @@
 # and editable in any editor and renders with identical layout with
 # or without color. Two variants follow, each introduced by a header:
 #
-#   @full robot=24 caption=11
-#   @compact robot=16 caption=8
+#   @full robot=24 caption=8
+#   @compact robot=12 caption=7
 #
-# robot=N   columns [0,N) are the robot and are colored Android green;
-#           the wordmark to their right is colored sky blue.
+# robot=N   columns [0,N) are the Android head and are colored
+#           Android green; the wordmark to their right is sky blue.
 # caption=N first art row (0-based) where the renderer places caption
-#           lines (subtitle, version) to the right of the robot, in
+#           lines (subtitle, version) to the right of the head, in
 #           gray, aligned with the wordmark column. Captions are
-#           supplied at render time so the version never goes
-#           stale in this file.
-#           If a caption does not fit beside the art at the current
-#           terminal width, captions move below the art instead.
+#           supplied at render time so the version never goes stale
+#           in this file.
 #
 # The full variant is 58 columns wide; the compact one is 37. The
 # renderer picks full, compact, or a plain text fallback by terminal
-# width, so the robot is never truncated or wrapped mid-drawing.
-# Keep every line within its variant width and keep the robot inside
+# width, so the head is never truncated or wrapped mid-drawing.
+# Keep every line within its variant width and keep the head inside
 # its N columns when editing; tests enforce both.
 
-@full robot=24 caption=11
-    ▀█▄          ▄█▀
-      ▀█▄      ▄█▀
-        ▀█▄  ▄█▀
-      ▄▄▄██████▄▄▄         ██████    ███   ██   ██ ██   ██
-    ▄██████████████▄         ██     ██ ██  ███ ███ ██  ██
-    ████  ████  ████         ██    ██   ██ ██ █ ██ ██ ██
-    ████████████████         ██    ███████ ██   ██ ████
-    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀         ██    ██   ██ ██   ██ ██ ██
- ██ ████████████████ ██      ██    ██   ██ ██   ██ ██  ██
- ██ ████████████████ ██      ██    ██   ██ ██   ██ ██   ██
- ██ ████████████████ ██
- ▀▀ ████████████████ ▀▀
-     ▀████████████▀
-       ███    ███
-       ███    ███
+@full robot=24 caption=8
+    ▀█▄            ▄█▀
+      ▀█▄        ▄█▀        ██████   ███   ██   ██ ██   ██
+        ▀█▄    ▄█▀            ██    ██ ██  ███ ███ ██  ██
+      ▄▄▄████████▄▄▄          ██   ██   ██ ██ █ ██ ██ ██
+    ▄████████████████▄        ██   ███████ ██   ██ ████
+   ████████████████████       ██   ██   ██ ██   ██ ██ ██
+   ████  ████████  ████       ██   ██   ██ ██   ██ ██  ██
+   ████████████████████       ██   ██   ██ ██   ██ ██  ██
+   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-@compact robot=16 caption=8
-  ▀█▄      ▄█▀
-    ▀█▄  ▄█▀
-    ▄██████▄      ████  ██  █  █ █  █
-   ███ ██ ███      ██  █  █ █▄▄█ █ █
-   ██████████      ██  ████ █ ██ ██
-▄▄ ▄▄▄▄▄▄▄▄▄▄ ▄▄   ██  █  █ █  █ █ █
-██ ██████████ ██   ██  █  █ █  █ █  █
-██ ██████████ ██
-   ▀████████▀
-     ██  ██
+@compact robot=12 caption=7
+ ▀█▄    ▄█▀
+   ▀█▄ ▄█▀
+   ▄████▄     █████  ███  █   █ █   █
+ ▄████████▄     █   █   █ ██ ██ █  █
+████████████    █   █████ █ █ █ ██
+███  ██  ███    █   █   █ █   █ █  █
+████████████    █   █   █ █   █ █   █
+▀▀▀▀▀▀▀▀▀▀▀▀

@@ -47,8 +47,8 @@ if [ ! -t 1 ] || [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = "dumb" ]; then
 fi
 
 # --- Installer logo -------------------------------------------------------
-# Art source: assets/logo-installer.ascii in the repository (robot +
-# wordmark + download arrow). Installers run standalone, outside the
+# Art source: assets/logo-installer.ascii in the repository (Android head +
+# antennas + wordmark). Installers run standalone, outside the
 # repo, so the art is embedded here between the heredoc markers; a
 # test extracts it, strips the "|" robot-boundary marker and fails
 # if it drifts from the asset file. Do not edit the art here alone.
@@ -63,6 +63,12 @@ tamk_print_installer_art() {
 }
 
 tamk_installer_banner() {
+    # setup-install.sh already showed the logo before handing off to
+    # this platform installer; show it once per install flow. Running
+    # this script directly still shows the art.
+    if [ "${TAMK_INSTALLER_BANNER_SHOWN:-}" = "1" ]; then
+        return 0
+    fi
     local caption1="$1" caption2="${2:-}"
     local width="${COLUMNS:-}"
     if [ -z "$width" ]; then
@@ -87,35 +93,27 @@ tamk_installer_banner() {
     if [ "$width" -ge 58 ]; then
         pad=$(( (width - 58) / 2 ))
         tamk_print_installer_art "$pad" "$green" "$blue" "$nc" <<'TAMK_INSTALLER_ART_FULL'
-    ▀█▄          ▄█▀|
-      ▀█▄      ▄█▀|
-        ▀█▄  ▄█▀|
-      ▄▄▄██████▄▄▄      |   ██████    ███   ██   ██ ██   ██
-    ▄██████████████▄    |     ██     ██ ██  ███ ███ ██  ██
-    ████  ████  ████    |     ██    ██   ██ ██ █ ██ ██ ██
-    ████████████████    |     ██    ███████ ██   ██ ████
-    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    |     ██    ██   ██ ██   ██ ██ ██
- ██ ████████████████ ██ |                 ██
- ██ ████████████████ ██ |                 ██
- ██ ████████████████ ██ |             ▄██████▄
- ▀▀ ████████████████ ▀▀ |              ▀████▀
-     ▀████████████▀     |          ▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-       ███    ███|
-       ███    ███|
+    ▀█▄            ▄█▀  |
+      ▀█▄        ▄█▀    |    ██████   ███   ██   ██ ██   ██
+        ▀█▄    ▄█▀      |      ██    ██ ██  ███ ███ ██  ██
+      ▄▄▄████████▄▄▄    |      ██   ██   ██ ██ █ ██ ██ ██
+    ▄████████████████▄  |      ██   ███████ ██   ██ ████
+   ████████████████████ |      ██   ██   ██ ██   ██ ██ ██
+   ████  ████████  ████ |      ██   ██   ██ ██   ██ ██  ██
+   ████████████████████ |      ██   ██   ██ ██   ██ ██  ██
+   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ |
 TAMK_INSTALLER_ART_FULL
     elif [ "$width" -ge 37 ]; then
         pad=$(( (width - 37) / 2 ))
         tamk_print_installer_art "$pad" "$green" "$blue" "$nc" <<'TAMK_INSTALLER_ART_COMPACT'
-  ▀█▄      ▄█▀|
-    ▀█▄  ▄█▀|
-    ▄██████▄    |  ████  ██  █  █ █  █
-   ███ ██ ███   |   ██  █  █ █▄▄█ █ █
-   ██████████   |   ██  ████ █ ██ ██
-▄▄ ▄▄▄▄▄▄▄▄▄▄ ▄▄|   ██  █  █ █  █ █ █
-██ ██████████ ██|   ██  █  █ █  █ █  █
-██ ██████████ ██|           ██
-   ▀████████▀   |        ▄██████▄
-     ██  ██     |         ▀▀▀▀▀▀
+ ▀█▄    ▄█▀ |
+   ▀█▄ ▄█▀  |
+   ▄████▄   |  █████  ███  █   █ █   █
+ ▄████████▄ |    █   █   █ ██ ██ █  █
+████████████|    █   █████ █ █ █ ██
+███  ██  ███|    █   █   █ █   █ █  █
+████████████|    █   █   █ █   █ █   █
+▀▀▀▀▀▀▀▀▀▀▀▀|
 TAMK_INSTALLER_ART_COMPACT
     else
         printf 'TAMK\n'

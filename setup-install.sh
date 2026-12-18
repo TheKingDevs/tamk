@@ -23,8 +23,8 @@ if [ ! -t 1 ] || [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = "dumb" ]; then
 fi
 
 # --- Installer logo -------------------------------------------------------
-# Art source: assets/logo-installer.ascii in the repository (robot +
-# wordmark + download arrow). Installers run standalone, outside the
+# Art source: assets/logo-installer.ascii in the repository (Android head +
+# antennas + wordmark). Installers run standalone, outside the
 # repo, so the art is embedded here between the heredoc markers; a
 # test extracts it, strips the "|" robot-boundary marker and fails
 # if it drifts from the asset file. Do not edit the art here alone.
@@ -63,35 +63,27 @@ tamk_installer_banner() {
     if [ "$width" -ge 58 ]; then
         pad=$(( (width - 58) / 2 ))
         tamk_print_installer_art "$pad" "$green" "$blue" "$nc" <<'TAMK_INSTALLER_ART_FULL'
-    ▀█▄          ▄█▀|
-      ▀█▄      ▄█▀|
-        ▀█▄  ▄█▀|
-      ▄▄▄██████▄▄▄      |   ██████    ███   ██   ██ ██   ██
-    ▄██████████████▄    |     ██     ██ ██  ███ ███ ██  ██
-    ████  ████  ████    |     ██    ██   ██ ██ █ ██ ██ ██
-    ████████████████    |     ██    ███████ ██   ██ ████
-    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    |     ██    ██   ██ ██   ██ ██ ██
- ██ ████████████████ ██ |                 ██
- ██ ████████████████ ██ |                 ██
- ██ ████████████████ ██ |             ▄██████▄
- ▀▀ ████████████████ ▀▀ |              ▀████▀
-     ▀████████████▀     |          ▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-       ███    ███|
-       ███    ███|
+    ▀█▄            ▄█▀  |
+      ▀█▄        ▄█▀    |    ██████   ███   ██   ██ ██   ██
+        ▀█▄    ▄█▀      |      ██    ██ ██  ███ ███ ██  ██
+      ▄▄▄████████▄▄▄    |      ██   ██   ██ ██ █ ██ ██ ██
+    ▄████████████████▄  |      ██   ███████ ██   ██ ████
+   ████████████████████ |      ██   ██   ██ ██   ██ ██ ██
+   ████  ████████  ████ |      ██   ██   ██ ██   ██ ██  ██
+   ████████████████████ |      ██   ██   ██ ██   ██ ██  ██
+   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ |
 TAMK_INSTALLER_ART_FULL
     elif [ "$width" -ge 37 ]; then
         pad=$(( (width - 37) / 2 ))
         tamk_print_installer_art "$pad" "$green" "$blue" "$nc" <<'TAMK_INSTALLER_ART_COMPACT'
-  ▀█▄      ▄█▀|
-    ▀█▄  ▄█▀|
-    ▄██████▄    |  ████  ██  █  █ █  █
-   ███ ██ ███   |   ██  █  █ █▄▄█ █ █
-   ██████████   |   ██  ████ █ ██ ██
-▄▄ ▄▄▄▄▄▄▄▄▄▄ ▄▄|   ██  █  █ █  █ █ █
-██ ██████████ ██|   ██  █  █ █  █ █  █
-██ ██████████ ██|           ██
-   ▀████████▀   |        ▄██████▄
-     ██  ██     |         ▀▀▀▀▀▀
+ ▀█▄    ▄█▀ |
+   ▀█▄ ▄█▀  |
+   ▄████▄   |  █████  ███  █   █ █   █
+ ▄████████▄ |    █   █   █ ██ ██ █  █
+████████████|    █   █████ █ █ █ ██
+███  ██  ███|    █   █   █ █   █ █  █
+████████████|    █   █   █ █   █ █   █
+▀▀▀▀▀▀▀▀▀▀▀▀|
 TAMK_INSTALLER_ART_COMPACT
     else
         printf 'TAMK\n'
@@ -144,19 +136,19 @@ case "$PLATFORM" in
         echo -e "${GREEN}Detected: Termux (Android)${NC}"
         echo "Running Termux installer..."
         echo ""
-        exec bash "$(dirname "$0")/scripts/install-termux.sh" "$@"
+        TAMK_INSTALLER_BANNER_SHOWN=1 exec bash "$(dirname "$0")/scripts/install-termux.sh" "$@"
         ;;
     debian|arch|fedora|alpine|linux)
         echo -e "${GREEN}Detected: Linux ($PLATFORM)${NC}"
         echo "Running Linux installer..."
         echo ""
-        exec bash "$(dirname "$0")/scripts/install-linux.sh" "$@"
+        TAMK_INSTALLER_BANNER_SHOWN=1 exec bash "$(dirname "$0")/scripts/install-linux.sh" "$@"
         ;;
     macos)
         echo -e "${GREEN}Detected: macOS${NC}"
         echo "Running macOS installer..."
         echo ""
-        exec bash "$(dirname "$0")/scripts/install-macos.sh" "$@"
+        TAMK_INSTALLER_BANNER_SHOWN=1 exec bash "$(dirname "$0")/scripts/install-macos.sh" "$@"
         ;;
     windows)
         echo -e "${GREEN}Detected: Windows${NC}"
