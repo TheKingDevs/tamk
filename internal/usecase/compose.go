@@ -15,7 +15,7 @@ import (
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/download"
-	"github.com/TheKingDevs/tamk/pkg/logger"
+	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
 // Jetpack Compose support.
@@ -142,10 +142,14 @@ func ensureArtifacts(ctx context.Context, cfg *config.Config, roots []mavenCoord
 		}
 	}
 
-	logger.Step(fmt.Sprintf("Resolving Android libraries (%d roots)...", len(roots)))
 	resolver := newMavenResolver()
 	resolver.skip = skipMavenCoordinate
-	artifacts, err := resolver.resolve(ctx, roots)
+	var artifacts []resolvedArtifact
+	err := progress.Run(os.Stderr, fmt.Sprintf("Resolving Android libraries (%d roots)", len(roots)), func() error {
+		var resolveErr error
+		artifacts, resolveErr = resolver.resolve(ctx, roots)
+		return resolveErr
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -168,11 +172,25 @@ func ensureArtifacts(ctx context.Context, cfg *config.Config, roots []mavenCoord
 // each through the hardened download path (HTTPS, status checked, size
 // limited, atomic rename), then verifies each is a readable zip.
 func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []resolvedArtifact) error {
+	// Only missing artifacts are fetched; the spinner counts those
+	// really downloaded (n/total), never an invented percentage.
+	missing := 0
+	for _, artifact := range artifacts {
+		if !fileExists(artifactCachePath(cfg, artifact)) {
+			missing++
+		}
+	}
+	if missing == 0 {
+		return nil
+	}
+	spinner := progress.Start(os.Stderr, "Downloading Android libraries")
+	spinner.SetDetail(fmt.Sprintf("0/%d", missing))
 	type job struct{ artifact resolvedArtifact }
 	jobs := make(chan job)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
+	downloaded := 0
 
 	workers := 8
 	for i := 0; i < workers; i++ {
@@ -184,7 +202,6 @@ func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []reso
 				if fileExists(dest) {
 					continue
 				}
-				logger.Step(fmt.Sprintf("Downloading %s...", j.artifact.Coordinate))
 				if err := download.ToFile(ctx, j.artifact.URL, dest, 128<<20); err != nil {
 					mu.Lock()
 					if firstErr == nil {
@@ -211,6 +228,10 @@ func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []reso
 					mu.Unlock()
 				} else {
 					reader.Close()
+					mu.Lock()
+					downloaded++
+					spinner.SetDetail(fmt.Sprintf("%d/%d", downloaded, missing))
+					mu.Unlock()
 				}
 			}
 		}()
@@ -220,7 +241,12 @@ func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []reso
 	}
 	close(jobs)
 	wg.Wait()
-	return firstErr
+	if firstErr != nil {
+		spinner.Fail()
+		return firstErr
+	}
+	spinner.DoneMsg(fmt.Sprintf("Downloaded Android libraries (%d)", missing))
+	return nil
 }
 
 // platformZipForAPI maps a compile SDK level to the official platform
@@ -256,10 +282,12 @@ func ensurePlatformJar(ctx context.Context, cfg *config.Config, api int) (string
 	if fileExists(dest) {
 		return dest, nil
 	}
-	logger.Step(fmt.Sprintf("Downloading Android platform %d (android.jar)...", effective))
 	zipPath := filepath.Join(cacheDir(cfg), "sdk", zipName)
 	url := "https://dl.google.com/android/repository/" + zipName
-	if err := download.ToFile(ctx, url, zipPath, 512<<20); err != nil {
+	err := progress.RunBytes(os.Stderr, fmt.Sprintf("Downloading Android platform %d (android.jar)", effective), func(report func(written, total int64)) error {
+		return download.ToFileWithProgress(ctx, url, zipPath, 512<<20, report)
+	})
+	if err != nil {
 		return "", fmt.Errorf("download Android platform %d: %w", effective, err)
 	}
 	defer os.Remove(zipPath)

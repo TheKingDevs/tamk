@@ -6,6 +6,33 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Changed
+
+- **Install offer and text loading**: the wizard's missing-JDK block
+  now breathes — warning title, explanation word-wrapped to the real
+  terminal width (never breaking a word in the middle), the exact
+  install command highlighted, then the question. Accepting runs the
+  package manager behind a text loading spinner with real elapsed
+  time instead of dumping its raw history on the terminal; output is
+  captured to a log under the tamk temp root, a failure shows the
+  log tail and its full path, and Ctrl+C stops cleanly with resume
+  guidance (`dpkg --configure -a` when pkg was stopped
+  mid-configuration). The same single loading component
+  (`pkg/progress`) now covers tool/SDK/library/platform downloads
+  and self-update with real byte progress, Maven resolution and
+  artifact downloads with real counts, and the long silent build
+  stages (Kotlin compile, R8, D8). Percentages only ever come from
+  measured progress; in pipes, `NO_COLOR` or `TERM=dumb` there is no
+  animation and no escape codes, just plain start/finish lines.
+- **Installer logo**: `assets/logo-installer.ascii` is the
+  installers' own art — the Android robot and TAMK wordmark with a
+  download arrow landing in a tray, full (58 cols) and compact
+  (37 cols) variants, colored by region on real terminals only.
+  `setup-install.sh` and the Termux/Linux/macOS installers embed the
+  art (they run standalone) with a test keeping the embedded copies
+  identical to the asset file; the old box banner is gone and
+  installer colors no longer leak into pipes or logs.
+
 ### Fixed
 
 - **Missing JDK discovered before the wizard, not after it**:

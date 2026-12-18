@@ -1,0 +1,51 @@
+# TAMK installer logo: Android robot + wordmark + download arrow
+# landing in a tray, drawn with block characters. Distinct from
+# logo.ascii (the product banner) but the same visual family: same
+# robot, same wordmark, same colors, plus the installation arrow.
+#
+# Format: identical to logo.ascii — plain text, no escape codes,
+# "@full robot=N caption=N" and "@compact robot=N caption=N"
+# sections. robot=N columns are colored Android green; everything
+# to their right (wordmark and arrow) is sky blue; captions placed
+# by the renderer at caption=N are gray.
+#
+# This file is the single source. The shell installers embed a copy
+# of the art between TAMK_INSTALLER_ART markers (they must run
+# standalone, outside the repo) with a "|" at the robot boundary so
+# bash can split color regions without counting multibyte
+# characters; a test extracts those blocks, strips the marker and
+# fails if they drift from this file. The Go binary embeds this
+# file too (assets.InstallerLogo) for the same test.
+#
+# Full variant is 58 columns wide; compact is 37. Keep every line
+# within its variant width and the robot inside its N columns when
+# editing; tests enforce both.
+
+@full robot=24 caption=13
+    ▀█▄          ▄█▀
+      ▀█▄      ▄█▀
+        ▀█▄  ▄█▀
+      ▄▄▄██████▄▄▄         ██████    ███   ██   ██ ██   ██
+    ▄██████████████▄         ██     ██ ██  ███ ███ ██  ██
+    ████  ████  ████         ██    ██   ██ ██ █ ██ ██ ██
+    ████████████████         ██    ███████ ██   ██ ████
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀         ██    ██   ██ ██   ██ ██ ██
+ ██ ████████████████ ██                  ██
+ ██ ████████████████ ██                  ██
+ ██ ████████████████ ██              ▄██████▄
+ ▀▀ ████████████████ ▀▀               ▀████▀
+     ▀████████████▀               ▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+       ███    ███
+       ███    ███
+
+@compact robot=16 caption=10
+  ▀█▄      ▄█▀
+    ▀█▄  ▄█▀
+    ▄██████▄      ████  ██  █  █ █  █
+   ███ ██ ███      ██  █  █ █▄▄█ █ █
+   ██████████      ██  ████ █ ██ ██
+▄▄ ▄▄▄▄▄▄▄▄▄▄ ▄▄   ██  █  █ █  █ █ █
+██ ██████████ ██   ██  █  █ █  █ █  █
+██ ██████████ ██           ██
+   ▀████████▀           ▄██████▄
+     ██  ██              ▀▀▀▀▀▀

@@ -14,6 +14,7 @@ import (
 	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/pkg/download"
 	"github.com/TheKingDevs/tamk/pkg/logger"
+	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
 type SetupEnvironmentUseCase struct {
@@ -150,9 +151,11 @@ func (uc *SetupEnvironmentUseCase) downloadSDK(ctx context.Context) error {
 		return nil
 	}
 
-	logger.Info("Downloading Android SDK...")
 	zipPath := filepath.Join(filepath.Dir(uc.cfg.SDKPath), sdkZipName)
-	if err := download.ToFile(ctx, sdkURL, zipPath, 512<<20); err != nil {
+	err := progress.RunBytes(os.Stderr, "Downloading Android SDK", func(report func(written, total int64)) error {
+		return download.ToFileWithProgress(ctx, sdkURL, zipPath, 512<<20, report)
+	})
+	if err != nil {
 		return fmt.Errorf("failed to download SDK: %w", err)
 	}
 	defer os.Remove(zipPath)

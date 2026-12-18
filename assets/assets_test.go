@@ -74,3 +74,128 @@ func TestParseLogoRejectsMalformed(t *testing.T) {
 		}
 	}
 }
+
+// The installer logo is its own art (download arrow into a tray)
+// in the same family and format as the product logo.
+func TestInstallerLogoVariants(t *testing.T) {
+	onDisk, err := os.ReadFile("logo-installer.ascii")
+	if err != nil {
+		t.Fatalf("read logo-installer.ascii: %v", err)
+	}
+	if string(onDisk) != installerLogoASCII {
+		t.Error("embedded installer logo differs from logo-installer.ascii on disk")
+	}
+	if strings.Contains(installerLogoASCII, "\x1b") {
+		t.Error("logo-installer.ascii must stay plain text without escape codes")
+	}
+	full, compact, err := InstallerLogo()
+	if err != nil {
+		t.Fatalf("InstallerLogo: %v", err)
+	}
+	if full.Width != 58 || len(full.Lines) != 15 || full.RobotWidth != 24 {
+		t.Errorf("full = %d cols x %d lines, robot %d; want 58x15, robot 24",
+			full.Width, len(full.Lines), full.RobotWidth)
+	}
+	if compact.Width != 37 || len(compact.Lines) != 10 || compact.RobotWidth != 16 {
+		t.Errorf("compact = %d cols x %d lines, robot %d; want 37x10, robot 16",
+			compact.Width, len(compact.Lines), compact.RobotWidth)
+	}
+	// Distinct from the product logo: the arrow/tray rows exist.
+	joined := strings.Join(full.Lines, "\n")
+	if !strings.Contains(joined, "▄██████▄") || !strings.Contains(joined, "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀") {
+		t.Error("installer art lost its download arrow/tray")
+	}
+	for name, variant := range map[string]LogoVariant{"full": full, "compact": compact} {
+		for i, line := range variant.Lines {
+			runes := []rune(line)
+			if len(runes) <= variant.RobotWidth {
+				continue
+			}
+			for col := variant.RobotWidth; col < variant.RobotWidth+2 && col < len(runes); col++ {
+				if runes[col] != ' ' {
+					t.Errorf("%s line %d: column %d = %q, want gap space", name, i, col, runes[col])
+				}
+			}
+		}
+		// Caption may sit one row past the art (below it), never further.
+		if variant.CaptionRow > len(variant.Lines) {
+			t.Errorf("%s caption row %d outside %d art lines", name, variant.CaptionRow, len(variant.Lines))
+		}
+	}
+}
+
+// The shell installers embed the installer art between heredoc
+// markers because they run standalone outside the repo. Extract
+// those blocks, strip the "|" robot-boundary marker, and require
+// byte equality with this asset file — the copies can never drift
+// silently.
+func TestInstallerScriptsEmbedSameArt(t *testing.T) {
+	full, compact, err := InstallerLogo()
+	if err != nil {
+		t.Fatalf("InstallerLogo: %v", err)
+	}
+	scripts := []string{
+		"../setup-install.sh",
+		"../scripts/install-termux.sh",
+		"../scripts/install-linux.sh",
+		"../scripts/install-macos.sh",
+	}
+	for _, script := range scripts {
+		data, err := os.ReadFile(script)
+		if err != nil {
+			t.Fatalf("read %s: %v", script, err)
+		}
+		for marker, variant := range map[string]LogoVariant{
+			"TAMK_INSTALLER_ART_FULL":    full,
+			"TAMK_INSTALLER_ART_COMPACT": compact,
+		} {
+			got := extractHeredocArt(string(data), marker)
+			if got == nil {
+				t.Errorf("%s: %s block not found", script, marker)
+				continue
+			}
+			if len(got) != len(variant.Lines) {
+				t.Errorf("%s %s: %d lines, want %d", script, marker, len(got), len(variant.Lines))
+				continue
+			}
+			for i, line := range got {
+				plain := strings.TrimRight(strings.Replace(line, "|", "", 1), " ")
+				if plain != variant.Lines[i] {
+					t.Errorf("%s %s line %d = %q, want %q", script, marker, i, plain, variant.Lines[i])
+				}
+				// The marker must sit exactly at the robot boundary
+				// (or at end of a robot-only line) so the script's
+				// color split matches the asset geometry.
+				if idx := strings.Index(line, "|"); idx < 0 {
+					t.Errorf("%s %s line %d: missing | marker", script, marker, i)
+				} else if col := utf8.RuneCountInString(line[:idx]); col != variant.RobotWidth && idx != len(line)-1 {
+					t.Errorf("%s %s line %d: marker at column %d, want %d", script, marker, i, col, variant.RobotWidth)
+				}
+			}
+		}
+	}
+}
+
+// extractHeredocArt returns the lines between the first heredoc
+// opener naming marker and the line that is exactly the marker.
+func extractHeredocArt(script, marker string) []string {
+	lines := strings.Split(script, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.Contains(line, "<<'"+marker+"'") {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
+		return nil
+	}
+	var art []string
+	for _, line := range lines[start:] {
+		if line == marker {
+			return art
+		}
+		art = append(art, line)
+	}
+	return nil
+}

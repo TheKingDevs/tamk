@@ -11,7 +11,10 @@ import (
 type UpdateRepository interface {
 	CheckForUpdates(ctx context.Context, currentVersion string) (*entity.UpdateInfo, error)
 	DetectUpdateLevel(latestVersion, currentVersion, releaseNotes string) entity.UpdateLevel
-	DownloadUpdate(ctx context.Context, url, destPath string) error
+	// DownloadUpdate streams the release binary to destPath,
+	// reporting real bytes written/total (total <= 0 when the
+	// server does not declare a length) for the loading display.
+	DownloadUpdate(ctx context.Context, url, destPath string, onProgress func(written, total int64)) error
 	FetchText(ctx context.Context, url string) (string, error)
 	GetCachePath() string
 	ClearCache() error

@@ -16,6 +16,7 @@ import (
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/download"
+	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
 //go:embed binaries/windows/apksigner.jar
@@ -108,7 +109,7 @@ func (m *embeddedToolManager) downloadAAPT2() error {
 		return nil
 	}
 
-	data, err := downloadFile(aapt2DownloadURL)
+	data, err := downloadFile("aapt2", aapt2DownloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download aapt2: %w", err)
 	}
@@ -146,7 +147,7 @@ func (m *embeddedToolManager) downloadZipalign() error {
 		return nil
 	}
 
-	data, err := downloadFile(zipalignDownloadURL)
+	data, err := downloadFile("zipalign", zipalignDownloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download zipalign: %w", err)
 	}
@@ -178,8 +179,14 @@ func (m *embeddedToolManager) downloadZipalign() error {
 	return fmt.Errorf("zipalign.exe not found in downloaded zip")
 }
 
-func downloadFile(url string) ([]byte, error) {
-	return download.Fetch(context.Background(), url, 256<<20)
+func downloadFile(label, url string) ([]byte, error) {
+	var data []byte
+	err := progress.Run(os.Stderr, "Downloading "+label, func() error {
+		var err error
+		data, err = download.Fetch(context.Background(), url, 256<<20)
+		return err
+	})
+	return data, err
 }
 
 func (m *embeddedToolManager) Bundletool(_ context.Context) (string, error) {
@@ -195,7 +202,6 @@ func (m *embeddedToolManager) Bundletool(_ context.Context) (string, error) {
 
 	jarPath := filepath.Join(m.toolsDir, bundletoolDownloadFile)
 	if _, err := os.Stat(jarPath); os.IsNotExist(err) {
-		fmt.Println("Downloading bundletool...")
 		if err := m.downloadBundletool(); err != nil {
 			return "", fmt.Errorf("failed to download bundletool: %w", err)
 		}
@@ -217,7 +223,7 @@ func (m *embeddedToolManager) downloadBundletool() error {
 		return nil
 	}
 
-	data, err := downloadFile(bundletoolDownloadURL)
+	data, err := downloadFile("bundletool", bundletoolDownloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download bundletool: %w", err)
 	}

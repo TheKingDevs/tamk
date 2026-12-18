@@ -60,6 +60,16 @@ func readLine() string {
 }
 
 func ask(question, defaultVal string) string {
+	if !logger.ColorEnabled() {
+		// Pipe, log, NO_COLOR or dumb terminal: plain prompt, no
+		// escape codes leaking into captured output.
+		_, _ = os.Stdout.WriteString("  " + question + " (" + defaultVal + ") ❯ ")
+		input := readLine()
+		if input == "" {
+			return defaultVal
+		}
+		return input
+	}
 	prompt := logger.AnsiCyan + logger.AnsiBold + question + logger.AnsiReset +
 		" " + logger.AnsiGray + "(" + defaultVal + ")" + logger.AnsiReset +
 		" " + logger.AnsiCyan + "❯" + logger.AnsiReset + " "
@@ -73,9 +83,13 @@ func ask(question, defaultVal string) string {
 }
 
 func askSecret(question string) string {
-	prompt := logger.AnsiYellow + logger.AnsiBold + question + logger.AnsiReset +
-		" " + logger.AnsiYellow + "❯" + logger.AnsiReset + " "
-	_, _ = os.Stdout.WriteString(clr + "  " + prompt)
+	if !logger.ColorEnabled() {
+		_, _ = os.Stdout.WriteString("  " + question + " ❯ ")
+	} else {
+		prompt := logger.AnsiYellow + logger.AnsiBold + question + logger.AnsiReset +
+			" " + logger.AnsiYellow + "❯" + logger.AnsiReset + " "
+		_, _ = os.Stdout.WriteString(clr + "  " + prompt)
+	}
 
 	// ReadPassword disables echo on the real terminal. The previous
 	// stty subprocess had no stdin attached, failed silently, and the
@@ -108,17 +122,25 @@ func showBanner() {
 }
 
 func showSuccessBanner(name, projType, projPath, pkg string) {
+	// Same color discipline as the banner and prompts: no escape
+	// codes into pipes, logs, NO_COLOR or dumb terminals.
+	paint := func(code, text string) string {
+		if !logger.ColorEnabled() {
+			return text
+		}
+		return code + text + logger.AnsiReset
+	}
 	fmt.Println()
-	fmt.Println("  " + logger.AnsiGreen + separator("═", logger.AnsiGreen, 0) + logger.AnsiReset)
-	fmt.Println(clr + "  " + logger.AnsiGreen + "✅  PROJETO '" + logger.AnsiBold + name + logger.AnsiReset + logger.AnsiGreen + "' CRIADO!" + logger.AnsiReset)
-	fmt.Println("  " + logger.AnsiGreen + separator("═", logger.AnsiGreen, 0) + logger.AnsiReset)
+	fmt.Println("  " + paint(logger.AnsiGreen, separator("═", logger.AnsiGreen, 0)))
+	fmt.Println("  " + paint(logger.AnsiGreen, "✅  PROJETO '"+name+"' CRIADO!"))
+	fmt.Println("  " + paint(logger.AnsiGreen, separator("═", logger.AnsiGreen, 0)))
 	fmt.Println()
-	fmt.Println("  " + logger.AnsiCyan + "▸" + logger.AnsiReset + " Tipo: " + logger.AnsiBold + projType + logger.AnsiReset)
-	fmt.Println("  " + logger.AnsiCyan + "▸" + logger.AnsiReset + " Pacote: " + logger.AnsiBold + pkg + logger.AnsiReset)
-	fmt.Println("  " + logger.AnsiCyan + "▸" + logger.AnsiReset + " Destino: " + logger.AnsiBold + projPath + logger.AnsiReset)
+	fmt.Println("  " + paint(logger.AnsiCyan, "▸") + " Tipo: " + paint(logger.AnsiBold, projType))
+	fmt.Println("  " + paint(logger.AnsiCyan, "▸") + " Pacote: " + paint(logger.AnsiBold, pkg))
+	fmt.Println("  " + paint(logger.AnsiCyan, "▸") + " Destino: " + paint(logger.AnsiBold, projPath))
 	fmt.Println()
-	fmt.Println("  " + logger.AnsiGray + separator("─", logger.AnsiGray, 0) + logger.AnsiReset)
-	fmt.Println("  " + logger.AnsiYellow + logger.AnsiBold + "Próximo passo:" + logger.AnsiReset + " " + logger.AnsiGray + nextStepHint(name, projType) + logger.AnsiReset)
+	fmt.Println("  " + paint(logger.AnsiGray, separator("─", logger.AnsiGray, 0)))
+	fmt.Println("  " + paint(logger.AnsiYellow+logger.AnsiBold, "Próximo passo:") + " " + paint(logger.AnsiGray, nextStepHint(name, projType)))
 	fmt.Println()
 }
 

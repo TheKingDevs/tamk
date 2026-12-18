@@ -97,6 +97,16 @@ func Fetch(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
 
 // ToFile downloads at most limit bytes to destPath atomically.
 func ToFile(ctx context.Context, rawURL, destPath string, limit int64) error {
+	return ToFileWithProgress(ctx, rawURL, destPath, limit, nil)
+}
+
+// ToFileWithProgress is ToFile plus a measured-progress callback:
+// onProgress receives the real bytes written so far and the total
+// from Content-Length (-1 when the server does not declare one, in
+// which case callers must not invent a percentage). The callback is
+// throttled to at most one call per 100ms plus a final call, so it
+// can drive a spinner directly.
+func ToFileWithProgress(ctx context.Context, rawURL, destPath string, limit int64, onProgress func(written, total int64)) error {
 	resp, err := get(ctx, rawURL)
 	if err != nil {
 		return err
@@ -114,7 +124,14 @@ func ToFile(ctx context.Context, rawURL, destPath string, limit int64) error {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 
-	written, err := io.Copy(tmp, io.LimitReader(resp.Body, limit+1))
+	var sink io.Writer = tmp
+	if onProgress != nil {
+		sink = &progressWriter{w: tmp, total: resp.ContentLength, report: onProgress}
+	}
+	written, err := io.Copy(sink, io.LimitReader(resp.Body, limit+1))
+	if onProgress != nil && err == nil {
+		onProgress(written, resp.ContentLength)
+	}
 	if err != nil {
 		tmp.Close()
 		return err
@@ -127,4 +144,24 @@ func ToFile(ctx context.Context, rawURL, destPath string, limit int64) error {
 		return err
 	}
 	return os.Rename(tmpName, destPath)
+}
+
+// progressWriter counts bytes through to the destination file and
+// reports them, throttled, to the progress callback.
+type progressWriter struct {
+	w       io.Writer
+	total   int64
+	report  func(written, total int64)
+	written int64
+	last    time.Time
+}
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	p.written += int64(n)
+	if time.Since(p.last) >= 100*time.Millisecond {
+		p.last = time.Now()
+		p.report(p.written, p.total)
+	}
+	return n, err
 }

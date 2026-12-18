@@ -3,10 +3,12 @@ package cli
 import (
 	"bufio"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	repoFS "github.com/TheKingDevs/tamk/internal/repository/filesystem"
@@ -138,4 +140,116 @@ func TestWizardPreflightStopsEarlyNoPartialProject(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(f.projects, "MyApp")); !os.IsNotExist(statErr) {
 		t.Error("partial project directory was created")
 	}
+}
+
+// The offer block breathes: blank line before the title, blank
+// lines around the explanation and command, explanation wrapped to
+// the terminal width without ever splitting a word (the screenshot
+// bug: "keyst/ore"), and no escape codes when color is off.
+func TestRenderInstallOfferSpacingAndWrap(t *testing.T) {
+	offer := installOffer{
+		title: "JDK 21 not found",
+		explanation: "Android and WebApp projects need a JDK 21 to generate the " +
+			"signing keystore. keytool comes with the JDK — the android-tools " +
+			"package does not include it.",
+		command:  "pkg install -y openjdk-21",
+		question: "Install it now?",
+		loading:  "Installing openjdk-21",
+	}
+	for _, width := range []int{44, 58, 80, 120} {
+		block := renderInstallOffer(offer, width)
+		if strings.Contains(block, "\033") {
+			t.Errorf("width %d: escape codes with color off: %q", width, block)
+		}
+		if !strings.HasPrefix(block, "\n  ⚠  JDK 21 not found\n\n") {
+			t.Errorf("width %d: block does not open with air + title: %q", width, block)
+		}
+		if !strings.HasSuffix(block, "pkg install -y openjdk-21\n\n") {
+			t.Errorf("width %d: command not highlighted with air after: %q", width, block)
+		}
+		for _, line := range strings.Split(block, "\n") {
+			if len([]rune(line)) > width && !strings.Contains(line, "pkg install") {
+				t.Errorf("width %d: line overflows: %q", width, line)
+			}
+		}
+		if !strings.Contains(strings.ReplaceAll(block, "\n", " "), "keystore.") {
+			t.Errorf("width %d: keystore split across lines: %q", width, block)
+		}
+	}
+}
+
+// A failing install hides the package manager's history behind the
+// loading line, then shows the tail of the captured log and where
+// the full log lives — the error is never swallowed.
+func TestEnsureKeytoolInstallFailureShowsLogTail(t *testing.T) {
+	script := "echo 'Get:1 https://mirror.example stable InRelease'\n" +
+		"echo 'E: Unable to locate package openjdk-21' >&2\n" +
+		"exit 1"
+	f := newTermuxFixture(t, script)
+	answerWizard(t, "y\n", true)
+	out := captureStdout(t, func() {
+		err := ensureKeytool(context.Background(), f.uc, true)
+		if err == nil || !strings.Contains(err.Error(), "installing openjdk-21 failed") {
+			t.Errorf("error = %v, want install-failed", err)
+		}
+	})
+	if !strings.Contains(out, "E: Unable to locate package openjdk-21") {
+		t.Errorf("log tail not shown:\n%s", out)
+	}
+	if !strings.Contains(out, "Full install log: ") || !strings.Contains(out, "tamk-install-openjdk-21.log") {
+		t.Errorf("log path not shown:\n%s", out)
+	}
+	if !strings.Contains(out, "✗ Installing openjdk-21 failed") {
+		t.Errorf("loading failure line missing:\n%s", out)
+	}
+}
+
+// Ctrl+C (context cancellation) during the install stops cleanly
+// and says how to resume, instead of a raw signal death.
+func TestEnsureKeytoolInstallInterrupted(t *testing.T) {
+	f := newTermuxFixture(t, "/bin/sleep 30")
+	answerWizard(t, "y\n", true)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		// Let the fake pkg start, then interrupt like Ctrl+C.
+		for {
+			if _, err := os.Stat(f.pkgLog); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	out := captureStdout(t, func() {
+		err := ensureKeytool(ctx, f.uc, true)
+		if err == nil || !strings.Contains(err.Error(), "interrupted") {
+			t.Errorf("error = %v, want interrupted", err)
+		}
+	})
+	if !strings.Contains(out, "Installation interrupted") ||
+		!strings.Contains(out, "dpkg --configure -a") {
+		t.Errorf("resume guidance missing:\n%s", out)
+	}
+}
+
+// captureStdout swaps os.Stdout for a pipe while fn runs. The
+// wizard prints to os.Stdout directly, so this is how its rendered
+// blocks are asserted.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	done := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(r)
+		done <- string(data)
+	}()
+	fn()
+	_ = w.Close()
+	os.Stdout = old
+	return <-done
 }
