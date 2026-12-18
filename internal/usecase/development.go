@@ -1,8 +1,11 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +17,7 @@ import (
 	"time"
 
 	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	"github.com/TheKingDevs/tamk/internal/domain/repository"
 	"github.com/TheKingDevs/tamk/pkg/errors"
 	"github.com/TheKingDevs/tamk/pkg/logger"
@@ -32,6 +36,7 @@ type DevModeUseCase struct {
 	password      string
 	projectPath   string
 	assetsDir     string
+	project       *entity.Project
 	mu            sync.Mutex
 	buildCooldown atomic.Int64
 
@@ -51,6 +56,21 @@ func NewDevModeUseCase(
 	}
 }
 
+// Start runs the dev session for one project.
+//
+// What "dev" means per project kind:
+//   - WebApp internal: serve src/main/assets over loopback HTTP,
+//     inject the HMR bridge into index.html (restored on Stop),
+//     watch the assets and push reloads; HTML changes also rebuild
+//     the dev APK assets when no HMR client is connected.
+//   - WebApp external: there are no local assets to serve or watch
+//     (that used to fail with "assets directory not found"). The
+//     session serves a status page naming the configured web_url,
+//     watches tamk.config and pushes a reload when it changes, so
+//     editing web_url is visible immediately; the app itself picks
+//     the new URL up on the next tamk build.
+//   - UI APK / console: HMR has nothing to reload, so Start fails
+//     with the command that does work instead of a generic error.
 func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password string) error {
 	uc.mu.Lock()
 	uc.projectPath = projectPath
@@ -58,24 +78,34 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 	uc.mu.Unlock()
 
 	if !uc.projRepo.Exists(ctx, projectPath) {
-		return fmt.Errorf("no project found at %s: %w", projectPath, errors.ErrProjectNotFound)
+		return fmt.Errorf("no project found at %s: run tamk dev inside a project folder (the one with tamk.config): %w", projectPath, errors.ErrProjectNotFound)
 	}
 
 	project, err := uc.projRepo.Load(ctx, projectPath)
 	if err != nil {
 		return fmt.Errorf("failed to load project: %w", err)
 	}
-
-	if project.Type != "webapp" {
-		return fmt.Errorf("dev mode only supports WebApp projects: %w", errors.ErrNotAWebAppProject)
+	switch project.Type {
+	case entity.ProjectTypeConsole:
+		return fmt.Errorf("tamk dev is the WebApp HMR session; console projects run directly with 'tamk run': %w", errors.ErrNotAWebAppProject)
+	case entity.ProjectTypeUIAPK:
+		return fmt.Errorf("tamk dev is the WebApp HMR session; for a UI APK edit the sources, run 'tamk build' and install the APK ('tamk install' serves it to the phone): %w", errors.ErrNotAWebAppProject)
+	case entity.ProjectTypeWebApp:
+	default:
+		return fmt.Errorf("tamk dev does not support project type %q: %w", project.Type, errors.ErrNotAWebAppProject)
 	}
 
+	external := project.WebMode == entity.WebContentExternal
+	assetsDir := filepath.Join(projectPath, "src", "main", "assets")
+	if !external {
+		if _, err := os.Stat(filepath.Join(assetsDir, "index.html")); err != nil {
+			return fmt.Errorf("internal WebApp has no src/main/assets/index.html to serve: create it (or switch web_mode to external in tamk.config and set web_url to your site)")
+		}
+	}
 	uc.mu.Lock()
-	uc.assetsDir = filepath.Join(projectPath, "src", "main", "assets")
+	uc.project = project
+	uc.assetsDir = assetsDir
 	uc.mu.Unlock()
-	if _, err := os.Stat(uc.assetsDir); os.IsNotExist(err) {
-		return fmt.Errorf("assets directory not found: %w", errors.ErrBuildFailed)
-	}
 
 	// Bind before injecting the bridge so the injected script carries
 	// the port that actually listened. Port 8765 is preferred, but a
@@ -91,58 +121,160 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 		}
 	}
 	if err != nil {
-		logger.Warn(fmt.Sprintf("HMR WebSocket server failed to start: %v", err))
-		uc.hmrPort = 8765
-	} else if addr, ok := listener.Addr().(*net.TCPAddr); ok {
+		return fmt.Errorf("could not start the dev server on loopback: %w", err)
+	}
+	if addr, ok := listener.Addr().(*net.TCPAddr); ok {
 		uc.hmrPort = addr.Port
 	} else {
 		uc.hmrPort = 8765
 	}
 
-	if err := uc.injectDevBridge(); err != nil {
-		if listener != nil {
+	if !external {
+		if err := uc.injectDevBridge(); err != nil {
 			_ = listener.Close()
+			return fmt.Errorf("failed to inject dev bridge: %w", err)
 		}
-		return fmt.Errorf("failed to inject dev bridge: %w", err)
 	}
 
+	watchPath := assetsDir
+	if external {
+		watchPath = projectPath
+	}
 	uc.watcher = watcher.New(uc.onFileChanged, 500*time.Millisecond)
-	if err := uc.watcher.Start(uc.assetsDir); err != nil {
+	if err := uc.watcher.Start(watchPath); err != nil {
 		uc.restoreBackup()
-		if listener != nil {
-			_ = listener.Close()
-		}
+		_ = listener.Close()
 		return fmt.Errorf("failed to start file watcher: %w", err)
 	}
 
-	uc.hmr = NewHMRServer(uc.assetsDir)
+	uc.hmr = NewHMRServer(assetsDir)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", uc.hmr.HandleWebSocket)
-	if listener != nil {
-		uc.hmrSrv = &http.Server{
-			Handler:           mux,
-			ReadHeaderTimeout: 5 * time.Second,
-			IdleTimeout:       60 * time.Second,
-			MaxHeaderBytes:    1 << 20,
-		}
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					logger.Error(fmt.Sprintf("HMR server panicked: %v", r))
-				}
-			}()
-			if err := uc.hmrSrv.Serve(listener); err != nil && err != http.ErrServerClosed {
-				logger.Debug(fmt.Sprintf("HMR server stopped: %v", err))
+	mux.HandleFunc("/__tamk/health", uc.handleDevHealth)
+	mux.HandleFunc("/__tamk/status", uc.handleDevStatus)
+	mux.HandleFunc("/", uc.handleDevRoot)
+	uc.hmrSrv = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Error(fmt.Sprintf("HMR server panicked: %v", r))
 			}
 		}()
-		logger.Success(fmt.Sprintf("HMR server started on port %d", uc.hmrPort))
+		if err := uc.hmrSrv.Serve(listener); err != nil && err != http.ErrServerClosed {
+			logger.Debug(fmt.Sprintf("HMR server stopped: %v", err))
+		}
+	}()
+
+	logger.Success(fmt.Sprintf("Dev server: http://127.0.0.1:%d/", uc.hmrPort))
+	if external {
+		logger.Info(fmt.Sprintf("External WebApp: %s (from tamk.config web_url)", project.WebURL))
+		logger.Info("Watching tamk.config: edit web_url and connected pages reload; run 'tamk build' to put the new URL in the app")
+	} else {
+		logger.Info(fmt.Sprintf("Watching for changes in %s", assetsDir))
 	}
-
-	logger.Success("Dev mode started")
-	logger.Info(fmt.Sprintf("Watching for changes in %s", uc.assetsDir))
 	logger.Info("Press Ctrl+C to stop")
-
 	return nil
+}
+
+// handleDevRoot serves the WebSocket upgrade for HMR clients and,
+// for plain HTTP, the dev preview: the project's own assets for an
+// internal WebApp, a status page for an external one.
+func (uc *DevModeUseCase) handleDevRoot(w http.ResponseWriter, r *http.Request) {
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		uc.hmr.HandleWebSocket(w, r)
+		return
+	}
+	uc.mu.Lock()
+	project := uc.project
+	assetsDir := uc.assetsDir
+	uc.mu.Unlock()
+	if project == nil {
+		http.Error(w, "no dev session", http.StatusServiceUnavailable)
+		return
+	}
+	if project.WebMode == entity.WebContentExternal {
+		uc.serveExternalStatusPage(w, project)
+		return
+	}
+	// Static preview of the local assets, confined to assetsDir.
+	rel := strings.TrimPrefix(filepath.Clean("/"+r.URL.Path), "/")
+	if rel == "" || rel == "." {
+		rel = "index.html"
+	}
+	full := filepath.Join(assetsDir, filepath.FromSlash(rel))
+	if full != assetsDir && !strings.HasPrefix(full, assetsDir+string(os.PathSeparator)) {
+		http.NotFound(w, r)
+		return
+	}
+	info, err := os.Stat(full)
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := os.ReadFile(full) // #nosec G304 -- path confined to the project assets dir above
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), bytes.NewReader(data))
+}
+
+func (uc *DevModeUseCase) serveExternalStatusPage(w http.ResponseWriter, project *entity.Project) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprintf(w, `<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#09090b">
+<title>%s — tamk dev</title>
+<style>body{background:#09090b;color:#fafafa;font-family:system-ui,sans-serif;margin:2rem;line-height:1.5}
+a{color:#60a5fa}code{background:#18181b;padding:.1rem .35rem;border-radius:.35rem}</style>
+</head><body>
+<h1>%s</h1>
+<p>WebApp externo em modo dev. O app abre:</p>
+<p><a href="%s">%s</a></p>
+<p>Edite <code>web_url</code> no <code>tamk.config</code> e esta página
+recarrega sozinha; depois rode <code>tamk build</code> para colocar a
+URL nova no app. Não há assets locais para servir neste modo.</p>
+<p><small>Desenvolvido pela TheKingDevs</small></p>
+<script>
+var ws = new WebSocket('ws://' + location.host + '/');
+ws.onmessage = function(e) {
+  var msg = JSON.parse(e.data);
+  if (msg.type === 'reload') location.reload();
+};
+</script>
+</body></html>`,
+		html.EscapeString(project.Name), html.EscapeString(project.Name),
+		html.EscapeString(project.WebURL), html.EscapeString(project.WebURL))
+}
+
+func (uc *DevModeUseCase) handleDevHealth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "service": "tamk-dev"})
+}
+
+func (uc *DevModeUseCase) handleDevStatus(w http.ResponseWriter, r *http.Request) {
+	uc.mu.Lock()
+	project := uc.project
+	uc.mu.Unlock()
+	status := map[string]any{"ok": true}
+	if project != nil {
+		status["name"] = project.Name
+		status["type"] = string(project.Type)
+		status["web_mode"] = string(project.WebMode)
+		status["web_url"] = project.WebURL
+	}
+	if uc.hmr != nil {
+		status["hmr_clients"] = uc.hmr.ClientCount()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(status)
 }
 
 func (uc *DevModeUseCase) Stop(ctx context.Context) {
@@ -163,6 +295,32 @@ func (uc *DevModeUseCase) Stop(ctx context.Context) {
 }
 
 func (uc *DevModeUseCase) onFileChanged(path string) {
+	if filepath.Base(path) == "tamk.config" {
+		// External WebApp: a web_url edit is the change that
+		// matters. Reload the in-memory project and push a reload
+		// so the status page (and any HMR client) shows the new
+		// URL; the app itself gets it on the next tamk build.
+		if project, err := uc.projRepo.Load(context.Background(), uc.projectPath); err == nil {
+			uc.mu.Lock()
+			uc.project = project
+			uc.mu.Unlock()
+			logger.Info(fmt.Sprintf("tamk.config changed: web_url is now %s (run 'tamk build' to update the app)", project.WebURL))
+		}
+		if uc.hmr != nil {
+			uc.hmr.SendReload()
+		}
+		return
+	}
+	// An external WebApp watches the whole project only to catch
+	// tamk.config edits; source/resource changes have no local page
+	// to reload and must not trigger an assets rebuild (there are
+	// no local assets — that rebuild only errors).
+	uc.mu.Lock()
+	external := uc.project != nil && uc.project.WebMode == entity.WebContentExternal
+	uc.mu.Unlock()
+	if external {
+		return
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 
 	if uc.hmr != nil && uc.hmr.ClientCount() > 0 {
@@ -342,6 +500,10 @@ func (uc *DevModeUseCase) GetStatus() map[string]any {
 		"watching": uc.assetsDir,
 		"watcher":  uc.watcher != nil && uc.watcher.IsRunning(),
 		"bridge":   uc.devBridgeInjected,
+	}
+	if uc.project != nil {
+		status["web_mode"] = string(uc.project.WebMode)
+		status["web_url"] = uc.project.WebURL
 	}
 	if uc.hmr != nil {
 		status["hmr_clients"] = uc.hmr.ClientCount()
