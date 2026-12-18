@@ -25,6 +25,9 @@ FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c60
 # needs the JDK (keytool/javac) plus the archive tools the build shells out to.
 RUN apk add --no-cache 'ca-certificates>~20261020' openjdk21-jdk~21.0 curl~8 zip~3.0 unzip~6.0
 
+# The binary is self-contained (templates and the library catalog are
+# embedded), so copying only the executable is a complete install.
+# Per-user state defaults to $HOME/.tamk inside the container.
 COPY --from=builder /tamk /usr/local/bin/tamk
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 

@@ -6,8 +6,11 @@
 [ -z "${BASH_VERSION:-}" ] && exec bash "$0" "$@"
 # =============================================================================
 # T.A.M.K - Update Script
-# Version: 1.0.0
-# Runs tests, builds binary, and deploys assets to TAMK_HOME (~/.tamk)
+# Runs vet and tests, builds the binary from this checkout, and
+# replaces the globally installed executable in place. Templates and
+# the library catalog are embedded in the binary, so nothing is
+# deployed anywhere else; per-user state and overrides in ~/.tamk are
+# never touched.
 # =============================================================================
 
 set -euo pipefail
@@ -29,12 +32,23 @@ tamk_tmp_dir() {
 LOG_DIR="$(tamk_tmp_dir)"
 mkdir -p "$LOG_DIR"
 
-VERSION="1.0.0"
-INSTALL_DIR="${TAMK_HOME:-$HOME/.tamk}"
-BIN_DIR="$INSTALL_DIR/bin"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(dirname "$SCRIPT_DIR")"
+STATE_DIR="${TAMK_HOME:-$HOME/.tamk}"
 
-# Colors
+# The global install location per platform, matching the installers.
+if [[ -n "${TERMUX_VERSION:-}" ]] || [[ "${PREFIX:-}" == *"/com.termux"* ]] || [[ -d "/data/data/com.termux" ]]; then
+    BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
+else
+    BIN_DIR="$HOME/.local/bin"
+fi
+
+VERSION="1.0.0"
+if command -v git &>/dev/null; then
+    DETECTED=$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || true)
+    VERSION="${DETECTED:-$VERSION}"
+fi
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -49,10 +63,6 @@ warn()     { echo -e "${YELLOW}  \xE2\x9A\xA0${NC} $1"; }
 err()      { echo -e "${RED}  \xE2\x9C\x97${NC} $1"; }
 section()  { echo ""; echo -e "${BOLD}${CYAN}$1${NC}"; echo ""; }
 
-# =============================================================================
-# VALIDATION
-# =============================================================================
-
 validate_go() {
     if ! command -v go &>/dev/null; then
         err "Go is not installed"
@@ -63,141 +73,92 @@ validate_go() {
     ok "Go $ver found"
 }
 
-# =============================================================================
-# TESTS
-# =============================================================================
-
 run_vet() {
     log "Running go vet..."
-    if go vet ./... 2>$LOG_DIR/tamk_vet.log; then
+    if (cd "$REPO_ROOT" && go vet ./...) >"$LOG_DIR/tamk_vet.log" 2>&1; then
         ok "go vet passed"
     else
         err "go vet failed:"
-        cat $LOG_DIR/tamk_vet.log
+        cat "$LOG_DIR/tamk_vet.log"
         exit 1
     fi
 }
 
 run_tests() {
     log "Running go tests..."
-    if go test ./... -count=1 2>$LOG_DIR/tamk_test.log; then
+    if (cd "$REPO_ROOT" && go test ./... -count=1) >"$LOG_DIR/tamk_test.log" 2>&1; then
         ok "All tests passed"
     else
         err "Tests failed:"
-        cat $LOG_DIR/tamk_test.log
+        cat "$LOG_DIR/tamk_test.log"
         exit 1
     fi
 }
 
-# =============================================================================
-# BUILD
-# =============================================================================
-
-build_binary() {
-    log "Building T.A.M.K v${VERSION}..."
-    
-    export CGO_ENABLED=0
-    if ! go build -trimpath \
-        -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=${VERSION}' -X 'github.com/TheKingDevs/tamk/internal/config.Commit=$(git log --format=%h -1 2>/dev/null || echo unknown)' -X 'github.com/TheKingDevs/tamk/internal/config.Date=$(date +%Y-%m-%d)'" \
-        -o "$REPO_ROOT/bin/tamk" \
-        ./cmd/tamk 2>$LOG_DIR/tamk_build.log; then
+# Build into a temp file in the destination directory and rename, so
+# the installed binary is replaced atomically and an interrupted
+# update never leaves a truncated executable on the PATH.
+install_binary() {
+    log "Building and installing T.A.M.K v${VERSION} to $BIN_DIR/tamk..."
+    mkdir -p "$BIN_DIR"
+    INSTALL_TMP="$BIN_DIR/.tamk.tmp.$$"
+    trap 'rm -f "$INSTALL_TMP"' EXIT
+    if ! (cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath \
+        -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=${VERSION}' -X 'github.com/TheKingDevs/tamk/internal/config.Commit=$(git -C "$REPO_ROOT" log --format=%h -1 2>/dev/null || echo unknown)' -X 'github.com/TheKingDevs/tamk/internal/config.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)'" \
+        -o "$INSTALL_TMP" ./cmd/tamk) >"$LOG_DIR/tamk_build.log" 2>&1; then
         err "Build failed:"
-        cat $LOG_DIR/tamk_build.log
+        cat "$LOG_DIR/tamk_build.log"
         exit 1
     fi
-    
-    chmod +x "$REPO_ROOT/bin/tamk"
-    ok "Binary built at $REPO_ROOT/bin/tamk ($(du -h "$REPO_ROOT/bin/tamk" | cut -f1))"
+    chmod 755 "$INSTALL_TMP"
+    mv "$INSTALL_TMP" "$BIN_DIR/tamk"
+    trap - EXIT
+    ok "Binary installed at $BIN_DIR/tamk"
 }
 
-# =============================================================================
-# DEPLOY
-# =============================================================================
-
-deploy_assets() {
-    log "Deploying assets to $INSTALL_DIR..."
-    
-    mkdir -p "$INSTALL_DIR/bin"
-    mkdir -p "$INSTALL_DIR/templates"
-    mkdir -p "$INSTALL_DIR/libs"
-    mkdir -p "$INSTALL_DIR/configs"
-    
-    # Binary
-    cp "$REPO_ROOT/bin/tamk" "$BIN_DIR/tamk"
-    chmod +x "$BIN_DIR/tamk"
-    ok "Binary deployed to $BIN_DIR/tamk"
-    
-    # Templates
-    rm -rf "$INSTALL_DIR/templates"/*
-    cp -r "$REPO_ROOT/templates/"* "$INSTALL_DIR/templates/"
-    ok "Templates deployed ($(find "$INSTALL_DIR/templates" -type f | wc -l) files)"
-    
-    # Libraries
-    cp "$REPO_ROOT/libs/libraries.json" "$INSTALL_DIR/libs/"
-    ok "Libraries deployed"
-    
-    # Configs
-    rm -rf "$INSTALL_DIR/configs"/*
-    cp -r "$REPO_ROOT/configs/"* "$INSTALL_DIR/configs/"
-    ok "Configs deployed"
+# Older installers deployed templates and the catalog into the state
+# directory. Those files are now user overrides and keep winning over
+# the embedded assets; warn, but never delete them.
+warn_stale_overrides() {
+    if [[ -d "$STATE_DIR/templates" ]]; then
+        warn "$STATE_DIR/templates exists: those files are template overrides and win over the embedded templates."
+        warn "If you did not customize them, delete that directory to use the embedded templates."
+    fi
+    if [[ -f "$STATE_DIR/libs/libraries.json" ]]; then
+        warn "$STATE_DIR/libs/libraries.json overrides the embedded library catalog."
+        warn "If you did not customize it, delete that file to use the embedded catalog."
+    fi
 }
-
-# =============================================================================
-# VERIFICATION
-# =============================================================================
 
 verify_install() {
     log "Verifying installation..."
-    
-    if [[ ! -f "$BIN_DIR/tamk" ]]; then
-        err "Binary not found at $BIN_DIR/tamk"
+    if [[ ! -x "$BIN_DIR/tamk" ]]; then
+        err "Binary not found or not executable at $BIN_DIR/tamk"
         exit 1
     fi
-    
-    local ver
-    ver=$("$BIN_DIR/tamk" version 2>/dev/null | head -3)
+    "$BIN_DIR/tamk" version
     ok "Binary version check passed"
-    
-    if [[ -d "$INSTALL_DIR/templates/ui_apk" ]]; then
-        ok "Templates directory OK"
-    else
-        err "Templates directory missing"
-        exit 1
-    fi
-    
-    if [[ -f "$INSTALL_DIR/libs/libraries.json" ]]; then
-        ok "Libraries registry OK"
-    else
-        err "Libraries registry missing"
-        exit 1
-    fi
 }
-
-# =============================================================================
-# MAIN
-# =============================================================================
 
 main() {
     echo ""
     echo -e "${BLUE}╔══════════════════════════════════════╗${NC}"
     echo -e "${BLUE}║${NC}      ${BOLD}T.A.M.K Update v${VERSION}${NC}         ${BLUE}║${NC}"
-    echo -e "${BLUE}║${NC}   Build \xE2\x86\x92 Test \xE2\x86\x92 Deploy              ${BLUE}║${NC}"
+    echo -e "${BLUE}║${NC}   Test → Build → Install binary      ${BLUE}║${NC}"
     echo -e "${BLUE}╚══════════════════════════════════════╝${NC}"
-    
-    section "[1/4] Validating environment"
+
+    section "[1/3] Validating environment"
     validate_go
-    
-    section "[2/4] Running quality checks"
+
+    section "[2/3] Running quality checks"
     run_vet
     run_tests
-    
-    section "[3/4] Building binary"
-    build_binary
-    
-    section "[4/4] Deploying to TAMK_HOME"
-    deploy_assets
+
+    section "[3/3] Installing binary"
+    install_binary
+    warn_stale_overrides
     verify_install
-    
+
     echo ""
     echo -e "${GREEN}╔══════════════════════════════════════╗${NC}"
     echo -e "${GREEN}║${NC}      ${BOLD}UPDATE COMPLETE${NC}                  ${GREEN}║${NC}"
@@ -206,7 +167,7 @@ main() {
     echo -e "  ${BOLD}Summary:${NC}"
     echo -e "    Binary:  ${CYAN}$BIN_DIR/tamk${NC}"
     echo -e "    Version: ${CYAN}$VERSION${NC}"
-    echo -e "    TAMK_HOME: ${CYAN}$INSTALL_DIR${NC}"
+    echo -e "    State:   ${CYAN}$STATE_DIR${NC} (untouched)"
     echo ""
 }
 
