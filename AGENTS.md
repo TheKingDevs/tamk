@@ -269,6 +269,9 @@ tamk/
 | `-a, --author` | Author name | `-a Developer` |
 | `--url` | WebApp URL | `--url https://example.com` |
 | `--web-mode` | Web content mode: `internal`, `external` | `--web-mode external` |
+| `--framework` | UI framework: `xml`, `compose` | `--framework compose` |
+| `--icon` | External WebApp icon: `default`, `site` (favicon), `local` | `--icon site` |
+| `--icon-file` | Local icon image for `--icon local` (PNG/JPEG/WebP/ICO) | `--icon-file logo.png` |
 
 ### Libs Commands
 

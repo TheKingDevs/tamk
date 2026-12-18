@@ -58,7 +58,7 @@ func TestRenderSuccessScreenFitsTerminal(t *testing.T) {
 	for _, tc := range cases {
 		for _, width := range []int{44, 80} {
 			screen := renderSuccessScreen("MyApp", tc.projType, tc.framework,
-				projPath, "com.developer.myapp", width)
+				projPath, "com.developer.myapp", "", width)
 			if !strings.HasPrefix(screen, "\n") || !strings.HasSuffix(screen, "\n\n") {
 				t.Errorf("%s width %d: screen lacks air before/after: %q", tc.projType, width, screen)
 			}
@@ -100,7 +100,7 @@ func TestRenderSuccessScreenRelativeFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	screen := renderSuccessScreen("MyApp", "ui_apk", "compose",
-		filepath.Join(cwd, "MyApp"), "com.developer.myapp", 44)
+		filepath.Join(cwd, "MyApp"), "com.developer.myapp", "", 44)
 	if !strings.Contains(screen, "Folder    ./MyApp") {
 		t.Errorf("folder not relative:\n%s", screen)
 	}
@@ -115,10 +115,50 @@ func TestRenderSuccessScreenLongValuesWrap(t *testing.T) {
 	name := "MyVeryLongApplicationNameForTesting"
 	screen := renderSuccessScreen(name, "ui_apk", "compose",
 		"/data/data/com.termux/files/home/projects/golang/"+name,
-		"com.verylongauthorname.myverylongapplicationnamefortesting", 44)
+		"com.verylongauthorname.myverylongapplicationnamefortesting", "", 44)
 	for _, line := range strings.Split(screen, "\n") {
 		if utf8.RuneCountInString(line) > 44 {
 			t.Errorf("line overflows (%d cols): %q\n%s", utf8.RuneCountInString(line), line, screen)
+		}
+	}
+}
+
+// Stage clearing is a terminal operation: only a real terminal that
+// understands ANSI gets the sequence. Pipes, logs, CI and TERM=dumb
+// never do; NO_COLOR is about color, not clearing, and does not
+// block it (clearEnabled does not consult it).
+func TestClearEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		isTerminal bool
+		term       string
+		want       bool
+	}{
+		{true, "xterm-256color", true},
+		{true, "", true},
+		{true, "dumb", false},
+		{false, "xterm-256color", false},
+		{false, "dumb", false},
+	} {
+		if got := clearEnabled(tc.isTerminal, tc.term); got != tc.want {
+			t.Errorf("clearEnabled(%v, %q) = %v, want %v", tc.isTerminal, tc.term, got, tc.want)
+		}
+	}
+}
+
+// The icon outcome rides the success screen so a favicon fallback is
+// still visible after the stage clears, and it fits a phone width.
+func TestRenderSuccessScreenIconLabel(t *testing.T) {
+	screen := renderSuccessScreen("MyApp", "webapp", "",
+		"/tmp/MyApp", "com.developer.myapp",
+		"Default (site icon unavailable)", 44)
+	if !strings.Contains(screen, "Icon") ||
+		!strings.Contains(strings.Join(strings.Fields(screen), " "),
+			"Default (site icon unavailable)") {
+		t.Errorf("icon label missing:\n%s", screen)
+	}
+	for _, line := range strings.Split(screen, "\n") {
+		if utf8.RuneCountInString(line) > 44 {
+			t.Errorf("line overflows: %q", line)
 		}
 	}
 }

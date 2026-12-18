@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"image"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -107,10 +109,13 @@ func askSecret(question string) string {
 }
 
 func showBanner() {
-	// Clearing the screen is a terminal operation; never emit the
-	// escape sequence into a pipe or log.
-	if term.IsTerminal(int(os.Stdout.Fd())) {
-		_, _ = os.Stdout.WriteString("\033[H\033[2J")
+	clearStage()
+	if !clearEnabled(term.IsTerminal(int(os.Stdout.Fd())), os.Getenv("TERM")) {
+		// Pipe, log, CI or dumb terminal: a plain title line, no
+		// banner art and no escape sequences in captured output.
+		fmt.Println("Termux APK Manager Kit · Terminal Wizard · v" + config.DisplayVersion())
+		fmt.Println()
+		return
 	}
 	w := termWidth()
 	fmt.Println(renderBanner(w, []string{
@@ -125,8 +130,8 @@ func showBanner() {
 	fmt.Println()
 }
 
-func showSuccessBanner(name, projType, framework, projPath, pkg string) {
-	fmt.Print(renderSuccessScreen(name, projType, framework, projPath, pkg, termWidth()))
+func showSuccessBanner(name, projType, framework, projPath, pkg, iconLabel string) {
+	fmt.Print(renderSuccessScreen(name, projType, framework, projPath, pkg, iconLabel, termWidth()))
 }
 
 // renderSuccessScreen is the post-password confirmation, with the
@@ -137,7 +142,7 @@ func showSuccessBanner(name, projType, framework, projPath, pkg string) {
 // Termux path that used to wrap mid-word across the phone screen.
 // No decorative rule: the old double-line box was wider than the
 // terminal and left "══" residue on the next line.
-func renderSuccessScreen(name, projType, framework, projPath, pkg string, width int) string {
+func renderSuccessScreen(name, projType, framework, projPath, pkg, iconLabel string, width int) string {
 	if width <= 0 {
 		width = termWidth()
 	}
@@ -163,11 +168,14 @@ func renderSuccessScreen(name, projType, framework, projPath, pkg string, width 
 		if i > 0 {
 			indent = "    "
 		}
-		b.WriteString(indent + paint(logger.AnsiGreen+logger.AnsiBold, line) + "\n")
+		b.WriteString(indent + tint(logger.AnsiGreen+logger.AnsiBold, line) + "\n")
 	}
 	b.WriteString("\n")
 
 	fields := [][2]string{{"Type", projectTypeLabel(projType, framework)}}
+	if iconLabel != "" {
+		fields = append(fields, [2]string{"Icon", iconLabel})
+	}
 	if projType != string(entity.ProjectTypeConsole) {
 		fields = append(fields, [2]string{"Package", pkg})
 	}
@@ -180,15 +188,15 @@ func renderSuccessScreen(name, projType, framework, projPath, pkg string, width 
 	}
 
 	b.WriteString("\n")
-	b.WriteString("  " + paint(logger.AnsiYellow+logger.AnsiBold, "Next step") + "\n")
+	b.WriteString("  " + tint(logger.AnsiYellow+logger.AnsiBold, "Next step") + "\n")
 	for _, line := range wrapDisplay(nextStepHint(name, projType), textWidth) {
-		b.WriteString("    " + paint(logger.AnsiCyan+logger.AnsiBold, line) + "\n")
+		b.WriteString("    " + tint(logger.AnsiCyan+logger.AnsiBold, line) + "\n")
 	}
 	if projType != string(entity.ProjectTypeConsole) {
 		note := "tamk build asks for the keystore password itself, " +
 			"so it never goes on the command line."
 		for _, line := range wrapDisplay(note, textWidth) {
-			b.WriteString("    " + paint(logger.AnsiGray, line) + "\n")
+			b.WriteString("    " + tint(logger.AnsiGray, line) + "\n")
 		}
 	}
 	b.WriteString("\n")
@@ -206,7 +214,7 @@ func renderField(label, value string, width int, paint func(code, text string) s
 	valueWidth := width - len(indent) - labelCol
 	var b strings.Builder
 	if valueWidth < 12 {
-		b.WriteString(indent + paint(logger.AnsiGray, label) + "\n")
+		b.WriteString(indent + tint(logger.AnsiGray, label) + "\n")
 		for _, line := range wrapDisplay(value, width-len(indent)-2) {
 			b.WriteString(indent + "  " + line + "\n")
 		}
@@ -215,7 +223,7 @@ func renderField(label, value string, width int, paint func(code, text string) s
 	padded := label + strings.Repeat(" ", labelCol-utf8.RuneCountInString(label))
 	for i, line := range wrapDisplay(value, valueWidth) {
 		if i == 0 {
-			b.WriteString(indent + paint(logger.AnsiGray, padded) + line + "\n")
+			b.WriteString(indent + tint(logger.AnsiGray, padded) + line + "\n")
 		} else {
 			b.WriteString(indent + strings.Repeat(" ", labelCol) + line + "\n")
 		}
@@ -306,19 +314,68 @@ func splitLongToken(token string, width int) (string, string) {
 	return string(runes[:cut]), string(runes[cut:])
 }
 
+// clearStage wipes the terminal between wizard stages so each stage
+// stands alone on a phone screen: project details, then only the
+// engine question, then only the framework/web/icon question, then
+// only the keystore password, then only the success screen.
+// Validation errors never trigger a clear: the stage stays on screen
+// with the error above the re-asked field until the answer is valid,
+// so an error is never erased before it is read and fixed.
+//
+// Clearing is a terminal operation: the escape sequence is emitted
+// only when stdout is a real terminal that understands it
+// (TERM=dumb excluded). NO_COLOR does not block it — clearing is not
+// color — and pipes, logs and CI never receive the sequence.
+func clearStage() {
+	if clearEnabled(term.IsTerminal(int(os.Stdout.Fd())), os.Getenv("TERM")) {
+		_, _ = os.Stdout.WriteString("\033[H\033[2J")
+	}
+}
+
+func clearEnabled(isTerminal bool, termName string) bool {
+	return isTerminal && termName != "dumb"
+}
+
+// tint wraps text in an ANSI code only when color is enabled, so
+// menus and errors stay plain in pipes, logs, NO_COLOR and TERM=dumb.
+func tint(code, text string) string {
+	if !logger.ColorEnabled() {
+		return text
+	}
+	return code + text + logger.AnsiReset
+}
+
+// stageTitle prints one wizard stage heading.
+func stageTitle(title string) {
+	fmt.Println("  " + tint(logger.AnsiBold+logger.AnsiYellow, title))
+	fmt.Println()
+}
+
+// fieldError prints a validation error directly above the field that
+// is about to be re-asked. It never moves the cursor or clears a
+// line: on a narrow terminal the previous prompt may have wrapped,
+// and cursor-up arithmetic would erase the wrong line and could hide
+// the error itself.
+func fieldError(message string) {
+	fmt.Println("  " + tint(logger.AnsiRed, "✖") + " " + message)
+}
+
 func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseCase) error {
+	// Stage 1: project details under the banner.
 	showBanner()
 
 	var name, author, version, webURL string
 	var projType entity.ProjectType
 	var webMode entity.WebContentMode
+	var iconImage image.Image
+	iconLabel := ""
 
 	for {
 		name = ask("Project name", "MyApp")
 		if _, err := valueobject.NewProjectName(name); err == nil {
 			break
 		}
-		fmt.Printf(up + clr + "  " + logger.AnsiRed + "✖" + logger.AnsiReset + " Invalid name. Use letters, numbers, hyphens.\n")
+		fieldError("Invalid name. Use letters, numbers, hyphens.")
 	}
 
 	author = ask("Author", "Developer")
@@ -328,18 +385,19 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		if _, err := valueobject.ParseVersion(version); err == nil {
 			break
 		}
-		fmt.Printf(up + clr + "  " + logger.AnsiRed + "✖" + logger.AnsiReset + " Invalid version. Use MAJOR.MINOR.PATCH (e.g. 1.0.0)\n")
+		fieldError("Invalid version. Use MAJOR.MINOR.PATCH (e.g. 1.0.0)")
 	}
 
-	fmt.Println()
-	fmt.Println("  " + logger.AnsiBold + logger.AnsiYellow + "SELECT ENGINE" + logger.AnsiReset)
-	fmt.Println()
-	fmt.Printf("  %s[1]%s Standard Console\n", logger.AnsiCyan, logger.AnsiReset)
-	fmt.Printf("    %s└─%s CLI scripts and automation\n\n", logger.AnsiGray, logger.AnsiReset)
-	fmt.Printf("  %s[2]%s Native Android (UI/APK)\n", logger.AnsiGreen, logger.AnsiReset)
-	fmt.Printf("    %s└─%s Native XML/Kotlin interface\n\n", logger.AnsiGray, logger.AnsiReset)
-	fmt.Printf("  %s[3]%s Universal WebApp (HTML/JS)\n", logger.AnsiPurple, logger.AnsiReset)
-	fmt.Printf("    %s└─%s Hybrid WebView\n\n", logger.AnsiGray, logger.AnsiReset)
+	// Stage 2: only the engine question. The details above are done
+	// and leave the screen.
+	clearStage()
+	stageTitle("SELECT ENGINE")
+	fmt.Printf("  %s Standard Console\n", tint(logger.AnsiCyan, "[1]"))
+	fmt.Printf("    %s CLI scripts and automation\n\n", tint(logger.AnsiGray, "└─"))
+	fmt.Printf("  %s Native Android (UI/APK)\n", tint(logger.AnsiGreen, "[2]"))
+	fmt.Printf("    %s Native XML/Kotlin interface\n\n", tint(logger.AnsiGray, "└─"))
+	fmt.Printf("  %s Universal WebApp (HTML/JS)\n", tint(logger.AnsiPurple, "[3]"))
+	fmt.Printf("    %s Hybrid WebView\n\n", tint(logger.AnsiGray, "└─"))
 
 	choice := ask("Engine (1-3)", "2")
 	switch strings.TrimSpace(choice) {
@@ -355,7 +413,9 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	// before framework questions and before the password prompt, so a
 	// missing JDK (the Termux keytool failure) stops the wizard here
 	// with the install command — or the offer to install it — instead
-	// of after every answer. Console projects never sign an APK.
+	// of after every answer. Console projects never sign an APK. Its
+	// output stays on this stage; the next clear happens only after
+	// it succeeds, and a failure returns with the guidance visible.
 	if projType != entity.ProjectTypeConsole {
 		if err := ensureKeytool(ctx, uc, true); err != nil {
 			return err
@@ -364,11 +424,11 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 
 	var uiFw entity.UIFramework
 	if projType == entity.ProjectTypeUIAPK {
-		fmt.Println()
-		fmt.Println("  " + logger.AnsiBold + logger.AnsiYellow + "UI FRAMEWORK" + logger.AnsiReset)
-		fmt.Println()
-		fmt.Printf("  %s[1]%s XML Layouts (standard)\n", logger.AnsiCyan, logger.AnsiReset)
-		fmt.Printf("  %s[2]%s Jetpack Compose\n\n", logger.AnsiPurple, logger.AnsiReset)
+		// Stage 3: only the framework question.
+		clearStage()
+		stageTitle("UI FRAMEWORK")
+		fmt.Printf("  %s XML Layouts (standard)\n", tint(logger.AnsiCyan, "[1]"))
+		fmt.Printf("  %s Jetpack Compose\n\n", tint(logger.AnsiPurple, "[2]"))
 
 		fw := ask("Framework", "1")
 		if strings.TrimSpace(fw) == "2" {
@@ -380,11 +440,11 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 
 	if projType == entity.ProjectTypeWebApp {
 		webURL = "file:///android_asset/index.html"
-		fmt.Println()
-		fmt.Println("  " + logger.AnsiBold + logger.AnsiYellow + "WEB CONTENT TYPE" + logger.AnsiReset)
-		fmt.Println()
-		fmt.Printf("  %s[1]%s Internal (assets/ folder)\n", logger.AnsiCyan, logger.AnsiReset)
-		fmt.Printf("  %s[2]%s External (Remote URL)\n\n", logger.AnsiPurple, logger.AnsiReset)
+		// Stage 3: only the web content question.
+		clearStage()
+		stageTitle("WEB CONTENT TYPE")
+		fmt.Printf("  %s Internal (assets/ folder)\n", tint(logger.AnsiCyan, "[1]"))
+		fmt.Printf("  %s External (Remote URL)\n\n", tint(logger.AnsiPurple, "[2]"))
 
 		mode := ask("Option", "1")
 		if strings.TrimSpace(mode) == "2" {
@@ -394,8 +454,11 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 				if strings.HasPrefix(webURL, "http://") || strings.HasPrefix(webURL, "https://") {
 					break
 				}
-				fmt.Printf(up + clr + "  " + logger.AnsiRed + "✖" + logger.AnsiReset + " URL must start with http:// or https://\n")
+				fieldError("URL must start with http:// or https://")
 			}
+			// Stage 4: only the app icon question.
+			clearStage()
+			iconImage, iconLabel = askWebAppIcon(ctx, webURL)
 		} else {
 			webMode = entity.WebContentInternal
 		}
@@ -403,15 +466,16 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 
 	pwd := password
 	if pwd == "" && (projType == entity.ProjectTypeWebApp || projType == entity.ProjectTypeUIAPK) {
-		fmt.Println()
-		fmt.Println("  " + logger.AnsiBold + logger.AnsiYellow + "⚠ SECURITY: Keystore password" + logger.AnsiReset)
-		fmt.Println("    " + logger.AnsiGray + "(minimum 6 characters)" + logger.AnsiReset)
+		// Stage: only the keystore password.
+		clearStage()
+		stageTitle("⚠ SECURITY: Keystore password")
+		fmt.Println("    " + tint(logger.AnsiGray, "(minimum 6 characters)"))
 		for {
 			pwd = askSecret("Keystore password")
 			if len(pwd) >= 6 {
 				break
 			}
-			fmt.Printf(up + clr + "  " + logger.AnsiRed + "✖" + logger.AnsiReset + " Password must be at least 6 characters\n")
+			fieldError("Password must be at least 6 characters")
 		}
 	}
 
@@ -424,17 +488,86 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		WebURL:      webURL,
 		WebMode:     webMode,
 		UIFramework: uiFw,
+		IconImage:   iconImage,
 	})
 	if err != nil {
 		return err
 	}
 
-	showSuccessBanner(name, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName)
+	// Final stage: only the success screen. The icon outcome is a
+	// field on it, so a favicon fallback warning is never lost to
+	// the stage clears in between.
+	clearStage()
+	showSuccessBanner(name, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName, iconLabel)
 
 	return nil
 }
 
-func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, name, projTypeStr, version, author, webURL, webModeStr, framework string) error {
+// askWebAppIcon asks which launcher icon an external WebApp gets:
+// the site's own icon (favicon), a local image file, or the default
+// artwork. A site icon that cannot be fetched or decoded falls back
+// to the default artwork with the reason on screen and on the
+// success screen; a local file is validated in place and re-asked
+// until it decodes or the user picks another option by leaving the
+// path empty.
+func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string) {
+	host := webURL
+	if parsed, err := url.Parse(webURL); err == nil && parsed.Host != "" {
+		host = parsed.Host
+	}
+	stageTitle("APP ICON")
+	fmt.Printf("  %s Site icon (favicon from %s)\n", tint(logger.AnsiCyan, "[1]"), host)
+	fmt.Printf("  %s Local image file\n", tint(logger.AnsiGreen, "[2]"))
+	fmt.Printf("  %s Default artwork\n\n", tint(logger.AnsiPurple, "[3]"))
+
+	switch strings.TrimSpace(ask("Icon (1-3)", "1")) {
+	case "2":
+		for {
+			path := strings.TrimSpace(ask("Icon file (PNG/JPEG/WebP/ICO, empty = default)", ""))
+			if path == "" {
+				return nil, ""
+			}
+			img, err := loadLocalIcon(path)
+			if err == nil {
+				return img, "Local image"
+			}
+			fieldError(err.Error())
+		}
+	case "3":
+		return nil, ""
+	default:
+		fmt.Println("  Fetching site icon…")
+		img, _, err := usecase.FetchSiteIcon(ctx, webURL)
+		if err != nil {
+			fieldError("Could not fetch a site icon; using the default artwork.")
+			fmt.Println("    " + tint(logger.AnsiGray, err.Error()))
+			return nil, "Default (site icon unavailable)"
+		}
+		return img, "Site favicon"
+	}
+}
+
+// loadLocalIcon reads and validates a user-chosen icon file.
+func loadLocalIcon(path string) (image.Image, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read icon file: %w", err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("icon path %s is a directory", path)
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- path chosen by the user for their own project icon
+	if err != nil {
+		return nil, fmt.Errorf("cannot read icon file: %w", err)
+	}
+	img, _, err := usecase.DecodeIconImage(data)
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
+}
+
+func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, name, projTypeStr, version, author, webURL, webModeStr, framework, iconChoice, iconFile string) error {
 	var projType entity.ProjectType
 	switch projTypeStr {
 	case "console":
@@ -481,6 +614,48 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		uiFw = ""
 	}
 
+	// Icon choice: only an external WebApp can take a site or local
+	// icon; every other project keeps its template artwork. A local
+	// file the user named must decode — that is an error, not a
+	// silent fallback — while a site icon that cannot be fetched
+	// falls back to the default artwork with a warning.
+	var iconImage image.Image
+	iconLabel := ""
+	switch iconChoice {
+	case "", "default":
+		if iconFile != "" {
+			return fmt.Errorf("--icon-file requires --icon local")
+		}
+	case "site", "local":
+		if projType != entity.ProjectTypeWebApp || webMode != entity.WebContentExternal {
+			return fmt.Errorf("--icon %s is only available for external webapp projects (--type webapp --web-mode external)", iconChoice)
+		}
+		if iconChoice == "local" {
+			if iconFile == "" {
+				return fmt.Errorf("--icon local requires --icon-file <path>")
+			}
+			img, err := loadLocalIcon(iconFile)
+			if err != nil {
+				return err
+			}
+			iconImage, iconLabel = img, "Local image"
+		} else {
+			if iconFile != "" {
+				return fmt.Errorf("--icon-file requires --icon local")
+			}
+			img, source, err := usecase.FetchSiteIcon(ctx, webURL)
+			if err != nil {
+				logger.Warn(fmt.Sprintf("Could not fetch a site icon (%v); using the default artwork", err))
+				iconLabel = "Default (site icon unavailable)"
+			} else {
+				logger.Info(fmt.Sprintf("Using site icon from %s", source))
+				iconImage, iconLabel = img, "Site favicon"
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported icon choice %q: use default, site or local", iconChoice)
+	}
+
 	// Same preflight on the flags path, before creating anything.
 	// Non-interactive: guidance only, never an install.
 	if projType != entity.ProjectTypeConsole {
@@ -504,11 +679,12 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		WebURL:      webURL,
 		WebMode:     webMode,
 		UIFramework: uiFw,
+		IconImage:   iconImage,
 	})
 	if err != nil {
 		return err
 	}
 
-	showSuccessBanner(name, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName)
+	showSuccessBanner(name, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName, iconLabel)
 	return nil
 }
