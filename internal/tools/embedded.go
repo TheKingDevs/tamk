@@ -103,6 +103,13 @@ func (m *embeddedToolManager) Setup() error {
 	return nil
 }
 
+// DownloadMissingTools on Windows is Setup: the embedded manager
+// already downloads/extracts every tool it manages, and the JDK is
+// the only prerequisite it cannot provide.
+func (m *embeddedToolManager) DownloadMissingTools(_ context.Context, _ []string) error {
+	return m.Setup()
+}
+
 func (m *embeddedToolManager) downloadAAPT2() error {
 	aapt2Path := filepath.Join(m.toolsDir, "aapt2.exe")
 	if _, err := os.Stat(aapt2Path); err == nil {

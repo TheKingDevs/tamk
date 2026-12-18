@@ -302,3 +302,23 @@ func (r jdkResolver) desktopBinDirs() []string {
 	}
 	return dirs
 }
+
+// JDKHome returns the home directory of the resolved JDK (the parent
+// of bin/java), or "" when java cannot be resolved or does not live
+// in a bin directory. Child tools that locate Java through JAVA_HOME
+// (the kotlinc script) need it when java only exists in the Termux
+// JVM tree and the PATH was scrubbed.
+func JDKHome(toolsDir string) string {
+	java, err := ResolveJava(toolsDir)
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(java); err == nil {
+		java = resolved
+	}
+	binDir := filepath.Dir(java)
+	if filepath.Base(binDir) != "bin" {
+		return ""
+	}
+	return filepath.Dir(binDir)
+}

@@ -59,6 +59,14 @@ type ToolManager interface {
 	// ToolsDir returns the path to the extracted tools directory.
 	ToolsDir() string
 
+	// DownloadMissingTools downloads the named tools that tamk can
+	// fetch into the managed tools directory (multi-platform jars
+	// everywhere; native tools only where the official binaries run).
+	// Tools that cannot be downloaded here — the JDK, and aapt2/
+	// zipalign on Termux — are left missing and reported through
+	// CheckMissing/MissingGuidance, never silently faked.
+	DownloadMissingTools(ctx context.Context, names []string) error
+
 	// Cleanup removes extracted files (for reinstall).
 	Cleanup() error
 }
@@ -112,7 +120,14 @@ func findTool(name string) (string, error) {
 	// locations below do not exist there, and a linux/arm64 build running
 	// in Termux must find them just like the android/arm64 build does.
 	if prefix := config.TermuxPrefix(); prefix != "" {
-		candidates = append(candidates, filepath.Join(prefix, "bin", name))
+		// Where the Termux packages actually install: wrappers and
+		// native binaries in bin/, the Kotlin distribution under
+		// opt/kotlin, and the apksigner/d8 jars in share/java.
+		candidates = append(candidates,
+			filepath.Join(prefix, "bin", name),
+			filepath.Join(prefix, "opt", "kotlin", "bin", name),
+			filepath.Join(prefix, "share", "java", name),
+		)
 	}
 	candidates = append(candidates,
 		filepath.Join(home, ".local", "bin", name),

@@ -25,21 +25,23 @@ var (
 	stdinIsTerminal = func() bool {
 		return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	}
-	// runTermuxJDKInstall runs the package manager with a fixed argv
-	// (no shell). Its output goes to logPath, never to the terminal:
-	// the wizard shows a loading spinner instead of the package
-	// manager's raw history, and the log stays on disk so a failure
-	// can show its tail and point at the full record. Stdin is the
-	// null device — with -y the install needs no answers, and an
-	// unexpected prompt fails fast into the log instead of hanging
-	// behind the spinner.
-	runTermuxJDKInstall = func(ctx context.Context, logPath string) error {
+	// runTermuxPkgInstall runs the package manager with a fixed argv
+	// (no shell; package names come from the tools catalog, never
+	// from user input). Its output goes to logPath, never to the
+	// terminal: the caller shows a loading spinner instead of the
+	// package manager's raw history, and the log stays on disk so a
+	// failure can show its tail and point at the full record. Stdin
+	// is the null device — with -y the install needs no answers, and
+	// an unexpected prompt fails fast into the log instead of
+	// hanging behind the spinner.
+	runTermuxPkgInstall = func(ctx context.Context, logPath string, packages []string) error {
 		logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- logPath is resolved by tamk's own temp resolver
 		if err != nil {
 			return err
 		}
 		defer logFile.Close()
-		cmd := exec.CommandContext(ctx, "pkg", "install", "-y", tools.TermuxJDKPackage) // #nosec G204 -- fixed argv, package name is a constant
+		argv := append([]string{"install", "-y"}, packages...)
+		cmd := exec.CommandContext(ctx, "pkg", argv...) // #nosec G204 -- fixed argv, package names are catalog constants
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 		return cmd.Run()
@@ -127,11 +129,50 @@ func logTail(logPath string, n int) []string {
 // installLogPath resolves where the captured package-manager output
 // lives: the tamk temp root (Termux-safe), never a bare /tmp.
 func installLogPath() string {
+	return installLogPathFor(tools.TermuxJDKPackage)
+}
+
+func installLogPathFor(name string) string {
 	dir, err := config.TempDir()
 	if err != nil {
 		dir = config.HomeDir()
 	}
-	return filepath.Join(dir, "tamk-install-"+tools.TermuxJDKPackage+".log")
+	return filepath.Join(dir, "tamk-install-"+name+".log")
+}
+
+// installTermuxPackages installs packages behind the loading
+// spinner with the package manager output captured to a log. On
+// failure it prints the log tail and where the full log lives, and
+// returns the raw install error; the caller adds its own context
+// (what was not created/built) and guidance.
+func installTermuxPackages(ctx context.Context, packages []string, loading, logName string) error {
+	fmt.Println()
+	logPath := installLogPathFor(logName)
+	spinner := progress.Start(os.Stdout, loading, progress.WithIndent("  "))
+	installErr := runTermuxPkgInstall(ctx, logPath, packages)
+	if installErr == nil {
+		spinner.DoneMsg(loading + " — done")
+		fmt.Println()
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(installErr, context.Canceled) {
+		spinner.Stop()
+		fmt.Println("  Installation interrupted.")
+		fmt.Println("  If pkg was stopped mid-configuration, finish it first: dpkg --configure -a")
+		fmt.Println()
+		return installErr
+	}
+	spinner.FailMsg(loading + " failed")
+	if tail := logTail(logPath, 8); len(tail) > 0 {
+		fmt.Println()
+		for _, line := range tail {
+			fmt.Println("    " + line)
+		}
+	}
+	fmt.Println()
+	fmt.Println("  Full install log: " + logPath)
+	fmt.Println()
+	return installErr
 }
 
 // ensureKeytool is the wizard/CLI keystore preflight. It runs as soon
@@ -175,41 +216,24 @@ func ensureKeytool(ctx context.Context, uc *usecase.CreateProjectUseCase, intera
 		return fmt.Errorf("keystore cannot be generated without a JDK 21; no project was created: %w", resolveErr)
 	}
 
-	fmt.Println()
-	logPath := installLogPath()
-	spinner := progress.Start(os.Stdout, offer.loading, progress.WithIndent("  "))
-	installErr := runTermuxJDKInstall(ctx, logPath)
-	if installErr != nil {
+	if installErr := installTermuxPackages(ctx, []string{tools.TermuxJDKPackage}, offer.loading, tools.TermuxJDKPackage); installErr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(installErr, context.Canceled) {
-			spinner.Stop()
-			fmt.Println("  Installation interrupted. No project was created.")
 			fmt.Println("  Run the wizard again, or install by hand: " + offer.command)
-			fmt.Println("  If pkg was stopped mid-configuration, finish it first: dpkg --configure -a")
 			fmt.Println()
 			return fmt.Errorf("installing %s was interrupted; no project was created", tools.TermuxJDKPackage)
 		}
-		spinner.FailMsg("Installing " + tools.TermuxJDKPackage + " failed")
-		if tail := logTail(logPath, 8); len(tail) > 0 {
-			fmt.Println()
-			for _, line := range tail {
-				fmt.Println("    " + line)
-			}
-		}
-		fmt.Println()
-		fmt.Println("  Full install log: " + logPath)
 		fmt.Println("  You can also install by hand: " + offer.command)
 		fmt.Println()
 		_, resolveErr := uc.PreflightKeystore()
 		return fmt.Errorf("installing %s failed (%v); no project was created: %w", tools.TermuxJDKPackage, installErr, resolveErr)
 	}
 	if _, err := uc.PreflightKeystore(); err != nil {
-		spinner.FailMsg(tools.TermuxJDKPackage + " installed, but keytool is still not resolvable")
-		fmt.Println()
-		fmt.Println("  Full install log: " + logPath)
+		fmt.Println("  " + tools.TermuxJDKPackage + " installed, but keytool is still not resolvable")
+		fmt.Println("  Full install log: " + installLogPath())
 		fmt.Println()
 		return fmt.Errorf("%s was installed but keytool is still not resolvable; no project was created: %w", tools.TermuxJDKPackage, err)
 	}
-	spinner.DoneMsg("JDK 21 ready (keytool found)")
+	fmt.Println("  ✓ JDK 21 ready (keytool found)")
 	fmt.Println()
 	return nil
 }

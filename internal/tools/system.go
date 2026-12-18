@@ -34,7 +34,17 @@ func (m *systemToolManager) Setup() error {
 	if err := m.ensureAndroidJar(); err != nil {
 		return err
 	}
-	return m.downloadMissingTools(context.Background())
+	if err := m.downloadMissingTools(context.Background(), nil); err != nil {
+		return err
+	}
+	// Setup is only complete when every tool actually resolves.
+	// On Termux the native tools come from pkg, so a setup that
+	// downloaded the jars but still lacks aapt2/zipalign must say
+	// exactly that instead of ending in a false "ready".
+	if missing := CheckMissing(context.Background(), m, allDownloadableTools); len(missing) > 0 {
+		return fmt.Errorf("%s", MissingGuidance(missing))
+	}
+	return nil
 }
 
 // ensureAndroidJar extracts the embedded android.jar when the version
@@ -78,19 +88,52 @@ func (m *systemToolManager) resolveTool(name string) (string, error) {
 		filepath.Join(m.toolsDir, "build-tools", "lib", name),
 		filepath.Join(m.toolsDir, "kotlinc", "bin", name),
 	}
+	// Termux package locations, for a scrubbed PATH: kotlin under
+	// opt/kotlin, apksigner/d8 jars in share/java, wrappers and
+	// native binaries in bin (findTool already checks bin, but a
+	// jar name only matches here).
+	if prefix := config.TermuxPrefix(); prefix != "" {
+		candidates = append(candidates,
+			filepath.Join(prefix, "opt", "kotlin", "bin", name),
+			filepath.Join(prefix, "share", "java", name),
+			filepath.Join(prefix, "bin", name),
+		)
+	}
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
 			return c, nil
 		}
 	}
-	return "", fmt.Errorf("%s not found in PATH or %s (run 'tamk setup' to download it)", name, m.toolsDir)
+	return "", fmt.Errorf("%s not found (run 'tamk setup' to download it)", name)
+}
+
+// termuxJar returns the jar a Termux package installed in
+// $PREFIX/share/java (apksigner.jar, d8.jar), or "". The bin/
+// wrappers those packages also install exec a bare `java` from the
+// PATH, which breaks when the PATH was scrubbed and the JDK only
+// exists in the JVM tree; running the jar through the resolved java
+// does not have that failure mode, and it is the same jar/version.
+func (m *systemToolManager) termuxJar(jarName string) string {
+	prefix := config.TermuxPrefix()
+	if prefix == "" {
+		return ""
+	}
+	jar := filepath.Join(prefix, "share", "java", jarName)
+	if info, err := os.Stat(jar); err == nil && !info.IsDir() {
+		return jar
+	}
+	return ""
 }
 
 // javaTool resolves a jar-based tool to a "<java> -jar <jar>" reference.
 func (m *systemToolManager) javaTool(jarName string) (string, error) {
-	jar, err := m.resolveTool(jarName)
-	if err != nil {
-		return "", err
+	jar := m.termuxJar(jarName)
+	if jar == "" {
+		var err error
+		jar, err = m.resolveTool(jarName)
+		if err != nil {
+			return "", err
+		}
 	}
 	java, err := ResolveJava(m.toolsDir)
 	if err != nil {
@@ -146,6 +189,14 @@ func (m *systemToolManager) ApkSigner(_ context.Context) (string, error) {
 		return p, nil
 	}
 
+	if m.termuxJar("apksigner.jar") != "" {
+		p, err := m.javaTool("apksigner.jar")
+		if err != nil {
+			return "", fmt.Errorf("apksigner not available: %w", err)
+		}
+		m.cache.Set("apksigner", p)
+		return p, nil
+	}
 	p, err := m.resolveTool("apksigner")
 	if err != nil {
 		p, err = m.javaTool("apksigner.jar")
@@ -177,6 +228,18 @@ func (m *systemToolManager) D8(_ context.Context) (string, error) {
 		return p, nil
 	}
 
+	if jar := m.termuxJar("d8.jar"); jar != "" {
+		// The d8 package wrapper execs bare `java`; run the same
+		// jar through the resolved java instead. D8's entry point
+		// is a class in the jar, not the jar manifest.
+		java, err := ResolveJava(m.toolsDir)
+		if err != nil {
+			return "", fmt.Errorf("d8 not available: d8.jar found but java is not available: %w", err)
+		}
+		p := fmt.Sprintf("%s -cp %s com.android.tools.r8.D8", java, jar)
+		m.cache.Set("d8", p)
+		return p, nil
+	}
 	p, err := m.resolveTool("d8")
 	if err != nil {
 		p, err = m.javaTool("d8.jar")
@@ -194,6 +257,18 @@ func (m *systemToolManager) R8(_ context.Context) (string, error) {
 		return p, nil
 	}
 
+	// The Termux d8 package provides r8 through its d8.jar; prefer
+	// that jar (run with the resolved java) over the bin/r8 wrapper,
+	// which execs a bare `java` from the PATH.
+	if jar := m.termuxJar("d8.jar"); jar != "" {
+		java, err := ResolveJava(m.toolsDir)
+		if err != nil {
+			return "", fmt.Errorf("r8 not available: d8.jar found but java is not available: %w", err)
+		}
+		p := fmt.Sprintf("%s -cp %s com.android.tools.r8.R8", java, jar)
+		m.cache.Set("r8", p)
+		return p, nil
+	}
 	p, err := m.resolveTool("r8")
 	if err != nil {
 		p, err = m.javaTool("r8.jar")

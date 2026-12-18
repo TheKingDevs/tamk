@@ -338,6 +338,13 @@ func ensurePlatformJar(ctx context.Context, cfg *config.Config, api int) (string
 // the Kotlin distribution that provides kotlinc. The plugin version is
 // matched to the compiler by construction.
 func composeCompilerPluginJar(kotlincPath string) string {
+	// The Termux kotlin package links $PREFIX/bin/kotlinc into
+	// $PREFIX/opt/kotlin/bin; without resolving the link, the
+	// distribution lib/ next to the real binary is never found and
+	// every Compose build fails on the missing plugin.
+	if resolved, err := filepath.EvalSymlinks(kotlincPath); err == nil {
+		kotlincPath = resolved
+	}
 	binDir := filepath.Dir(kotlincPath)
 	candidates := []string{
 		filepath.Join(filepath.Dir(binDir), "lib", "compose-compiler-plugin.jar"),

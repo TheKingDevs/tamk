@@ -26,7 +26,7 @@ bin/tamk version
 
 **Manual dependencies (if needed):**
 ```bash
-pkg install -y golang openjdk-21 kotlin wget zip apksigner aapt2 termux-tools git ncurses-utils toilet
+pkg install -y golang openjdk-21 aapt2 aapt termux-tools git ncurses-utils toilet
 ```
 
 ---

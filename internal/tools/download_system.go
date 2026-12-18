@@ -27,28 +27,40 @@ const (
 	bundletoolVersion = "1.18.3"
 )
 
-func buildToolsURL() (string, error) {
-	switch runtime.GOOS {
-	case "linux":
-		if runtime.GOARCH != "amd64" {
-			return "", fmt.Errorf("no official Android build-tools download for linux/%s: install aapt2, apksigner, zipalign and d8 with your package manager and put them on the PATH", runtime.GOARCH)
-		}
-		return "https://dl.google.com/android/repository/build-tools_r" + buildToolsVersion + "_linux.zip", nil
-	case "darwin":
-		return "https://dl.google.com/android/repository/build-tools_r" + buildToolsVersion + "_macosx.zip", nil
-	default:
-		return "", fmt.Errorf("automatic tool download is not available on %s: install aapt2, apksigner, zipalign, d8 and kotlinc and put them on the PATH", runtime.GOOS)
-	}
-}
-
-func kotlinCompilerURL() string {
-	return "https://github.com/JetBrains/kotlin/releases/download/v" + kotlinVersion +
+// Download URLs are vars so tests can point them at a loopback
+// fixture server instead of the network.
+var (
+	kotlinDownloadURL = "https://github.com/JetBrains/kotlin/releases/download/v" + kotlinVersion +
 		"/kotlin-compiler-" + kotlinVersion + ".zip"
-}
-
-func bundletoolURL() string {
-	return "https://github.com/google/bundletool/releases/download/" + bundletoolVersion +
+	bundletoolDownloadURL = "https://github.com/google/bundletool/releases/download/" + bundletoolVersion +
 		"/bundletool-all-" + bundletoolVersion + ".jar"
+	// buildToolsDownloadURL overrides the platform URL when set
+	// (tests only).
+	buildToolsDownloadURL string
+)
+
+// buildToolsPlan decides what the official build-tools archive can
+// provide on this platform. The archive's native binaries (aapt2,
+// zipalign) are desktop Linux x86_64 / macOS builds: they cannot run
+// on Termux (arm64 + bionic) or on non-amd64 Linux, so there only
+// the multi-platform jars (lib/apksigner.jar, lib/d8.jar, which also
+// provides r8) are extracted and the native tools must come from the
+// platform package manager. Extracting a binary that cannot execute
+// would be worse than missing: it would look installed and fail
+// mid-build.
+func buildToolsPlan(goos, goarch string, termux bool) (url string, jarsOnly bool, err error) {
+	if buildToolsDownloadURL != "" {
+		return buildToolsDownloadURL, termux || (goos == "linux" && goarch != "amd64"), nil
+	}
+	switch goos {
+	case "linux", "android":
+		url = "https://dl.google.com/android/repository/build-tools_r" + buildToolsVersion + "_linux.zip"
+		return url, termux || goarch != "amd64", nil
+	case "darwin":
+		return "https://dl.google.com/android/repository/build-tools_r" + buildToolsVersion + "_macosx.zip", false, nil
+	default:
+		return "", false, fmt.Errorf("automatic tool download is not available on %s: install aapt2, apksigner, zipalign, d8 and kotlinc and put them on the PATH", goos)
+	}
 }
 
 // buildToolsFiles is the subset of the build-tools archive tamk needs;
@@ -68,51 +80,69 @@ var buildToolsFiles = map[string]bool{
 	"runtime.properties": true,
 }
 
-// downloadMissingTools fetches every build tool that neither the PATH nor
-// the tools directory provides yet. It keeps going after a failure so one
-// broken download does not hide the others, and reports all of them.
-func (m *systemToolManager) downloadMissingTools(ctx context.Context) error {
-	if config.IsTermuxEnv() {
-		// Termux: tools come from pkg, the Linux binaries would not run.
-		var missing []string
-		for _, name := range []string{"aapt2", "kotlinc", "d8", "apksigner", "zipalign", "keytool", "java"} {
-			if _, err := m.resolveTool(name); err != nil {
-				missing = append(missing, name)
-			}
-		}
-		if len(missing) > 0 {
-			return fmt.Errorf("missing tools (%s): install them in Termux with 'pkg install -y aapt2 kotlin d8 apksigner zipalign %s'", strings.Join(missing, ", "), TermuxJDKPackage)
-		}
+// buildToolsJarFiles is the jars-only subset extracted where the
+// archive's native binaries cannot run (Termux, non-amd64 Linux).
+var buildToolsJarFiles = map[string]bool{
+	"lib/apksigner.jar":  true,
+	"lib/d8.jar":         true,
+	"NOTICE.txt":         true,
+	"source.properties":  true,
+	"runtime.properties": true,
+}
+
+// allDownloadableTools is every tool Setup tries to provide.
+var allDownloadableTools = []string{"aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+
+// DownloadMissingTools downloads the named tools that tamk can fetch
+// on this platform into the managed tools directory, with measured
+// byte progress. Native tools on Termux (aapt2, zipalign) and the
+// JDK are not downloadable here and are left for pkg; the caller
+// re-checks with CheckMissing and guides the user for the rest.
+func (m *systemToolManager) DownloadMissingTools(ctx context.Context, names []string) error {
+	return m.downloadMissingTools(ctx, names)
+}
+
+// downloadMissingTools fetches every requested build tool that
+// neither the PATH, the Termux prefix nor the tools directory
+// provides yet. It keeps going after a failure so one broken
+// download does not hide the others, and reports all of them. A nil
+// names list means every downloadable tool (the `tamk setup` path).
+func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []string) error {
+	if names == nil {
+		names = allDownloadableTools
+	}
+	missing := CheckMissing(ctx, m, names)
+	if len(missing) == 0 {
 		return nil
+	}
+	want := make(map[string]bool)
+	for _, name := range DownloadableNames(missing) {
+		want[name] = true
 	}
 
 	var failures []string
 
-	needsBuildTools := false
-	for _, name := range []string{"aapt2", "zipalign", "apksigner", "d8"} {
-		if _, err := m.resolveTool(name); err != nil {
-			if _, jarErr := m.resolveTool(name + ".jar"); jarErr != nil {
-				needsBuildTools = true
-			}
-		}
-	}
+	// apksigner/d8/r8 come from the build-tools archive (jars on
+	// Termux, full subset on desktop); aapt2/zipalign only where
+	// the archive's native binaries actually run.
+	_, jarsOnly, planErr := buildToolsPlan(runtime.GOOS, runtime.GOARCH, config.IsTermuxEnv())
+	needsBuildTools := want["apksigner"] || want["d8"] || want["r8"] ||
+		(!jarsOnly && (want["aapt2"] || want["zipalign"]))
 	if needsBuildTools {
-		if err := m.downloadBuildTools(ctx); err != nil {
+		if planErr != nil {
+			failures = append(failures, planErr.Error())
+		} else if err := m.downloadBuildTools(ctx, jarsOnly); err != nil {
 			failures = append(failures, err.Error())
 		}
 	}
-
-	if _, err := m.resolveTool("kotlinc"); err != nil {
+	if want["kotlinc"] {
 		if err := m.downloadKotlinCompiler(ctx); err != nil {
 			failures = append(failures, err.Error())
 		}
 	}
-
-	if _, err := m.resolveTool("bundletool"); err != nil {
-		if _, jarErr := m.resolveTool("bundletool.jar"); jarErr != nil {
-			if err := m.downloadBundletool(ctx); err != nil {
-				failures = append(failures, err.Error())
-			}
+	if want["bundletool"] {
+		if err := m.downloadBundletool(ctx); err != nil {
+			failures = append(failures, err.Error())
 		}
 	}
 
@@ -122,12 +152,20 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context) error {
 	return nil
 }
 
-func (m *systemToolManager) downloadBuildTools(ctx context.Context) error {
-	url, err := buildToolsURL()
+func (m *systemToolManager) downloadBuildTools(ctx context.Context, jarsOnly bool) error {
+	url, _, err := buildToolsPlan(runtime.GOOS, runtime.GOARCH, config.IsTermuxEnv())
 	if err != nil {
 		return err
 	}
-	return progress.RunBytes(os.Stderr, "Downloading Android build-tools "+buildToolsVersion, func(report func(written, total int64)) error {
+	label := "Downloading Android build-tools " + buildToolsVersion
+	if jarsOnly {
+		label = "Downloading apksigner/d8/r8 jars (build-tools " + buildToolsVersion + ")"
+	}
+	files := buildToolsFiles
+	if jarsOnly {
+		files = buildToolsJarFiles
+	}
+	return progress.RunBytes(os.Stderr, label, func(report func(written, total int64)) error {
 		zipPath, err := m.fetchToTemp(ctx, url, report)
 		if err != nil {
 			return fmt.Errorf("download build-tools: %w", err)
@@ -137,14 +175,14 @@ func (m *systemToolManager) downloadBuildTools(ctx context.Context) error {
 		dest := filepath.Join(m.toolsDir, "build-tools")
 		// The archive wraps everything in one android-<api>/ directory.
 		return extractZip(zipPath, dest, true, func(rel string) bool {
-			return buildToolsFiles[rel]
+			return files[rel]
 		})
 	})
 }
 
 func (m *systemToolManager) downloadKotlinCompiler(ctx context.Context) error {
 	return progress.RunBytes(os.Stderr, "Downloading Kotlin compiler "+kotlinVersion, func(report func(written, total int64)) error {
-		zipPath, err := m.fetchToTemp(ctx, kotlinCompilerURL(), report)
+		zipPath, err := m.fetchToTemp(ctx, kotlinDownloadURL, report)
 		if err != nil {
 			return fmt.Errorf("download Kotlin compiler: %w", err)
 		}
@@ -160,7 +198,7 @@ func (m *systemToolManager) downloadKotlinCompiler(ctx context.Context) error {
 func (m *systemToolManager) downloadBundletool(ctx context.Context) error {
 	dest := filepath.Join(m.toolsDir, "bundletool.jar")
 	return progress.RunBytes(os.Stderr, "Downloading bundletool "+bundletoolVersion, func(report func(written, total int64)) error {
-		if err := download.ToFileWithProgress(ctx, bundletoolURL(), dest, 256<<20, report); err != nil {
+		if err := download.ToFileWithProgress(ctx, bundletoolDownloadURL, dest, 256<<20, report); err != nil {
 			return fmt.Errorf("download bundletool: %w", err)
 		}
 		return nil

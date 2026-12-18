@@ -339,6 +339,21 @@ func (env *buildEnvironment) consumerKeepRules() string {
 	return buf.String()
 }
 
+// withJDKEnv returns cmd with JAVA_HOME set from the resolved JDK
+// when the environment does not already provide one. The kotlinc
+// script locates Java through JAVA_HOME or a bare `java` on the
+// PATH; inside Termux with a scrubbed PATH the JDK only exists in
+// the JVM tree, so without this the compiler dies even though tamk
+// resolved java fine.
+func withJDKEnv(cmd *exec.Cmd, toolsDir string) *exec.Cmd {
+	if os.Getenv("JAVA_HOME") == "" {
+		if home := tools.JDKHome(toolsDir); home != "" {
+			cmd.Env = append(os.Environ(), "JAVA_HOME="+home)
+		}
+	}
+	return cmd
+}
+
 // findJavac locates javac (needed to compile generated R.java files;
 // kotlinc reads Java sources for symbols but emits no bytecode for
 // them, so library R classes would be missing from the DEX). It goes

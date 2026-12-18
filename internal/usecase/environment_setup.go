@@ -25,6 +25,31 @@ func NewSetupEnvironmentUseCase(cfg *config.Config) *SetupEnvironmentUseCase {
 	return &SetupEnvironmentUseCase{cfg: cfg}
 }
 
+// setupToolNames is every tool `tamk setup` provisions: the JDK
+// (via pkg on Termux), the native packaging tools and all jars.
+var setupToolNames = []string{"keytool", "java", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+
+func (uc *SetupEnvironmentUseCase) toolManager() tools.ToolManager {
+	return tools.New(tools.Config{
+		DevDir:   uc.cfg.DevDir,
+		SDKPath:  uc.cfg.SDKPath,
+		ToolsDir: uc.cfg.ToolsDir,
+	})
+}
+
+// MissingSetupTools returns the setup tools that cannot be resolved
+// right now, so the CLI can offer to install/download them before
+// setup starts (and before the keytool preflight inside Execute).
+func (uc *SetupEnvironmentUseCase) MissingSetupTools(ctx context.Context) []tools.MissingTool {
+	return tools.CheckMissing(ctx, uc.toolManager(), setupToolNames)
+}
+
+// DownloadMissingSetupTools downloads the named tools tamk can fetch
+// into the managed tools directory.
+func (uc *SetupEnvironmentUseCase) DownloadMissingSetupTools(ctx context.Context, names []string) error {
+	return uc.toolManager().DownloadMissingTools(ctx, names)
+}
+
 const sdkURL = "https://dl.google.com/android/repository/platform-30_r03.zip"
 const sdkZipName = "platform-30_r03.zip"
 
@@ -85,48 +110,24 @@ func (uc *SetupEnvironmentUseCase) VerifyEnvironment() bool {
 	allGood := true
 
 	if _, err := os.Stat(uc.cfg.SDKPath); os.IsNotExist(err) {
-		logger.Warn(fmt.Sprintf("SDK not found at %s", uc.cfg.SDKPath))
+		logger.Warn("SDK not found (run 'tamk setup')")
 		allGood = false
 	} else {
 		logger.Info("SDK found")
 	}
 
 	if _, err := os.Stat(uc.cfg.Keystore); os.IsNotExist(err) {
-		logger.Warn(fmt.Sprintf("Keystore not found at %s", uc.cfg.Keystore))
+		logger.Warn("Keystore not found (run 'tamk setup')")
 		allGood = false
 	} else {
 		logger.Info("Keystore found")
 	}
 
-	toolMgr := tools.New(tools.Config{
-		DevDir:   uc.cfg.DevDir,
-		SDKPath:  uc.cfg.SDKPath,
-		ToolsDir: uc.cfg.ToolsDir,
-	})
-	ctx := context.Background()
-	resolvers := map[string]func(context.Context) (string, error){
-		"aapt2":      toolMgr.AAPT2,
-		"kotlinc":    toolMgr.KotlinCompiler,
-		"d8":         toolMgr.D8,
-		"apksigner":  toolMgr.ApkSigner,
-		"zipalign":   toolMgr.Zipalign,
-		"bundletool": toolMgr.Bundletool,
-	}
-	for _, name := range []string{"aapt2", "kotlinc", "d8", "apksigner", "zipalign", "bundletool"} {
-		if path, err := resolvers[name](ctx); err != nil {
-			logger.Warn(fmt.Sprintf("Tool not found: %s (%v)", name, err))
-			allGood = false
-		} else {
-			logger.Info(fmt.Sprintf("Tool found: %s (%s)", name, path))
-		}
-	}
-	for _, name := range []string{"keytool", "java"} {
-		if path, err := tools.ResolveJDKTool(name, uc.cfg.ToolsDir); err != nil {
-			logger.Warn(fmt.Sprintf("Tool not found: %s (%v)", name, err))
-			allGood = false
-		} else {
-			logger.Info(fmt.Sprintf("Tool found: %s (%s)", name, path))
-		}
+	if missing := uc.MissingSetupTools(context.Background()); len(missing) > 0 {
+		logger.Warn(tools.MissingGuidance(missing))
+		allGood = false
+	} else {
+		logger.Info("Build tools found: " + strings.Join(setupToolNames, ", "))
 	}
 
 	return allGood
