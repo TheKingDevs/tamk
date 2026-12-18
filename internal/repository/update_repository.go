@@ -227,15 +227,15 @@ func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath 
 	defer os.Remove(tmpName)
 	written, err := io.Copy(tmp, io.LimitReader(resp.Body, maxUpdateBytes+1))
 	if err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if written > maxUpdateBytes {
-		tmp.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("update download exceeds the %d byte limit", maxUpdateBytes)
 	}
 	if err := tmp.Chmod(0o755); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
