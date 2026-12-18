@@ -80,7 +80,7 @@ func validateRegistry(reg *LibraryRegistry) error {
 			return fmt.Errorf("invalid library %q: packaging must be jar or aar", key)
 		}
 		u, err := url.Parse(lib.URL)
-		if err != nil || u.Scheme != "https" || !allowedLibraryHosts[u.Host] {
+		if err != nil || u.Scheme != schemeHTTPS || !allowedLibraryHosts[u.Host] {
 			return fmt.Errorf("invalid library %q: URL host must be Maven Central or Google Maven over HTTPS", key)
 		}
 	}
