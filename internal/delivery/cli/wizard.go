@@ -214,6 +214,17 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		projType = entity.ProjectTypeUIAPK
 	}
 
+	// Keystore preflight the moment the engine is known to need one:
+	// before framework questions and before the password prompt, so a
+	// missing JDK (the Termux keytool failure) stops the wizard here
+	// with the install command — or the offer to install it — instead
+	// of after every answer. Console projects never sign an APK.
+	if projType != entity.ProjectTypeConsole {
+		if err := ensureKeytool(ctx, uc, true); err != nil {
+			return err
+		}
+	}
+
 	var uiFw entity.UIFramework
 	if projType == entity.ProjectTypeUIAPK {
 		fmt.Println()
@@ -325,6 +336,14 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 
 	if projType == entity.ProjectTypeWebApp && webMode == entity.WebContentInternal {
 		webURL = "file:///android_asset/index.html"
+	}
+
+	// Same preflight on the flags path, before creating anything.
+	// Non-interactive: guidance only, never an install.
+	if projType != entity.ProjectTypeConsole {
+		if err := ensureKeytool(ctx, uc, false); err != nil {
+			return err
+		}
 	}
 
 	pwd := password

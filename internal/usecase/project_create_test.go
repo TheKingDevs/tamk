@@ -3,7 +3,6 @@ package usecase
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	repoFS "github.com/TheKingDevs/tamk/internal/repository/filesystem"
+	"github.com/TheKingDevs/tamk/internal/tools"
 )
 
 func TestCreateProjectUseCase_ConsoleProject(t *testing.T) {
@@ -54,7 +54,7 @@ func TestCreateProjectUseCase_ConsoleProject(t *testing.T) {
 }
 
 func TestCreateProjectUseCase_WebAppInternal(t *testing.T) {
-	if _, err := exec.LookPath("keytool"); err != nil {
+	if _, err := tools.ResolveKeytool(""); err != nil {
 		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
 	}
 	cfg := config.New()
@@ -171,7 +171,7 @@ func TestCreateProjectUseCase_RejectsInvalidVersionAndURL(t *testing.T) {
 }
 
 func TestCreateProjectUseCase_ComposeProject(t *testing.T) {
-	if _, err := exec.LookPath("keytool"); err != nil {
+	if _, err := tools.ResolveKeytool(""); err != nil {
 		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
 	}
 	cfg := config.New()
@@ -255,7 +255,7 @@ func TestCreateProjectUseCase_ConsoleGetsNoKeystore(t *testing.T) {
 // The generated manifest must carry the project's configured SDK levels,
 // not a hardcoded template value.
 func TestCreateProjectUseCase_UIAPKManifestSDK(t *testing.T) {
-	if _, err := exec.LookPath("keytool"); err != nil {
+	if _, err := tools.ResolveKeytool(""); err != nil {
 		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
 	}
 	cfg := config.New()

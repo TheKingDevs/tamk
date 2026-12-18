@@ -31,6 +31,15 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 	logger.Info("Setting up TAMK environment...")
 	logger.Info(fmt.Sprintf("Detected environment: %s", uc.cfg.Env))
 
+	// Keystore preflight before any download: setup generates a debug
+	// keystore at the end, and a missing JDK must surface now with
+	// the install command, not after the SDK download.
+	if _, err := os.Stat(uc.cfg.Keystore); os.IsNotExist(err) {
+		if _, err := tools.ResolveKeytool(uc.cfg.ToolsDir); err != nil {
+			return err
+		}
+	}
+
 	if err := uc.ensureDirectories(); err != nil {
 		return fmt.Errorf("failed to create directories: %w", err)
 	}
@@ -110,13 +119,13 @@ func (uc *SetupEnvironmentUseCase) VerifyEnvironment() bool {
 			logger.Info(fmt.Sprintf("Tool found: %s (%s)", name, path))
 		}
 	}
-	if _, err := exec.LookPath("keytool"); err != nil {
-		if os.Getenv("JAVA_HOME") == "" {
-			logger.Warn("Tool not found: keytool (install a JDK 21 and put it on the PATH, or set JAVA_HOME)")
+	for _, name := range []string{"keytool", "java"} {
+		if path, err := tools.ResolveJDKTool(name, uc.cfg.ToolsDir); err != nil {
+			logger.Warn(fmt.Sprintf("Tool not found: %s (%v)", name, err))
 			allGood = false
+		} else {
+			logger.Info(fmt.Sprintf("Tool found: %s (%s)", name, path))
 		}
-	} else {
-		logger.Info("Tool found: keytool")
 	}
 
 	return allGood
@@ -216,12 +225,16 @@ func (uc *SetupEnvironmentUseCase) generateDebugKeystore(ctx context.Context) er
 		"-dname", "CN=Android Debug, OU=Android, O=Android, L=Unknown, ST=Unknown, C=US",
 	}
 
-	cmd := exec.CommandContext(ctx, "keytool", args...)
+	keytoolPath, err := tools.ResolveKeytool(uc.cfg.ToolsDir)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, keytoolPath, args...) // #nosec G204 -- keytool resolved by the JDK resolver, fixed argv, password via env
 	cmd.Env = append(os.Environ(), "TAMK_DEBUG_KS_PASS=android")
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to generate keystore: %w", err)
+		return fmt.Errorf("keytool failed: %w", err)
 	}
 
 	if err := os.Chmod(uc.cfg.Keystore, 0o600); err != nil {

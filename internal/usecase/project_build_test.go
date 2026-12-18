@@ -2,11 +2,13 @@ package usecase
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
+	"github.com/TheKingDevs/tamk/internal/tools"
 )
 
 func TestApkFilename(t *testing.T) {
@@ -65,7 +67,7 @@ func TestValidateKeystorePassword_CorrectPassword(t *testing.T) {
 		t.Skipf("keytool not available: %v", err)
 	}
 
-	if err := validateKeystorePassword(context.Background(), keystorePath, "correctpass"); err != nil {
+	if err := validateKeystorePassword(context.Background(), "", keystorePath, "correctpass"); err != nil {
 		t.Errorf("validateKeystorePassword() with correct password returned error: %v", err)
 	}
 }
@@ -79,7 +81,7 @@ func TestValidateKeystorePassword_WrongPassword(t *testing.T) {
 		t.Skipf("keytool not available: %v", err)
 	}
 
-	if err := validateKeystorePassword(context.Background(), keystorePath, "wrongpass"); err == nil {
+	if err := validateKeystorePassword(context.Background(), "", keystorePath, "wrongpass"); err == nil {
 		t.Error("validateKeystorePassword() with wrong password should return error")
 	}
 }
@@ -93,13 +95,13 @@ func TestValidateKeystorePassword_EmptyPassword(t *testing.T) {
 		t.Skipf("keytool not available: %v", err)
 	}
 
-	if err := validateKeystorePassword(context.Background(), keystorePath, ""); err == nil {
+	if err := validateKeystorePassword(context.Background(), "", keystorePath, ""); err == nil {
 		t.Error("validateKeystorePassword() with empty password should return error")
 	}
 }
 
 func TestValidateKeystorePassword_FileNotFound(t *testing.T) {
-	err := validateKeystorePassword(context.Background(), "/nonexistent/path/keystore", "password")
+	err := validateKeystorePassword(context.Background(), "", "/nonexistent/path/keystore", "password")
 	if err == nil {
 		t.Error("validateKeystorePassword() with nonexistent file should return error")
 	}
@@ -158,15 +160,21 @@ func TestFailedResult(t *testing.T) {
 
 // createTestKeystore creates a test keystore using keytool.
 func createTestKeystore(path, password string) error {
-	cmd := exec.Command("keytool", "-genkeypair",
+	keytoolPath, err := tools.ResolveKeytool("")
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(keytoolPath, "-genkeypair",
 		"-alias", "test",
 		"-keyalg", "RSA",
 		"-keysize", "2048",
 		"-validity", "1",
 		"-keystore", path,
-		"-storepass", password,
+		"-storepass:env", "TAMK_TEST_KS_PASS",
+		"-keypass:env", "TAMK_TEST_KS_PASS",
 		"-dname", "CN=Test, OU=Test, O=Test, L=Test, ST=Test, C=US",
 	)
+	cmd.Env = append(os.Environ(), "TAMK_TEST_KS_PASS="+password)
 	if err := cmd.Run(); err != nil {
 		return err
 	}

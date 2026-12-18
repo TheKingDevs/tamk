@@ -47,6 +47,12 @@ type ToolManager interface {
 	// Bundletool returns path to bundletool binary or jar.
 	Bundletool(ctx context.Context) (string, error)
 
+	// Keytool returns path to the JDK keytool binary.
+	Keytool(ctx context.Context) (string, error)
+
+	// Java returns path to the JDK java binary.
+	Java(ctx context.Context) (string, error)
+
 	// SDKJar returns path to android.jar.
 	SDKJar() (string, error)
 
@@ -88,17 +94,16 @@ func New(cfg Config) ToolManager {
 	return newSystemManager(cfg)
 }
 
-// findTool searches for a tool in PATH and common locations.
+// findTool searches for a tool in PATH and common locations. JDK
+// tools (java, keytool, javac) go through the single JDK resolver so
+// every caller sees the same PATH -> JAVA_HOME -> Termux JVM ->
+// managed tools precedence and the same install guidance on failure.
 func findTool(name string) (string, error) {
+	if IsJDKTool(name) {
+		return ResolveJDKTool(name, "")
+	}
 	if path, err := exec.LookPath(name); err == nil {
 		return path, nil
-	}
-
-	if (name == "java" || name == "keytool") && os.Getenv("JAVA_HOME") != "" {
-		candidate := filepath.Join(os.Getenv("JAVA_HOME"), "bin", name)
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate, nil
-		}
 	}
 
 	home := config.HomeDir()

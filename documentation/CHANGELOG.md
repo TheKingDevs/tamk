@@ -8,6 +8,23 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Missing JDK discovered before the wizard, not after it**:
+  `keytool`/`java`/`javac` now resolve through one JDK resolver
+  (PATH, `JAVA_HOME`, the Termux JVM under
+  `$PREFIX/lib/jvm/java-21-openjdk`, the managed tools directory)
+  used by project creation, `tamk setup`, keystore validation and
+  the build. Creating an Android/WebApp project preflights keytool
+  as soon as the engine is chosen — before the password prompt and
+  before any directory is created — and on an interactive Termux
+  terminal offers to run `pkg install -y openjdk-21` with explicit
+  consent; elsewhere it prints the exact JDK 21 install command for
+  the platform (`apt`, `brew`, `winget`) and creates no partial
+  project. Builds likewise preflight keytool/java/aapt2/kotlinc/
+  apksigner/d8 before the password prompt and library downloads, a
+  missing keytool is no longer misreported as a wrong keystore
+  password, and the duplicated "failed to generate keystore:
+  failed to generate keystore:" message is gone.
+
 - **Self-contained binary**: templates and the library catalog are
   embedded in the executable (`internal/bundled/`), so copying only
   the binary to a global location (`$PREFIX/bin` on Termux,

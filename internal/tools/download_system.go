@@ -74,13 +74,13 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context) error {
 	if config.IsTermuxEnv() {
 		// Termux: tools come from pkg, the Linux binaries would not run.
 		var missing []string
-		for _, name := range []string{"aapt2", "kotlinc", "d8", "apksigner", "zipalign"} {
+		for _, name := range []string{"aapt2", "kotlinc", "d8", "apksigner", "zipalign", "keytool", "java"} {
 			if _, err := m.resolveTool(name); err != nil {
 				missing = append(missing, name)
 			}
 		}
 		if len(missing) > 0 {
-			return fmt.Errorf("missing tools (%s): install them in Termux with 'pkg install aapt2 kotlin d8 apksigner zipalign'", strings.Join(missing, ", "))
+			return fmt.Errorf("missing tools (%s): install them in Termux with 'pkg install -y aapt2 kotlin d8 apksigner zipalign %s'", strings.Join(missing, ", "), TermuxJDKPackage)
 		}
 		return nil
 	}

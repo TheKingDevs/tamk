@@ -16,6 +16,7 @@ import (
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	"github.com/TheKingDevs/tamk/internal/domain/repository"
 	"github.com/TheKingDevs/tamk/internal/domain/valueobject"
+	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
@@ -46,6 +47,15 @@ type CreateProjectInput struct {
 	WebURL      string
 	WebMode     entity.WebContentMode
 	UIFramework entity.UIFramework
+}
+
+// PreflightKeystore resolves keytool before any question, password
+// prompt or directory creation. Android/WebApp projects generate a
+// keystore, and discovering a missing JDK only after the whole wizard
+// (the Termux failure this fixes) wastes the user's answers and left
+// a partial project behind.
+func (uc *CreateProjectUseCase) PreflightKeystore() (string, error) {
+	return tools.ResolveKeytool(uc.cfg.ToolsDir)
 }
 
 type CreateProjectOutput struct {
@@ -88,6 +98,14 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		}
 	}
 
+	// Keystore preflight first: no directory, template or password
+	// work happens when the JDK that must sign the project is absent.
+	if input.Password != "" && input.Type != entity.ProjectTypeConsole {
+		if _, err := uc.PreflightKeystore(); err != nil {
+			return nil, err
+		}
+	}
+
 	projectPath := uc.cfg.GetProjectDir(input.Name)
 
 	if uc.projRepo.Exists(ctx, projectPath) {
@@ -106,6 +124,18 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		if len(entries) > 0 {
 			return nil, fmt.Errorf("destination %s already exists and is not empty", projectPath)
 		}
+	}
+
+	_, statErr := os.Lstat(projectPath)
+	createdHere := os.IsNotExist(statErr)
+	// fail removes a project directory this call created so a failed
+	// creation never leaves a partial project behind. A pre-existing
+	// (empty) destination is left untouched.
+	fail := func(err error) (*CreateProjectOutput, error) {
+		if createdHere {
+			_ = os.RemoveAll(projectPath)
+		}
+		return nil, err
 	}
 
 	packageName := uc.cfg.DetectPackageName(input.Author, input.Name)
@@ -135,11 +165,11 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	switch input.Type {
 	case entity.ProjectTypeWebApp:
 		if err := uc.createWebAppStructure(ctx, project, projectPath, input); err != nil {
-			return nil, fmt.Errorf("failed to create webapp: %w", err)
+			return fail(fmt.Errorf("failed to create webapp: %w", err))
 		}
 	case entity.ProjectTypeUIAPK:
 		if err := uc.createUIAPKStructure(ctx, project, projectPath, input); err != nil {
-			return nil, fmt.Errorf("failed to create UI APK: %w", err)
+			return fail(fmt.Errorf("failed to create UI APK: %w", err))
 		}
 	case entity.ProjectTypeConsole:
 		// Console projects don't have web-related fields
@@ -148,7 +178,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		project.MinSDK = 0
 		project.TargetSDK = 0
 		if err := uc.createConsoleStructure(ctx, project, projectPath, input); err != nil {
-			return nil, fmt.Errorf("failed to create console app: %w", err)
+			return fail(fmt.Errorf("failed to create console app: %w", err))
 		}
 	default:
 		return nil, fmt.Errorf("unsupported project type: %s", input.Type)
@@ -158,13 +188,13 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	// must not get a keystore even when -p is passed.
 	if input.Password != "" && input.Type != entity.ProjectTypeConsole {
 		if err := uc.generateKeystore(ctx, project, projectPath, input.Password); err != nil {
-			return nil, fmt.Errorf("failed to generate keystore: %w", err)
+			return fail(fmt.Errorf("failed to generate keystore: %w", err))
 		}
 		project.KeystorePath = filepath.Join(projectPath, "secret", "project.keystore")
 	}
 
 	if err := uc.projRepo.Save(ctx, project, projectPath); err != nil {
-		return nil, fmt.Errorf("failed to save project config: %w", err)
+		return fail(fmt.Errorf("failed to save project config: %w", err))
 	}
 
 	logger.Success("Project created successfully in " + projectPath)
@@ -341,13 +371,19 @@ func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *e
 			escapeDNValue(project.Author)),
 	}
 
-	cmd := exec.CommandContext(ctx, "keytool", args...)
+	keytoolPath, err := uc.PreflightKeystore()
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, keytoolPath, args...) // #nosec G204 -- keytool resolved by the JDK resolver, fixed argv, password via env
 	cmd.Env = append(os.Environ(), "TAMK_KS_PASS="+password)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to generate keystore: %w", err)
+		// The caller adds the "failed to generate keystore" context;
+		// repeating it here produced the duplicated message users saw.
+		return fmt.Errorf("keytool failed: %w", err)
 	}
 
 	if err := os.Chmod(keystorePath, 0o600); err != nil {

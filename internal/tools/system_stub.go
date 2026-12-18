@@ -57,6 +57,17 @@ func (m *stubSystemManager) KotlinCompiler(_ context.Context) (string, error) {
 	return "", fmt.Errorf("system tools not available on Windows; use embedded tools")
 }
 
+// Keytool resolves the JDK keytool even though the embedded/system
+// build tools are unavailable on this platform.
+func (m *stubSystemManager) Keytool(_ context.Context) (string, error) {
+	return ResolveKeytool(m.cfg.ToolsDir)
+}
+
+// Java resolves the JDK java binary; see Keytool.
+func (m *stubSystemManager) Java(_ context.Context) (string, error) {
+	return ResolveJava(m.cfg.ToolsDir)
+}
+
 func (m *stubSystemManager) SDKJar() (string, error) {
 	return "", fmt.Errorf("system tools not available on Windows; use embedded tools")
 }

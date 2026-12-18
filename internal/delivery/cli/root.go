@@ -136,14 +136,20 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 				}
 			}
 
-			pwd := password
-			if pwd == "" {
-				pwd = askSecret("Keystore password:")
-			}
-
 			targets, err := parseBuildTargets(buildTarget)
 			if err != nil {
 				return fmt.Errorf("invalid build target %q: %w", buildTarget, err)
+			}
+
+			// Tool preflight before the password prompt: a missing
+			// JDK/aapt2/kotlinc must not be discovered mid-build.
+			if err := uc.PreflightBuildTools(ctx, debug); err != nil {
+				return err
+			}
+
+			pwd := password
+			if pwd == "" {
+				pwd = askSecret("Keystore password:")
 			}
 
 			result, err := uc.FullBuild(ctx, usecase.BuildInput{
