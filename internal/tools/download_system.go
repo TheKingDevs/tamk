@@ -15,6 +15,7 @@ import (
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/download"
+	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
 // Pinned build-tool versions downloaded by `tamk setup` when they are not
@@ -126,45 +127,48 @@ func (m *systemToolManager) downloadBuildTools(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Downloading Android build-tools %s...\n", buildToolsVersion)
-	zipPath, err := m.fetchToTemp(ctx, url)
-	if err != nil {
-		return fmt.Errorf("download build-tools: %w", err)
-	}
-	defer func() { _ = os.Remove(zipPath) }()
+	return progress.RunBytes(os.Stderr, "Downloading Android build-tools "+buildToolsVersion, func(report func(written, total int64)) error {
+		zipPath, err := m.fetchToTemp(ctx, url, report)
+		if err != nil {
+			return fmt.Errorf("download build-tools: %w", err)
+		}
+		defer func() { _ = os.Remove(zipPath) }()
 
-	dest := filepath.Join(m.toolsDir, "build-tools")
-	// The archive wraps everything in one android-<api>/ directory.
-	return extractZip(zipPath, dest, true, func(rel string) bool {
-		return buildToolsFiles[rel]
+		dest := filepath.Join(m.toolsDir, "build-tools")
+		// The archive wraps everything in one android-<api>/ directory.
+		return extractZip(zipPath, dest, true, func(rel string) bool {
+			return buildToolsFiles[rel]
+		})
 	})
 }
 
 func (m *systemToolManager) downloadKotlinCompiler(ctx context.Context) error {
-	fmt.Printf("Downloading Kotlin compiler %s...\n", kotlinVersion)
-	zipPath, err := m.fetchToTemp(ctx, kotlinCompilerURL())
-	if err != nil {
-		return fmt.Errorf("download Kotlin compiler: %w", err)
-	}
-	defer func() { _ = os.Remove(zipPath) }()
+	return progress.RunBytes(os.Stderr, "Downloading Kotlin compiler "+kotlinVersion, func(report func(written, total int64)) error {
+		zipPath, err := m.fetchToTemp(ctx, kotlinCompilerURL(), report)
+		if err != nil {
+			return fmt.Errorf("download Kotlin compiler: %w", err)
+		}
+		defer func() { _ = os.Remove(zipPath) }()
 
-	// The archive root is kotlinc/, which becomes toolsDir/kotlinc.
-	return extractZip(zipPath, m.toolsDir, false, func(rel string) bool {
-		return strings.HasPrefix(rel, "kotlinc/")
+		// The archive root is kotlinc/, which becomes toolsDir/kotlinc.
+		return extractZip(zipPath, m.toolsDir, false, func(rel string) bool {
+			return strings.HasPrefix(rel, "kotlinc/")
+		})
 	})
 }
 
 func (m *systemToolManager) downloadBundletool(ctx context.Context) error {
-	fmt.Printf("Downloading bundletool %s...\n", bundletoolVersion)
 	dest := filepath.Join(m.toolsDir, "bundletool.jar")
-	if err := download.ToFile(ctx, bundletoolURL(), dest, 256<<20); err != nil {
-		return fmt.Errorf("download bundletool: %w", err)
-	}
-	return nil
+	return progress.RunBytes(os.Stderr, "Downloading bundletool "+bundletoolVersion, func(report func(written, total int64)) error {
+		if err := download.ToFileWithProgress(ctx, bundletoolURL(), dest, 256<<20, report); err != nil {
+			return fmt.Errorf("download bundletool: %w", err)
+		}
+		return nil
+	})
 }
 
 // fetchToTemp downloads url into a temp file inside the tools directory.
-func (m *systemToolManager) fetchToTemp(ctx context.Context, url string) (string, error) {
+func (m *systemToolManager) fetchToTemp(ctx context.Context, url string, report func(written, total int64)) (string, error) {
 	if err := os.MkdirAll(m.toolsDir, 0o750); err != nil {
 		return "", err
 	}
@@ -180,7 +184,7 @@ func (m *systemToolManager) fetchToTemp(ctx context.Context, url string) (string
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	if err := download.ToFile(ctx, url, tmpPath, 512<<20); err != nil {
+	if err := download.ToFileWithProgress(ctx, url, tmpPath, 512<<20, report); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}

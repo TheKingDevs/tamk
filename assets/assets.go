@@ -16,6 +16,9 @@ import (
 //go:embed logo.ascii
 var logoASCII string
 
+//go:embed logo-installer.ascii
+var installerLogoASCII string
+
 // LogoVariant is one parsed size of the logo art. Lines are plain
 // text with no escape codes; coloring is the renderer's job, driven
 // by RobotWidth and CaptionRow as documented in logo.ascii.
@@ -29,6 +32,15 @@ type LogoVariant struct {
 // Logo returns the embedded full and compact logo variants.
 func Logo() (full, compact LogoVariant, err error) {
 	return ParseLogo(logoASCII)
+}
+
+// InstallerLogo returns the embedded full and compact installer
+// logo variants (robot + wordmark + download arrow). The shell
+// installers carry their own embedded copy of the same art because
+// they run standalone; a test keeps the copies identical to this
+// source.
+func InstallerLogo() (full, compact LogoVariant, err error) {
+	return ParseLogo(installerLogoASCII)
 }
 
 // ParseLogo parses the logo.ascii format: comment lines starting

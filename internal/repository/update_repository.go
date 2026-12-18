@@ -197,7 +197,7 @@ func validateReleaseURL(rawURL string) error {
 
 const maxUpdateBytes = 200 << 20
 
-func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath string) error {
+func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath string, onProgress func(written, total int64)) error {
 	if err := validateReleaseURL(rawURL); err != nil {
 		return err
 	}
@@ -225,7 +225,14 @@ func (r *UpdateRepository) DownloadUpdate(ctx context.Context, rawURL, destPath 
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	written, err := io.Copy(tmp, io.LimitReader(resp.Body, maxUpdateBytes+1))
+	var sink io.Writer = tmp
+	if onProgress != nil {
+		sink = &countingWriter{w: tmp, total: resp.ContentLength, report: onProgress}
+	}
+	written, err := io.Copy(sink, io.LimitReader(resp.Body, maxUpdateBytes+1))
+	if onProgress != nil && err == nil {
+		onProgress(written, resp.ContentLength)
+	}
 	if err != nil {
 		_ = tmp.Close()
 		return err
@@ -316,4 +323,24 @@ func (r *UpdateRepository) saveCache(info *entity.UpdateInfo) {
 		return
 	}
 	_ = os.WriteFile(r.cache, data, 0o600) // cache is best effort
+}
+
+// countingWriter reports real bytes through to the destination,
+// throttled so it can drive the loading spinner directly.
+type countingWriter struct {
+	w       io.Writer
+	total   int64
+	report  func(written, total int64)
+	written int64
+	last    time.Time
+}
+
+func (c *countingWriter) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	c.written += int64(n)
+	if time.Since(c.last) >= 100*time.Millisecond {
+		c.last = time.Now()
+		c.report(c.written, c.total)
+	}
+	return n, err
 }

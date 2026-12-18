@@ -17,6 +17,7 @@ import (
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/download"
 	"github.com/TheKingDevs/tamk/pkg/logger"
+	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
 type LibraryInfo struct {
@@ -287,8 +288,7 @@ func (m *LibraryManager) installLibrary(ctx context.Context, artifact string, vi
 		return nil
 	}
 
-	logger.Step(fmt.Sprintf("Downloading from %s", lib.URL))
-	if err := m.downloadFile(ctx, lib.URL, jarPath); err != nil {
+	if err := m.downloadFile(ctx, lib.Name+" "+lib.Version, lib.URL, jarPath); err != nil {
 		return fmt.Errorf("failed to download library: %w", err)
 	}
 
@@ -384,8 +384,10 @@ func (m *LibraryManager) GetInstalledLibraries() []string {
 	return installed
 }
 
-func (m *LibraryManager) downloadFile(ctx context.Context, url, destPath string) error {
-	return download.ToFile(ctx, url, destPath, 128<<20)
+func (m *LibraryManager) downloadFile(ctx context.Context, label, url, destPath string) error {
+	return progress.RunBytes(os.Stderr, "Downloading "+label, func(report func(written, total int64)) error {
+		return download.ToFileWithProgress(ctx, url, destPath, 128<<20, report)
+	})
 }
 
 // installAARLibrary resolves the library coordinate and its transitive

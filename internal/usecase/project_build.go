@@ -21,6 +21,7 @@ import (
 	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/pkg/errors"
 	"github.com/TheKingDevs/tamk/pkg/logger"
+	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
 func artifactFilename(project *entity.Project, env, ext string) string {
@@ -1112,7 +1113,6 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	if debug {
 		phase = entity.BuildPhaseD8
 	}
-	logger.Step("Compiling Kotlin sources...")
 	// Start from a clean object dir and no stale DEX: classes from deleted
 	// sources (or a previous multidex split) must not leak into the APK.
 	_ = os.RemoveAll(objDir)
@@ -1181,7 +1181,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		)
 	}
 	kotlinCmd := exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...)
-	if out, err := uc.executeOutput(kotlinCmd); err != nil {
+	if out, err := uc.executeWithLoading("Compiling Kotlin sources", kotlinCmd); err != nil {
 		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", string(out)))
 		return failedResult(entity.BuildPhaseKotlinCompile, string(out))
 	}
@@ -1230,17 +1230,15 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		resourceIn, resourceOut, classFiles, libJars)
 
 	if !debug {
-		logger.Step("Converting to DEX (R8 full mode: shrink, optimize, obfuscate)...")
 		r8Args := append(toolArgv(tools.r8), args...)
 		r8Cmd := exec.CommandContext(ctx, r8Args[0], r8Args[1:]...)
-		if out, err := uc.executeOutput(r8Cmd); err != nil {
+		if out, err := uc.executeWithLoading("Converting to DEX (R8 full mode: shrink, optimize, obfuscate)", r8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseR8, string(out))
 		}
 	} else {
-		logger.Step("Converting to DEX (D8 debug)...")
 		d8Args := append(toolArgv(tools.d8), args...)
 		d8Cmd := exec.CommandContext(ctx, d8Args[0], d8Args[1:]...)
-		if out, err := uc.executeOutput(d8Cmd); err != nil {
+		if out, err := uc.executeWithLoading("Converting to DEX (D8 debug)", d8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseD8, string(out))
 		}
 	}
@@ -1349,6 +1347,22 @@ func (uc *BuildProjectUseCase) execute(cmd *exec.Cmd) error {
 
 func (uc *BuildProjectUseCase) executeOutput(cmd *exec.Cmd) ([]byte, error) {
 	return cmd.CombinedOutput()
+}
+
+// executeWithLoading runs a long, silent build stage (Kotlin
+// compile, R8, D8) behind the loading spinner: the stage output is
+// captured exactly as executeOutput does and only surfaces on
+// failure, while the terminal shows the stage name and real elapsed
+// time instead of a frozen screen. Fast stages keep their plain
+// logger.Step lines; a spinner there would just flicker.
+func (uc *BuildProjectUseCase) executeWithLoading(label string, cmd *exec.Cmd) ([]byte, error) {
+	var out []byte
+	err := progress.Run(os.Stderr, label, func() error {
+		var runErr error
+		out, runErr = cmd.CombinedOutput()
+		return runErr
+	})
+	return out, err
 }
 
 func failedResult(phase entity.BuildPhase, msg string) *entity.BuildResult {

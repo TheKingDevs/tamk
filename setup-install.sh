@@ -17,11 +17,94 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 BOLD='\033[1m'
 
-echo ""
-echo -e "${BLUE}╔══════════════════════════════════════╗${NC}"
-echo -e "${BLUE}║${NC}      ${BOLD}T.A.M.K Installer v${VERSION}${NC}       ${BLUE}║${NC}"
-echo -e "${BLUE}╚══════════════════════════════════════╝${NC}"
-echo ""
+# No escape codes into pipes, logs, NO_COLOR or dumb terminals.
+if [ ! -t 1 ] || [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = "dumb" ]; then
+    RED='' GREEN='' YELLOW='' BLUE='' CYAN='' NC='' BOLD=''
+fi
+
+# --- Installer logo -------------------------------------------------------
+# Art source: assets/logo-installer.ascii in the repository (robot +
+# wordmark + download arrow). Installers run standalone, outside the
+# repo, so the art is embedded here between the heredoc markers; a
+# test extracts it, strips the "|" robot-boundary marker and fails
+# if it drifts from the asset file. Do not edit the art here alone.
+tamk_print_installer_art() {
+    local pad="$1" green="$2" blue="$3" nc="$4" line robot_part rest
+    while IFS= read -r line; do
+        robot_part="${line%%|*}"
+        rest="${line#*|}"
+        if [ "$rest" = "$line" ]; then rest=""; fi
+        printf '%*s%s%s%s%s%s\n' "$pad" '' "$green" "$robot_part" "$nc" "$blue$rest$nc"
+    done
+}
+
+tamk_installer_banner() {
+    local caption1="$1" caption2="${2:-}"
+    local width="${COLUMNS:-}"
+    if [ -z "$width" ]; then
+        width=$(tput cols 2>/dev/null || echo 80)
+    fi
+    case "$width" in (*[!0-9]*|'') width=80 ;; esac
+    local green='' blue='' gray='' nc=''
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+        if [ "${COLORTERM:-}" = "truecolor" ] || [ "${COLORTERM:-}" = "24bit" ]; then
+            green=$(printf '\033[38;2;61;220;132m')
+            blue=$(printf '\033[1;38;2;56;189;248m')
+            gray=$(printf '\033[38;2;139;148;158m')
+        else
+            green=$(printf '\033[92m')
+            blue=$(printf '\033[1;96m')
+            gray=$(printf '\033[90m')
+        fi
+        nc=$(printf '\033[0m')
+    fi
+    local pad=0
+    echo ""
+    if [ "$width" -ge 58 ]; then
+        pad=$(( (width - 58) / 2 ))
+        tamk_print_installer_art "$pad" "$green" "$blue" "$nc" <<'TAMK_INSTALLER_ART_FULL'
+    ▀█▄          ▄█▀|
+      ▀█▄      ▄█▀|
+        ▀█▄  ▄█▀|
+      ▄▄▄██████▄▄▄      |   ██████    ███   ██   ██ ██   ██
+    ▄██████████████▄    |     ██     ██ ██  ███ ███ ██  ██
+    ████  ████  ████    |     ██    ██   ██ ██ █ ██ ██ ██
+    ████████████████    |     ██    ███████ ██   ██ ████
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    |     ██    ██   ██ ██   ██ ██ ██
+ ██ ████████████████ ██ |                 ██
+ ██ ████████████████ ██ |                 ██
+ ██ ████████████████ ██ |             ▄██████▄
+ ▀▀ ████████████████ ▀▀ |              ▀████▀
+     ▀████████████▀     |          ▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+       ███    ███|
+       ███    ███|
+TAMK_INSTALLER_ART_FULL
+    elif [ "$width" -ge 37 ]; then
+        pad=$(( (width - 37) / 2 ))
+        tamk_print_installer_art "$pad" "$green" "$blue" "$nc" <<'TAMK_INSTALLER_ART_COMPACT'
+  ▀█▄      ▄█▀|
+    ▀█▄  ▄█▀|
+    ▄██████▄    |  ████  ██  █  █ █  █
+   ███ ██ ███   |   ██  █  █ █▄▄█ █ █
+   ██████████   |   ██  ████ █ ██ ██
+▄▄ ▄▄▄▄▄▄▄▄▄▄ ▄▄|   ██  █  █ █  █ █ █
+██ ██████████ ██|   ██  █  █ █  █ █  █
+██ ██████████ ██|           ██
+   ▀████████▀   |        ▄██████▄
+     ██  ██     |         ▀▀▀▀▀▀
+TAMK_INSTALLER_ART_COMPACT
+    else
+        printf 'TAMK\n'
+    fi
+    echo ""
+    printf '%*s%s%s%s\n' "$pad" '' "$gray" "$caption1" "$nc"
+    if [ -n "$caption2" ]; then
+        printf '%*s%s%s%s\n' "$pad" '' "$gray" "$caption2" "$nc"
+    fi
+    echo ""
+}
+
+tamk_installer_banner "Termux APK Manager Kit" "Installer · v${VERSION}"
 
 # Detect platform
 detect_platform() {

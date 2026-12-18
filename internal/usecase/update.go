@@ -19,6 +19,7 @@ import (
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	"github.com/TheKingDevs/tamk/internal/domain/repository"
 	"github.com/TheKingDevs/tamk/pkg/logger"
+	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
 type UpdateUseCase struct {
@@ -116,11 +117,12 @@ func (uc *UpdateUseCase) Install(ctx context.Context, info *entity.UpdateInfo) e
 		exe = resolved
 	}
 
-	logger.Step(fmt.Sprintf("Installing update from %s to %s", info.CurrentVersion, info.LatestVersion))
-
 	staging := filepath.Join(filepath.Dir(exe), ".tamk-update-new"+filepath.Ext(exe))
 	defer os.Remove(staging)
-	if err := uc.updateRepo.DownloadUpdate(ctx, info.DownloadURL, staging); err != nil {
+	err = progress.RunBytes(os.Stderr, fmt.Sprintf("Downloading update %s to %s", info.CurrentVersion, info.LatestVersion), func(report func(written, total int64)) error {
+		return uc.updateRepo.DownloadUpdate(ctx, info.DownloadURL, staging, report)
+	})
+	if err != nil {
 		return fmt.Errorf("update download failed: %w", err)
 	}
 	if err := uc.verifyChecksum(ctx, info, staging); err != nil {

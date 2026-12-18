@@ -47,7 +47,7 @@ func (f *fakeUpdateRepo) CheckForUpdates(ctx context.Context, current string) (*
 func (f *fakeUpdateRepo) DetectUpdateLevel(latest, current, notes string) entity.UpdateLevel {
 	return entity.UpdateLevelOptional
 }
-func (f *fakeUpdateRepo) DownloadUpdate(ctx context.Context, url, dest string) error {
+func (f *fakeUpdateRepo) DownloadUpdate(ctx context.Context, url, dest string, onProgress func(written, total int64)) error {
 	return f.download(ctx, url, dest)
 }
 func (f *fakeUpdateRepo) FetchText(ctx context.Context, url string) (string, error) {
