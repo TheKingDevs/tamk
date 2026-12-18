@@ -37,9 +37,9 @@ const (
 
 // Default values
 const (
-	DefaultMinSdkVersion = "21"
-	DefaultMinSDK        = 21
-	DefaultTargetSDK     = 30
+	DefaultMinSdkVersion = "24"
+	DefaultMinSDK        = 24
+	DefaultTargetSDK     = 36
 	ReleaseEnv           = "release"
 	DefaultEnvType       = "development"
 	DefaultDevPort       = "8765"

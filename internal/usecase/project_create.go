@@ -72,6 +72,19 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	if input.UIFramework == entity.UIFrameworkCompose && input.Type != entity.ProjectTypeUIAPK {
 		return nil, fmt.Errorf("the compose framework is only available for ui_apk projects")
 	}
+	// Fields from another engine are dropped, not persisted: a
+	// ui_apk/console project never carries web_url/web_mode, and a
+	// webapp/console project never carries ui_framework.
+	switch input.Type {
+	case entity.ProjectTypeWebApp:
+		input.UIFramework = ""
+	case entity.ProjectTypeUIAPK, entity.ProjectTypeConsole:
+		input.WebURL = ""
+		input.WebMode = ""
+		if input.Type == entity.ProjectTypeConsole {
+			input.UIFramework = ""
+		}
+	}
 	// Validate every free-form input at this single entry point. The name
 	// becomes a directory, name/author/version/URL are embedded in
 	// generated Kotlin/XML/JS, and the author lands in the keystore DN.
@@ -155,12 +168,11 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		MinSDK:      config.DefaultMinSDK,
 		TargetSDK:   config.DefaultTargetSDK,
 	}
-	if input.UIFramework == entity.UIFrameworkCompose {
-		// The pinned Compose/AndroidX libraries declare minSdk 24;
-		// starting lower would only be raised again by manifest merge.
-		project.MinSDK = composeMinSDK
-		project.TargetSDK = composeTargetSDK
-	}
+	// Every Android template starts at the same SDK levels
+	// (minSdk 24 / targetSdk 36): the pinned Compose/AndroidX
+	// libraries declare minSdk 24, and the XML/WebApp manifests
+	// already declare android:exported, as targetSdk 31+ requires.
+	project.NormalizeTypeFields()
 
 	switch input.Type {
 	case entity.ProjectTypeWebApp:
@@ -172,11 +184,6 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 			return fail(fmt.Errorf("failed to create UI APK: %w", err))
 		}
 	case entity.ProjectTypeConsole:
-		// Console projects don't have web-related fields
-		project.WebURL = ""
-		project.WebMode = ""
-		project.MinSDK = 0
-		project.TargetSDK = 0
 		if err := uc.createConsoleStructure(ctx, project, projectPath, input); err != nil {
 			return fail(fmt.Errorf("failed to create console app: %w", err))
 		}

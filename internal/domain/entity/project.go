@@ -43,3 +43,35 @@ type Project struct {
 	CreatedAt string
 	UpdatedAt string
 }
+
+// NormalizeTypeFields drops fields that do not belong to the project
+// type, so a tamk.config never carries another engine's settings:
+// web_url/web_mode exist only on WebApp, ui_framework only on ui_apk,
+// and console projects carry no Android SDK levels. It runs on save
+// and on load, so a config written by an older version (which leaked
+// web_url into every project) is cleaned in memory instead of
+// breaking the build.
+func (p *Project) NormalizeTypeFields() {
+	switch p.Type {
+	case ProjectTypeWebApp:
+		p.UIFramework = ""
+		if p.WebMode != WebContentExternal {
+			p.WebMode = WebContentInternal
+			if p.WebURL == "" {
+				p.WebURL = "file:///android_asset/index.html"
+			}
+		}
+	case ProjectTypeUIAPK:
+		p.WebURL = ""
+		p.WebMode = ""
+		if p.UIFramework != UIFrameworkCompose {
+			p.UIFramework = UIFrameworkXML
+		}
+	case ProjectTypeConsole:
+		p.WebURL = ""
+		p.WebMode = ""
+		p.UIFramework = ""
+		p.MinSDK = 0
+		p.TargetSDK = 0
+	}
+}

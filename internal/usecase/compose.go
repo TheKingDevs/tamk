@@ -49,8 +49,8 @@ const (
 	activityComposeVersion  = "1.13.0"
 	lifecycleVersion        = "2.11.1"
 	coreKtxVersion          = "1.20.0"
-	composeMinSDK           = 24
-	composeTargetSDK        = 36
+	composeMinSDK           = config.DefaultMinSDK
+	composeTargetSDK        = config.DefaultTargetSDK
 	composeCompileSDK       = 37
 	composeCompilerPluginID = "androidx.compose.compiler.plugins.kotlin"
 )

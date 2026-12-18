@@ -112,7 +112,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	cmd.Flags().StringVarP(&projType, "type", "t", "", "Project type: ui_apk, webapp, console")
 	cmd.Flags().StringVarP(&version, "version", "v", "1.0.0", "Version (SEMVER)")
 	cmd.Flags().StringVarP(&author, "author", "a", "Developer", "Author name")
-	cmd.Flags().StringVar(&webURL, "url", "file:///android_asset/index.html", "WebApp URL (for webapp type)")
+	cmd.Flags().StringVar(&webURL, "url", "", "WebApp URL (for webapp type)")
 	cmd.Flags().StringVar(&webMode, "web-mode", "internal", "Web content mode: internal, external")
 	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose")
 
