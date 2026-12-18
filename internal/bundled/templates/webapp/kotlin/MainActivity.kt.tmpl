@@ -5,14 +5,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 
 class MainActivity : Activity() {
 
@@ -36,10 +38,12 @@ class MainActivity : Activity() {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                // Internal WebApps load bundled assets from file://;
-                // external ones get no file access at all. Access from
-                // file URLs to other origins stays off in both modes.
-                allowFileAccess = {{WEB_FILE_ACCESS}}
+                // Local pages are served by TamkWebRuntime from a
+                // virtual https origin (decrypted in release
+                // builds), so the WebView itself needs no file
+                // access in either mode. Access from file URLs to
+                // other origins stays off.
+                allowFileAccess = false
                 allowFileAccessFromFileURLs = false
                 allowUniversalAccessFromFileURLs = false
                 allowContentAccess = false
@@ -50,7 +54,30 @@ class MainActivity : Activity() {
             }
 
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val url = request?.url ?: return false
+                    // Google sign-in opens in a Custom Tab (the
+                    // user's browser, with its account list);
+                    // Google blocks OAuth inside an embedded
+                    // WebView. Everything else loads here.
+                    return TamkWebRuntime.handleNavigation(this@MainActivity, view, url)
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    return TamkWebRuntime.intercept(this@MainActivity, request)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    // Theme the system bars from the page (its
+                    // theme-color or background) so a dark site
+                    // does not sit over a white navigation bar.
+                    TamkWebRuntime.applyPageTheme(webView)
                     injectDevBridge()
                 }
 
@@ -73,17 +100,17 @@ class MainActivity : Activity() {
         }
 
         WebView.setWebContentsDebuggingEnabled(false)
-        setContentView(webView)
+        // Edge-to-edge: the container is padded by the system-bar
+        // insets, so content never slides under the status or
+        // navigation bar (Android 15+ draws targetSdk 35+ apps
+        // behind transparent bars).
+        setContentView(TamkWebRuntime.wrapWithInsets(this, webView))
 
-        val webUrl = "{{WEB_URL}}"
-        if (webUrl.isEmpty()) {
-            Toast.makeText(this, "URL not configured", Toast.LENGTH_LONG).show()
-            webView.loadData(
-                "<html><body><h1>Error: URL not configured</h1></body></html>",
-                "text/html",
-                "UTF-8"
-            )
-        } else {
+        // The start URL comes from tamk.config, regenerated into
+        // TamkWebRuntime on every build: editing web_url and
+        // rebuilding is enough, no source edit needed.
+        val webUrl = TamkWebRuntime.WEB_URL
+        if (!TamkWebRuntime.handleNavigation(this, webView, Uri.parse(webUrl))) {
             webView.loadUrl(webUrl)
         }
     }
@@ -130,7 +157,7 @@ class MainActivity : Activity() {
             return
         }
         if (path.endsWith(".html") || path.endsWith(".htm")) {
-            val assetPath = "/android_asset/$path"
+            val assetPath = "/$path"
             webView.evaluateJavascript(
                 """
                 (function() {
@@ -167,6 +194,7 @@ class MainActivity : Activity() {
             webView.stopLoading()
             webView.destroy()
         }
+        TamkWebRuntime.release()
         super.onDestroy()
     }
 

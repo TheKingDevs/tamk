@@ -8,6 +8,19 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Lets the app discover a Custom Tabs provider (Google
+         sign-in opens there, never in the embedded WebView) and a
+         browser fallback under Android 11+ package visibility. -->
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:debuggable="false"
@@ -24,6 +37,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/AppTheme.NoActionBar"
             android:hardwareAccelerated="true">
             <intent-filter>

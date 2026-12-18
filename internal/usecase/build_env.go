@@ -32,6 +32,7 @@ import (
 //     classes never duplicate.
 type buildEnvironment struct {
 	compose   bool
+	webapp    bool
 	artifacts []resolvedArtifact
 	aarLibs   []*aarLibrary // shallow (direct) libraries first
 	jarFiles  []string      // plain jars: installed + graph jars
@@ -57,14 +58,29 @@ func requiredCompileSDK(project *entity.Project, compose bool) int {
 
 func (uc *BuildProjectUseCase) prepareBuildEnvironment(ctx context.Context, project *entity.Project, projectPath string) (*buildEnvironment, error) {
 	compose := isComposeProject(project, projectPath)
-	env := &buildEnvironment{compose: compose, sdkAPI: requiredCompileSDK(project, compose)}
+	env := &buildEnvironment{
+		compose: compose,
+		webapp:  project.Type == entity.ProjectTypeWebApp,
+		sdkAPI:  requiredCompileSDK(project, compose),
+	}
 	libMgr := NewLibraryManager(uc.cfg)
 
 	graphFiles := map[string]bool{}
+	// Pinned graphs, resolved only for the project kinds that need
+	// them: Compose for Compose projects, androidx.browser (Custom
+	// Tabs sign-in) for WebApps. Other kinds download nothing and
+	// keep building fully offline.
+	var roots []mavenCoordinate
+	rootsLabel := ""
 	if env.compose {
-		artifacts, err := ensureArtifacts(ctx, uc.cfg, composeRoots())
+		roots, rootsLabel = composeRoots(), "Compose"
+	} else if env.webapp {
+		roots, rootsLabel = webAppRoots(), "WebApp (Custom Tabs)"
+	}
+	if len(roots) > 0 {
+		artifacts, err := ensureArtifacts(ctx, uc.cfg, roots)
 		if err != nil {
-			return nil, fmt.Errorf("prepare Compose libraries: %w", err)
+			return nil, fmt.Errorf("prepare %s libraries (first build of this kind downloads them once, later builds reuse the cache): %w", rootsLabel, err)
 		}
 		env.artifacts = artifacts
 		for _, artifact := range artifacts {
@@ -140,6 +156,9 @@ func (env *buildEnvironment) fingerprint() string {
 	parts := []string{jarsFingerprint(env.allFiles), fmt.Sprintf("sdk=%d", env.sdkAPI)}
 	if env.compose {
 		parts = append(parts, "compose="+composeBOMVersion)
+	}
+	if env.webapp {
+		parts = append(parts, "browser="+browserVersion, "webruntime="+webRuntimeVersion)
 	}
 	return strings.Join(parts, ":")
 }

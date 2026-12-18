@@ -238,6 +238,18 @@
       "category": "androidx",
       "description": "Lifecycle-aware coroutines scopes (transitive dependencies resolved automatically)",
       "dependencies": []
+    },
+    "browser": {
+      "name": "AndroidX Browser (Custom Tabs)",
+      "group": "androidx.browser",
+      "artifact": "browser",
+      "version": "1.10.0",
+      "jar": "browser-1.10.0.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/browser/browser/1.10.0/browser-1.10.0.aar",
+      "category": "androidx",
+      "description": "Custom Tabs for WebApp sign-in in the user's browser (resolved automatically for WebApp builds; transitive dependencies resolved automatically)",
+      "dependencies": []
     }
   }
 }
