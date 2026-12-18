@@ -54,7 +54,7 @@ func (m *systemToolManager) ensureAndroidJar() error {
 		return fmt.Errorf("extract android.jar: %w", err)
 	}
 
-	if err := writeVersion(m.toolsDir, config.Version); err != nil {
+	if err := writeVersion(m.toolsDir, config.DisplayVersion()); err != nil {
 		return fmt.Errorf("write version: %w", err)
 	}
 
@@ -98,7 +98,7 @@ func (m *systemToolManager) javaTool(jarName string) (string, error) {
 
 func (m *systemToolManager) IsSetup() bool {
 	ver := readVersion(m.toolsDir)
-	return ver == config.Version
+	return ver == config.DisplayVersion()
 }
 
 func (m *systemToolManager) ToolsDir() string {

@@ -248,10 +248,10 @@ func (uc *CreateProjectUseCase) processMappings(
 	for _, m := range mappings {
 		tmplContent, err := uc.tmplRepo.LoadTemplateForType(ctx, string(project.Type), m.Template)
 		if err != nil {
-			if m.Internal {
-				logger.Warn(fmt.Sprintf("Template not found (skipping): %s", m.Template))
-				continue
-			}
+			// Every mapping is required, internal assets included:
+			// templates ship inside the binary, so a missing one is a
+			// broken build or a broken override, and creating a
+			// silently incomplete project would hide it.
 			return fmt.Errorf("required template %s not found: %w", m.Template, err)
 		}
 
@@ -282,11 +282,7 @@ func (uc *CreateProjectUseCase) createConsoleStructure(ctx context.Context, proj
 
 	tmplContent, err := uc.tmplRepo.LoadTemplateForType(ctx, "console", "Main.kt.tmpl")
 	if err != nil {
-		logger.Warn("Template Main.kt.tmpl not found, using fallback")
-		tmplContent = `fun main() {
-    println("Hello from {{NAME}} v{{VERSION}} by {{AUTHOR}}!")
-}
-`
+		return fmt.Errorf("required template Main.kt.tmpl not found: %w", err)
 	}
 	content := uc.tmplRepo.ApplyPlaceholdersFor("src/Main.kt", tmplContent, placeholders)
 
@@ -318,7 +314,7 @@ func (uc *CreateProjectUseCase) makePlaceholders(project *entity.Project, input 
 		"WEB_FILE_ACCESS": webFileAccess,
 		"MIN_SDK":         fmt.Sprintf("%d", project.MinSDK),
 		"TARGET_SDK":      fmt.Sprintf("%d", project.TargetSDK),
-		"TAMK_VERSION":    config.Version,
+		"TAMK_VERSION":    config.DisplayVersion(),
 		"DEV_PORT":        "8765",
 	}
 }

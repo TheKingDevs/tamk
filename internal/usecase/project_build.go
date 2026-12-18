@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheKingDevs/tamk/internal/bundled"
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	"github.com/TheKingDevs/tamk/internal/domain/repository"
@@ -686,9 +687,14 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		plan.guardSrcDir = guardSrcDir
 	}
 
-	// If Guardian is enabled, copy security templates to project
+	// If Guardian is enabled, copy security templates to project. A
+	// missing or unreadable template fails the build: shipping an APK
+	// the user believes is Guardian-protected, without the protection,
+	// is worse than not shipping it.
 	if input.Guardian {
-		uc.injectSecurityTemplates(ctx, project, projPath)
+		if err := uc.injectSecurityTemplates(project, projPath); err != nil {
+			return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+		}
 	}
 
 	result := &entity.BuildResult{Success: true}
@@ -1237,43 +1243,48 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// injectSecurityTemplates copies security templates to the project.
-func (uc *BuildProjectUseCase) injectSecurityTemplates(ctx context.Context, project *entity.Project, projPath string) {
+// securityTemplates are the Guardian sources injected into a project
+// when --guardian is requested. Every one of them must resolve
+// through the same override-then-embedded path as project templates.
+var securityTemplates = []string{
+	"GuardianBridge.kt.tmpl",
+	"RASPSecurityModule.kt.tmpl",
+	"CertificatePinner.kt.tmpl",
+	"IntegrityVerifier.kt.tmpl",
+	"StringObfuscator.kt.tmpl",
+}
+
+// injectSecurityTemplates copies the Guardian security templates into
+// the project sources. Any template that cannot be loaded or written
+// is an error: the previous implementation skipped missing templates
+// at debug level and still reported all of them injected, so a build
+// could claim Guardian protection it did not contain.
+func (uc *BuildProjectUseCase) injectSecurityTemplates(project *entity.Project, projPath string) error {
 	securityDir := filepath.Join(projPath, "src", "main", "kotlin",
 		strings.ReplaceAll(project.PackageName, ".", "/"), "security")
 	if err := os.MkdirAll(securityDir, 0o755); err != nil {
-		logger.Debug(fmt.Sprintf("Failed to create security dir: %v", err))
-		return
+		return fmt.Errorf("failed to create security directory %s: %w", securityDir, err)
 	}
 
-	// List of security templates to inject
-	securityTemplates := []string{
-		"GuardianBridge.kt.tmpl",
-		"RASPSecurityModule.kt.tmpl",
-		"CertificatePinner.kt.tmpl",
-		"IntegrityVerifier.kt.tmpl",
-		"StringObfuscator.kt.tmpl",
-	}
-
+	injected := 0
 	for _, tmpl := range securityTemplates {
-		tmplPath := filepath.Join(uc.cfg.TAMKHome, "templates", "security", "kotlin", tmpl)
-		tmplContent, err := os.ReadFile(tmplPath)
+		data, override, err := bundled.Load(uc.cfg.TAMKHome, "security/kotlin", tmpl)
 		if err != nil {
-			logger.Debug(fmt.Sprintf("Security template not found: %s", tmpl))
-			continue
+			return fmt.Errorf("guardian security template %s: %w", tmpl, err)
 		}
-
-		// Replace package placeholder
-		content := strings.ReplaceAll(string(tmplContent), "{{PACKAGE}}", project.PackageName)
-
-		// Write to security directory
-		outName := strings.Replace(tmpl, ".tmpl", "", 1)
+		if override != "" {
+			logger.Debug(fmt.Sprintf("Using security template override %s", override))
+		}
+		content := strings.ReplaceAll(string(data), "{{PACKAGE}}", project.PackageName)
+		outName := strings.TrimSuffix(tmpl, ".tmpl")
 		if err := os.WriteFile(filepath.Join(securityDir, outName), []byte(content), 0o644); err != nil {
-			logger.Debug(fmt.Sprintf("Failed to write security template %s: %v", outName, err))
+			return fmt.Errorf("failed to write security template %s: %w", outName, err)
 		}
+		injected++
 	}
 
-	logger.Debug(fmt.Sprintf("Security templates injected to %s: %d templates", securityDir, len(securityTemplates)))
+	logger.Info(fmt.Sprintf("Guardian security templates injected to %s: %d templates", securityDir, injected))
+	return nil
 }
 
 func (uc *BuildProjectUseCase) execute(cmd *exec.Cmd) error {

@@ -2,7 +2,10 @@
 
 APP_NAME = tamk
 BIN_DIR = bin
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+# git describe stamps tags with a leading "v" (v1.0.0-55-g7f7cdd3);
+# the stored version never carries it, so display code adding its own
+# "v" cannot produce "vv1.0.0-55-g7f7cdd3".
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo "dev")
 COMMIT ?= $(shell git log -1 --format=%h 2>/dev/null || echo "unknown")
 DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS = -ldflags="-X 'github.com/TheKingDevs/tamk/internal/config.Version=$(VERSION)' -X 'github.com/TheKingDevs/tamk/internal/config.Commit=$(COMMIT)' -X 'github.com/TheKingDevs/tamk/internal/config.Date=$(DATE)'"

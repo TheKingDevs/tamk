@@ -16,5 +16,8 @@ type UpdateInfo struct {
 	Level          UpdateLevel
 	ReleaseNotes   string
 	DownloadURL    string
-	ReleaseDate    string
+	// ChecksumURL is the SHA256SUMS.txt asset of the same release,
+	// when the release publishes one.
+	ChecksumURL string
+	ReleaseDate string
 }

@@ -35,33 +35,15 @@ func NewTemplateRepository(cfg *config.Config) *TemplateRepository {
 }
 
 func (r *TemplateRepository) LoadTemplateForType(ctx context.Context, projectType, name string) (string, error) {
-	if err := bundled.ValidatePath(projectType); err != nil {
-		return "", fmt.Errorf("invalid template type: %w", err)
-	}
 	if !strings.HasSuffix(name, ".tmpl") {
 		name += ".tmpl"
 	}
-	if err := bundled.ValidatePath(name); err != nil {
-		return "", fmt.Errorf("invalid template name: %w", err)
-	}
-
-	override := filepath.Join(r.cfg.TAMKHome, "templates",
-		filepath.FromSlash(projectType), filepath.FromSlash(name))
-	data, err := os.ReadFile(override) // #nosec G304 -- override path is built from the validated type/name under the user's own TAMK_HOME
-	switch {
-	case err == nil:
-		logger.Debug(fmt.Sprintf("Using template override %s", override))
-		return string(data), nil
-	case os.IsNotExist(err):
-		// No override: fall through to the embedded template.
-	default:
-		return "", fmt.Errorf("template override %s exists but cannot be read: %w", override, err)
-	}
-
-	data, err = bundled.Template(projectType, name)
+	data, override, err := bundled.Load(r.cfg.TAMKHome, projectType, name)
 	if err != nil {
-		return "", fmt.Errorf("required template %s/%s not found (no override at %s and none embedded in this binary): %w",
-			projectType, name, override, err)
+		return "", err
+	}
+	if override != "" {
+		logger.Debug(fmt.Sprintf("Using template override %s", override))
 	}
 	return string(data), nil
 }

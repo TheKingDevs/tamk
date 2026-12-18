@@ -2,56 +2,113 @@ package usecase
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	repo "github.com/TheKingDevs/tamk/internal/repository"
 )
 
-func TestUpdateUseCase_DetectUpdateMethod_Git(t *testing.T) {
-	tmpDir := t.TempDir()
-	gitDir := filepath.Join(tmpDir, ".git")
-	if err := os.Mkdir(gitDir, 0o755); err != nil {
-		t.Fatalf("failed to create .git dir: %v", err)
-	}
-
-	cfg := config.New()
-	cfg.TAMKHome = tmpDir
-	updateRepo := repo.NewUpdateRepository()
-	uc := NewUpdateUseCase(cfg, updateRepo)
-
-	method := uc.detectUpdateMethod()
-	if method != "git" {
-		t.Errorf("detectUpdateMethod() = %q, want %q", method, "git")
-	}
-}
-
-func TestUpdateUseCase_DetectUpdateMethod_Go(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	cfg := config.New()
-	cfg.TAMKHome = tmpDir
-	updateRepo := repo.NewUpdateRepository()
-	uc := NewUpdateUseCase(cfg, updateRepo)
-
-	method := uc.detectUpdateMethod()
-	if method != "go" {
-		t.Errorf("detectUpdateMethod() = %q, want %q", method, "go")
-	}
-}
-
 func TestUpdateUseCase_Install_NilInfo(t *testing.T) {
 	cfg := config.New()
-	updateRepo := repo.NewUpdateRepository()
-	uc := NewUpdateUseCase(cfg, updateRepo)
-
+	uc := NewUpdateUseCase(cfg, repo.NewUpdateRepository())
 	err := uc.Install(context.Background(), nil)
-	if err == nil {
-		t.Error("Install(nil) should return error, got nil")
+	if err == nil || err.Error() != "no update info provided" {
+		t.Errorf("Install(nil) error = %v, want \"no update info provided\"", err)
 	}
-	if err.Error() != "no update info provided" {
-		t.Errorf("Install(nil) error = %q, want %q", err.Error(), "no update info provided")
+}
+
+// A release without a binary for this platform is an error, never a
+// fallback to another platform's asset or a source checkout.
+func TestUpdateUseCase_Install_NoAssetForPlatform(t *testing.T) {
+	cfg := config.New()
+	uc := NewUpdateUseCase(cfg, repo.NewUpdateRepository())
+	err := uc.Install(context.Background(), &entity.UpdateInfo{LatestVersion: "9.9.9"})
+	if err == nil || !strings.Contains(err.Error(), runtime.GOOS+"/"+runtime.GOARCH) {
+		t.Errorf("Install without asset error = %v, want platform named", err)
+	}
+}
+
+type fakeUpdateRepo struct {
+	download func(ctx context.Context, url, dest string) error
+	fetch    func(ctx context.Context, url string) (string, error)
+}
+
+func (f *fakeUpdateRepo) CheckForUpdates(ctx context.Context, current string) (*entity.UpdateInfo, error) {
+	return nil, nil
+}
+func (f *fakeUpdateRepo) DetectUpdateLevel(latest, current, notes string) entity.UpdateLevel {
+	return entity.UpdateLevelOptional
+}
+func (f *fakeUpdateRepo) DownloadUpdate(ctx context.Context, url, dest string) error {
+	return f.download(ctx, url, dest)
+}
+func (f *fakeUpdateRepo) FetchText(ctx context.Context, url string) (string, error) {
+	return f.fetch(ctx, url)
+}
+func (f *fakeUpdateRepo) GetCachePath() string { return "" }
+func (f *fakeUpdateRepo) ClearCache() error    { return nil }
+
+// The checksum gate: a staged binary whose hash is not the published
+// one is refused before it can replace the working executable.
+func TestVerifyChecksum(t *testing.T) {
+	cfg := config.New()
+	staging := filepath.Join(t.TempDir(), "tamk-new")
+	content := []byte("fake binary")
+	if err := os.WriteFile(staging, content, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	asset := "tamk-" + runtime.GOOS + "-" + runtime.GOARCH
+	info := &entity.UpdateInfo{
+		DownloadURL: "https://github.com/TheKingDevs/tamk/releases/download/v9.9.9/" + asset,
+		ChecksumURL: "https://github.com/TheKingDevs/tamk/releases/download/v9.9.9/SHA256SUMS.txt",
+	}
+
+	good := NewUpdateUseCase(cfg, &fakeUpdateRepo{fetch: func(ctx context.Context, url string) (string, error) {
+		return fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), asset), nil
+	}})
+	if err := good.verifyChecksum(context.Background(), info, staging); err != nil {
+		t.Errorf("matching checksum rejected: %v", err)
+	}
+
+	bad := NewUpdateUseCase(cfg, &fakeUpdateRepo{fetch: func(ctx context.Context, url string) (string, error) {
+		return fmt.Sprintf("%s  %s\n", strings.Repeat("0", 64), asset), nil
+	}})
+	if err := bad.verifyChecksum(context.Background(), info, staging); err == nil {
+		t.Error("mismatched checksum accepted")
+	}
+
+	missing := NewUpdateUseCase(cfg, &fakeUpdateRepo{fetch: func(ctx context.Context, url string) (string, error) {
+		return fmt.Sprintf("%s  other-asset\n", hex.EncodeToString(sum[:])), nil
+	}})
+	if err := missing.verifyChecksum(context.Background(), info, staging); err == nil {
+		t.Error("checksum file without this asset accepted")
+	}
+}
+
+func TestSwapExecutable(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "tamk")
+	staging := filepath.Join(dir, ".tamk-update-new")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staging, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := swapExecutable(staging, exe); err != nil {
+		t.Fatalf("swapExecutable: %v", err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil || string(data) != "new" {
+		t.Errorf("executable after swap = %q, %v; want new", data, err)
 	}
 }

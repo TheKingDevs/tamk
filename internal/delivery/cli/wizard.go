@@ -106,7 +106,7 @@ func showBanner() {
 		fmt.Println(art)
 	} else {
 		fmt.Println(center(logger.AnsiCyan+"  ╔══════════════════════════════╗"+logger.AnsiReset, w))
-		fmt.Println(center(logger.AnsiCyan+"  ║     T.A.M.K v"+config.Version+"     ║"+logger.AnsiReset, w))
+		fmt.Println(center(logger.AnsiCyan+"  ║     T.A.M.K v"+config.DisplayVersion()+"     ║"+logger.AnsiReset, w))
 		fmt.Println(center(logger.AnsiCyan+"  ╚══════════════════════════════╝"+logger.AnsiReset, w))
 	}
 	fmt.Println()

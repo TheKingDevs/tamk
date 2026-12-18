@@ -55,7 +55,7 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		Use:           "tamk",
 		Short:         "Termux APK Manager Kit — build Android APKs from any platform",
-		Long:          `T.A.M.K (Termux APK Manager Kit) v` + config.Version + ` — Professional automation framework for native Android app development.`,
+		Long:          `T.A.M.K (Termux APK Manager Kit) v` + config.DisplayVersion() + ` — Professional automation framework for native Android app development.`,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			logger.Init(verbose)
 		},
@@ -338,7 +338,7 @@ func newVersionCmd() *cobra.Command {
 		Short: "Show version information",
 		Run: func(cmd *cobra.Command, args []string) {
 			cfg := config.New()
-			fmt.Printf("T.A.M.K v%s\n", config.Version)
+			fmt.Printf("T.A.M.K v%s\n", config.DisplayVersion())
 			fmt.Printf("Environment: %s\n", cfg.Env)
 			fmt.Printf("TAMK Home: %s\n", cfg.TAMKHome)
 		},

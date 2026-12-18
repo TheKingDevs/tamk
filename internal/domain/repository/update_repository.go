@@ -12,6 +12,7 @@ type UpdateRepository interface {
 	CheckForUpdates(ctx context.Context, currentVersion string) (*entity.UpdateInfo, error)
 	DetectUpdateLevel(latestVersion, currentVersion, releaseNotes string) entity.UpdateLevel
 	DownloadUpdate(ctx context.Context, url, destPath string) error
+	FetchText(ctx context.Context, url string) (string, error)
 	GetCachePath() string
 	ClearCache() error
 }
