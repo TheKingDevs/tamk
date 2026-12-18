@@ -1,7 +1,6 @@
 package usecase
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,9 +8,9 @@ import (
 )
 
 func TestValidateRegistryAARAndHosts(t *testing.T) {
-	reg := defaultLibraryRegistry()
-	if err := validateRegistry(reg); err != nil {
-		t.Fatalf("default registry invalid: %v", err)
+	reg, err := defaultLibraryRegistry()
+	if err != nil {
+		t.Fatalf("embedded catalog invalid: %v", err)
 	}
 	// Compose entries are AARs from Google Maven.
 	for _, key := range []string{"activity-compose", "compose-material3", "compose-ui", "compose-foundation", "lifecycle-runtime-ktx"} {
@@ -90,37 +89,5 @@ func TestSkipMavenCoordinate(t *testing.T) {
 	}
 	if skipMavenCoordinate(mavenCoordinate{Group: "org.jetbrains.kotlinx", Artifact: "kotlinx-coroutines-core-jvm", Version: "1.9.0"}) {
 		t.Error("coroutines must not be skipped")
-	}
-}
-
-// The shipped catalog and the embedded default registry must agree:
-// a fresh TAMK_HOME gets the default, an installed one reads the file.
-func TestShippedCatalogMatchesDefaultRegistry(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "libs", "libraries.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var shipped LibraryRegistry
-	if err := json.Unmarshal(data, &shipped); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateRegistry(&shipped); err != nil {
-		t.Fatalf("shipped catalog invalid: %v", err)
-	}
-	def := defaultLibraryRegistry()
-	if len(shipped.Libraries) != len(def.Libraries) {
-		t.Fatalf("shipped catalog has %d libraries, default registry %d", len(shipped.Libraries), len(def.Libraries))
-	}
-	for key, lib := range def.Libraries {
-		other, ok := shipped.Libraries[key]
-		if !ok {
-			t.Errorf("shipped catalog missing %q", key)
-			continue
-		}
-		if other.Group != lib.Group || other.Artifact != lib.Artifact ||
-			other.Version != lib.Version || other.Jar != lib.Jar ||
-			other.Packaging != lib.Packaging || other.URL != lib.URL {
-			t.Errorf("catalog entry %q differs:\n shipped %+v\n default %+v", key, other, lib)
-		}
 	}
 }

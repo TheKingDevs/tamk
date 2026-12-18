@@ -65,8 +65,11 @@ type Config struct {
 	// SDKPath is the path to android.jar.
 	SDKPath string
 
-	// ToolsDir is the persistent directory for extracted tools.
-	// Defaults to $TAMK_HOME/tools/{os}
+	// ToolsDir is the persistent directory for extracted and
+	// downloaded tools. Callers derive it from config.Config
+	// (cfg.ToolsDir, under TAMKHome); the manager never re-derives a
+	// state root of its own, so tools and the rest of the state can
+	// never end up in two different places.
 	ToolsDir string
 
 	// UseEmbedded forces use of embedded tools even if system tools exist.
@@ -76,24 +79,13 @@ type Config struct {
 // New creates a new ToolManager for the current platform.
 func New(cfg Config) ToolManager {
 	if cfg.ToolsDir == "" {
-		home := config.HomeDir()
-		tamkHome := os.Getenv("TAMK_HOME")
-		if tamkHome == "" {
-			tamkHome = filepath.Join(home, ".tamk")
-		}
-		cfg.ToolsDir = filepath.Join(tamkHome, "tools", runtime.GOOS)
+		panic("tools.New: ToolsDir is required; pass config.Config.ToolsDir so tool state shares the TAMKHome root")
 	}
 
 	if runtime.GOOS == "windows" || cfg.UseEmbedded {
 		return newEmbeddedManager(cfg)
 	}
 	return newSystemManager(cfg)
-}
-
-// NewForced creates a ToolManager that always uses embedded tools.
-func NewForced(cfg Config) ToolManager {
-	cfg.UseEmbedded = true
-	return newEmbeddedManager(cfg)
 }
 
 // findTool searches for a tool in PATH and common locations.
@@ -115,15 +107,11 @@ func findTool(name string) (string, error) {
 	// locations below do not exist there, and a linux/arm64 build running
 	// in Termux must find them just like the android/arm64 build does.
 	if prefix := config.TermuxPrefix(); prefix != "" {
-		candidates = append(candidates,
-			filepath.Join(prefix, "bin", name),
-			filepath.Join(prefix, "opt", "tamk", "bin", name),
-		)
+		candidates = append(candidates, filepath.Join(prefix, "bin", name))
 	}
 	candidates = append(candidates,
 		filepath.Join(home, ".local", "bin", name),
 		filepath.Join("/usr", "local", "bin", name),
-		filepath.Join("/opt", "tamk", "bin", name),
 	)
 
 	for _, c := range candidates {

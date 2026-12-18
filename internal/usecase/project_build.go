@@ -274,8 +274,9 @@ func NewBuildProjectUseCase(
 	projRepo repository.ProjectRepository,
 ) *BuildProjectUseCase {
 	toolMgr := tools.New(tools.Config{
-		DevDir:  cfg.DevDir,
-		SDKPath: cfg.SDKPath,
+		DevDir:   cfg.DevDir,
+		SDKPath:  cfg.SDKPath,
+		ToolsDir: cfg.ToolsDir,
 	})
 
 	return &BuildProjectUseCase{

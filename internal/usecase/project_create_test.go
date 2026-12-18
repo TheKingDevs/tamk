@@ -16,6 +16,7 @@ import (
 
 func TestCreateProjectUseCase_ConsoleProject(t *testing.T) {
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
 	projRepo := repoFS.NewProjectRepository()
 	tmplRepo := repoFS.NewTemplateRepository(cfg)
@@ -57,6 +58,7 @@ func TestCreateProjectUseCase_WebAppInternal(t *testing.T) {
 		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
 	}
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
 	projRepo := repoFS.NewProjectRepository()
 	tmplRepo := repoFS.NewTemplateRepository(cfg)
@@ -79,13 +81,14 @@ func TestCreateProjectUseCase_WebAppInternal(t *testing.T) {
 	}
 
 	androidManifest := filepath.Join(output.ProjectPath, "AndroidManifest.xml")
-	if _, err := os.Stat(androidManifest); os.IsNotExist(err) {
-		t.Log("AndroidManifest.xml not created (templates may not exist in test environment)")
+	if _, err := os.Stat(androidManifest); err != nil {
+		t.Fatalf("AndroidManifest.xml not created from embedded templates: %v", err)
 	}
 }
 
 func TestCreateProjectUseCase_Duplicate(t *testing.T) {
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
 	projRepo := repoFS.NewProjectRepository()
 	tmplRepo := repoFS.NewTemplateRepository(cfg)
@@ -114,6 +117,7 @@ func TestCreateProjectUseCase_Duplicate(t *testing.T) {
 
 func TestCreateProjectUseCase_RejectsTraversalName(t *testing.T) {
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	for _, name := range []string{"../../victim", "..", "a/b", "a b", ".hidden"} {
@@ -127,6 +131,7 @@ func TestCreateProjectUseCase_RejectsTraversalName(t *testing.T) {
 
 func TestCreateProjectUseCase_RefusesNonEmptyDestination(t *testing.T) {
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
 	existing := filepath.Join(cfg.ProjectDir, "Existing")
 	if err := os.MkdirAll(existing, 0o755); err != nil {
@@ -149,6 +154,7 @@ func TestCreateProjectUseCase_RefusesNonEmptyDestination(t *testing.T) {
 
 func TestCreateProjectUseCase_RejectsInvalidVersionAndURL(t *testing.T) {
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
@@ -169,12 +175,8 @@ func TestCreateProjectUseCase_ComposeProject(t *testing.T) {
 		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
 	}
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.TAMKHome = repoRoot
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	output, err := uc.Execute(context.Background(), CreateProjectInput{
 		Name: "ComposeApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
@@ -216,6 +218,7 @@ func TestCreateProjectUseCase_ComposeProject(t *testing.T) {
 
 func TestCreateProjectUseCase_ComposeWrongTypeAndFramework(t *testing.T) {
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
@@ -234,6 +237,7 @@ func TestCreateProjectUseCase_ComposeWrongTypeAndFramework(t *testing.T) {
 
 func TestCreateProjectUseCase_ConsoleGetsNoKeystore(t *testing.T) {
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	output, err := uc.Execute(context.Background(), CreateProjectInput{
@@ -255,12 +259,8 @@ func TestCreateProjectUseCase_UIAPKManifestSDK(t *testing.T) {
 		t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
 	}
 	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
 	cfg.ProjectDir = t.TempDir()
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.TAMKHome = repoRoot
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	output, err := uc.Execute(context.Background(), CreateProjectInput{
 		Name: "SdkApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",

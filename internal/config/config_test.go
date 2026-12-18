@@ -1,0 +1,108 @@
+package config
+
+import (
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+// The state root is $HOME/.tamk no matter where the executable was
+// installed. Deriving it from the executable path pointed state at
+// $PREFIX or /usr/local for a globally installed binary.
+func TestTAMKHomeDefaultIsHomeDotTamk(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserHomeDir uses USERPROFILE on Windows, not HOME")
+	}
+	scrubEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	cfg := New()
+	if want := filepath.Join(home, ".tamk"); cfg.TAMKHome != want {
+		t.Errorf("TAMKHome = %q, want %q", cfg.TAMKHome, want)
+	}
+	if want := filepath.Join(home, ".tamk", "tools", runtime.GOOS); cfg.ToolsDir != want {
+		t.Errorf("ToolsDir = %q, want %q", cfg.ToolsDir, want)
+	}
+	if want := filepath.Join(home, ".tamk", "development"); cfg.DevDir != want {
+		t.Errorf("DevDir = %q, want %q", cfg.DevDir, want)
+	}
+}
+
+func TestTAMKHomeEnvOverride(t *testing.T) {
+	scrubEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	custom := filepath.Join(t.TempDir(), "state")
+	t.Setenv("TAMK_HOME", custom)
+
+	cfg := New()
+	if cfg.TAMKHome != custom {
+		t.Errorf("TAMKHome = %q, want override %q", cfg.TAMKHome, custom)
+	}
+	if want := filepath.Join(custom, "tools", runtime.GOOS); cfg.ToolsDir != want {
+		t.Errorf("ToolsDir = %q, want %q", cfg.ToolsDir, want)
+	}
+}
+
+// A TAMK_HOME that would scatter state across the filesystem root or
+// shared storage is ignored in favor of the default.
+func TestTAMKHomeInvalidValuesIgnored(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("path semantics differ on Windows")
+	}
+	scrubEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	prefix := filepath.Join(t.TempDir(), "data", "data", "com.termux", "files", "usr")
+	t.Setenv("PREFIX", prefix)
+	t.Setenv("TERMUX_VERSION", "0.118.0")
+
+	for _, bad := range []string{"/", "/sdcard", "/sdcard/tamk", "."} {
+		t.Setenv("TAMK_HOME", bad)
+		if cfg := New(); cfg.TAMKHome != filepath.Join(home, ".tamk") {
+			t.Errorf("TAMK_HOME=%q: TAMKHome = %q, want default under HOME", bad, cfg.TAMKHome)
+		}
+	}
+}
+
+// Inside Termux, a HOME pointing at shared storage is never trusted:
+// /sdcard cannot hold executable private state. The home is
+// reconstructed from $PREFIX instead.
+func TestHomeDirRejectsSdcardInTermux(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserHomeDir uses USERPROFILE on Windows, not HOME")
+	}
+	scrubEnv(t)
+	prefix := filepath.Join(t.TempDir(), "data", "data", "com.termux", "files", "usr")
+	t.Setenv("PREFIX", prefix)
+	t.Setenv("TERMUX_VERSION", "0.118.0")
+	t.Setenv("HOME", "/sdcard")
+
+	want := filepath.Join(filepath.Dir(prefix), "home")
+	if got := HomeDir(); got != want {
+		t.Errorf("HomeDir = %q, want reconstructed %q", got, want)
+	}
+	if cfg := New(); cfg.TAMKHome != filepath.Join(want, ".tamk") {
+		t.Errorf("TAMKHome = %q, want %q", cfg.TAMKHome, filepath.Join(want, ".tamk"))
+	}
+}
+
+// A version stamped with a leading "v" must never render doubled.
+func TestDisplayVersionNeverDoublesV(t *testing.T) {
+	orig := Version
+	t.Cleanup(func() { Version = orig })
+	for _, tc := range []struct{ stamped, want string }{
+		{"1.0.0", "1.0.0"},
+		{"v1.0.0", "1.0.0"},
+		{"v1.0.0-55-g7f7cdd3", "1.0.0-55-g7f7cdd3"},
+		{"1.0.0-55-g7f7cdd3", "1.0.0-55-g7f7cdd3"},
+	} {
+		Version = tc.stamped
+		if got := DisplayVersion(); got != tc.want {
+			t.Errorf("DisplayVersion with Version=%q = %q, want %q", tc.stamped, got, tc.want)
+		}
+		if cfg := New(); cfg.Version != tc.want {
+			t.Errorf("Config.Version with Version=%q = %q, want %q", tc.stamped, cfg.Version, tc.want)
+		}
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/TheKingDevs/tamk/internal/bundled"
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/download"
 	"github.com/TheKingDevs/tamk/pkg/logger"
@@ -85,6 +86,20 @@ func validateRegistry(reg *LibraryRegistry) error {
 	return nil
 }
 
+// loadRegistry resolves the library catalog from exactly two places,
+// in this order:
+//
+//  1. a user override at $TAMK_HOME/libs/libraries.json, when that
+//     file exists;
+//  2. the catalog embedded in the binary (internal/bundled).
+//
+// The embedded catalog is never written to disk. Persisting it (the
+// old behavior) froze the catalog at first run: upgrading only the
+// binary, which is the supported install, could never deliver a newer
+// catalog because the stale persisted copy kept winning. An override
+// that exists but is corrupt or invalid is a hard error naming the
+// file and the way back, never a silent fallback that would hide a
+// broken user edit behind different library versions.
 func (m *LibraryManager) loadRegistry() error {
 	m.mu.RLock()
 	if m.registry != nil {
@@ -101,264 +116,44 @@ func (m *LibraryManager) loadRegistry() error {
 	}
 
 	registryPath := filepath.Join(m.cfg.TAMKHome, "libs", "libraries.json")
-	data, err := os.ReadFile(registryPath)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return fmt.Errorf("failed to load library registry: %w", err)
+	data, err := os.ReadFile(registryPath) // #nosec G304 -- catalog override path is fixed under the user's own TAMK_HOME
+	switch {
+	case err == nil:
+		registry, err := parseRegistry(data)
+		if err != nil {
+			return fmt.Errorf("library catalog override %s is invalid: %w (fix it, or delete the file to use the catalog embedded in this binary)", registryPath, err)
 		}
-		logger.Debug(fmt.Sprintf("libraries.json not found at %s, creating default registry", registryPath))
-		registry := defaultLibraryRegistry()
-		if err := m.persistRegistry(registryPath, registry); err != nil {
-			logger.Warn(fmt.Sprintf("could not persist default library registry: %v", err))
+		logger.Info(fmt.Sprintf("Using library catalog override %s (delete it to use the catalog embedded in this binary)", registryPath))
+		m.registry = registry
+		return nil
+	case os.IsNotExist(err):
+		registry, err := parseRegistry(bundled.LibrariesJSON())
+		if err != nil {
+			return fmt.Errorf("embedded library catalog is invalid: %w", err)
 		}
 		m.registry = registry
 		return nil
+	default:
+		return fmt.Errorf("failed to read library catalog override %s: %w", registryPath, err)
 	}
+}
 
+func parseRegistry(data []byte) (*LibraryRegistry, error) {
 	var registry LibraryRegistry
 	if err := json.Unmarshal(data, &registry); err != nil {
-		return fmt.Errorf("failed to parse library registry: %w", err)
+		return nil, fmt.Errorf("failed to parse library registry: %w", err)
 	}
 	if err := validateRegistry(&registry); err != nil {
-		return err
+		return nil, err
 	}
-
-	m.registry = &registry
-	return nil
+	return &registry, nil
 }
 
-func (m *LibraryManager) persistRegistry(path string, reg *LibraryRegistry) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("failed to create libs directory: %w", err)
-	}
-	data, err := json.MarshalIndent(reg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal registry: %w", err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("failed to write registry: %w", err)
-	}
-	return nil
-}
-
-func defaultLibraryRegistry() *LibraryRegistry {
-	return &LibraryRegistry{
-		Version: "1.1.0",
-		Categories: map[string]string{
-			"kotlin":     "Kotlin",
-			"kotlinx":    "KotlinX",
-			"networking": "Networking",
-			"json":       "JSON",
-			"logging":    "Logging",
-			"utils":      "Utils",
-			"androidx":   "AndroidX",
-		},
-		Libraries: map[string]*LibraryInfo{
-			"kotlin-stdlib": {
-				Name:        "Kotlin Standard Library",
-				Group:       "org.jetbrains.kotlin",
-				Artifact:    "kotlin-stdlib",
-				Version:     "2.5.0",
-				Jar:         "kotlin-stdlib-2.5.0.jar",
-				URL:         "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0.jar",
-				Category:    "kotlin",
-				Description: "Kotlin standard library with core utilities and collections",
-			},
-			"kotlinx-coroutines-core": {
-				Name:         "KotlinX Coroutines Core",
-				Group:        "org.jetbrains.kotlinx",
-				Artifact:     "kotlinx-coroutines-core",
-				Version:      "1.11.0",
-				Jar:          "kotlinx-coroutines-core-1.11.0.jar",
-				URL:          "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/1.11.0/kotlinx-coroutines-core-1.11.0.jar",
-				Category:     "kotlinx",
-				Description:  "Kotlin coroutines core library for async programming",
-				Dependencies: []string{"kotlin-stdlib"},
-			},
-			"kotlinx-coroutines-android": {
-				Name:         "KotlinX Coroutines Android",
-				Group:        "org.jetbrains.kotlinx",
-				Artifact:     "kotlinx-coroutines-android",
-				Version:      "1.11.0",
-				Jar:          "kotlinx-coroutines-android-1.11.0.jar",
-				URL:          "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.11.0/kotlinx-coroutines-android-1.11.0.jar",
-				Category:     "kotlinx",
-				Description:  "Kotlin coroutines Android dispatcher (Main thread)",
-				Dependencies: []string{"kotlinx-coroutines-core"},
-			},
-			"kotlinx-serialization-core": {
-				Name:         "KotlinX Serialization Core",
-				Group:        "org.jetbrains.kotlinx",
-				Artifact:     "kotlinx-serialization-core",
-				Version:      "1.6.3",
-				Jar:          "kotlinx-serialization-core-1.6.3.jar",
-				URL:          "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core/1.6.3/kotlinx-serialization-core-1.6.3.jar",
-				Category:     "kotlinx",
-				Description:  "Kotlin multiplatform serialization framework",
-				Dependencies: []string{"kotlin-stdlib"},
-			},
-			"okhttp3": {
-				Name:        "OkHttp 3",
-				Group:       "com.squareup.okhttp3",
-				Artifact:    "okhttp3",
-				Version:     "4.12.0",
-				Jar:         "okhttp-4.12.0.jar",
-				URL:         "https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar",
-				Category:    "networking",
-				Description: "HTTP/HTTPS client for Android with connection pooling",
-			},
-			"okhttp3-logging": {
-				Name:         "OkHttp 3 Logging Interceptor",
-				Group:        "com.squareup.okhttp3",
-				Artifact:     "okhttp3-logging",
-				Version:      "4.12.0",
-				Jar:          "logging-interceptor-4.12.0.jar",
-				URL:          "https://repo1.maven.org/maven2/com/squareup/okhttp3/logging-interceptor/4.12.0/logging-interceptor-4.12.0.jar",
-				Category:     "networking",
-				Description:  "OkHttp logging interceptor for request/response logging",
-				Dependencies: []string{"okhttp3"},
-			},
-			"retrofit2": {
-				Name:         "Retrofit 2",
-				Group:        "com.squareup.retrofit2",
-				Artifact:     "retrofit2",
-				Version:      "2.11.0",
-				Jar:          "retrofit-2.11.0.jar",
-				URL:          "https://repo1.maven.org/maven2/com/squareup/retrofit2/retrofit/2.11.0/retrofit-2.11.0.jar",
-				Category:     "networking",
-				Description:  "Type-safe HTTP client for Android and Java",
-				Dependencies: []string{"okhttp3"},
-			},
-			"retrofit2-gson": {
-				Name:         "Retrofit 2 Gson Converter",
-				Group:        "com.squareup.retrofit2",
-				Artifact:     "retrofit2-gson",
-				Version:      "2.11.0",
-				Jar:          "converter-gson-2.11.0.jar",
-				URL:          "https://repo1.maven.org/maven2/com/squareup/retrofit2/converter-gson/2.11.0/converter-gson-2.11.0.jar",
-				Category:     "networking",
-				Description:  "Retrofit Gson converter for JSON serialization",
-				Dependencies: []string{"retrofit2", "gson"},
-			},
-			"gson": {
-				Name:        "Gson",
-				Group:       "com.google.code.gson",
-				Artifact:    "gson",
-				Version:     "2.11.0",
-				Jar:         "gson-2.11.0.jar",
-				URL:         "https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar",
-				Category:    "json",
-				Description: "Google JSON library for Java object serialization",
-			},
-			"jackson-databind": {
-				Name:        "Jackson Databind",
-				Group:       "com.fasterxml.jackson.core",
-				Artifact:    "jackson-databind",
-				Version:     "2.17.2",
-				Jar:         "jackson-databind-2.17.2.jar",
-				URL:         "https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-databind/2.17.2/jackson-databind-2.17.2.jar",
-				Category:    "json",
-				Description: "Jackson JSON data binding library",
-			},
-			"slf4j-api": {
-				Name:        "SLF4J API",
-				Group:       "org.slf4j",
-				Artifact:    "slf4j-api",
-				Version:     "2.0.13",
-				Jar:         "slf4j-api-2.0.13.jar",
-				URL:         "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.13/slf4j-api-2.0.13.jar",
-				Category:    "logging",
-				Description: "Simple Logging Facade for Java",
-			},
-			"logback-classic": {
-				Name:         "Logback Classic",
-				Group:        "ch.qos.logback",
-				Artifact:     "logback-classic",
-				Version:      "1.5.6",
-				Jar:          "logback-classic-1.5.6.jar",
-				URL:          "https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.5.6/logback-classic-1.5.6.jar",
-				Category:     "logging",
-				Description:  "Logback classic logging implementation (SLF4J binding)",
-				Dependencies: []string{"slf4j-api"},
-			},
-			"guava": {
-				Name:        "Guava",
-				Group:       "com.google.guava",
-				Artifact:    "guava",
-				Version:     "33.2.1-jre",
-				Jar:         "guava-33.2.1-jre.jar",
-				URL:         "https://repo1.maven.org/maven2/com/google/guava/guava/33.2.1-jre/guava-33.2.1-jre.jar",
-				Category:    "utils",
-				Description: "Google core libraries for Java (collections, caching, primitives)",
-			},
-			"apache-commons-lang3": {
-				Name:        "Apache Commons Lang 3",
-				Group:       "org.apache.commons",
-				Artifact:    "apache-commons-lang3",
-				Version:     "3.14.0",
-				Jar:         "commons-lang3-3.14.0.jar",
-				URL:         "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.14.0/commons-lang3-3.14.0.jar",
-				Category:    "utils",
-				Description: "Apache Commons Lang utility library (string, math, concurrency)",
-			},
-			"activity-compose": {
-				Name:        "Activity Compose",
-				Group:       "androidx.activity",
-				Artifact:    "activity-compose",
-				Version:     "1.13.0",
-				Jar:         "activity-compose-1.13.0.aar",
-				Packaging:   "aar",
-				URL:         "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.0/activity-compose-1.13.0.aar",
-				Category:    "androidx",
-				Description: "ComponentActivity and setContent for Jetpack Compose (transitive dependencies resolved automatically)",
-			},
-			"compose-material3": {
-				Name:        "Compose Material3",
-				Group:       "androidx.compose.material3",
-				Artifact:    "material3",
-				Version:     "1.5.0",
-				Jar:         "material3-android-1.5.0.aar",
-				Packaging:   "aar",
-				URL:         "https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/1.5.0/material3-android-1.5.0.aar",
-				Category:    "androidx",
-				Description: "Material3 components for Jetpack Compose, BOM 2026.12.00 (transitive dependencies resolved automatically)",
-			},
-			"compose-ui": {
-				Name:        "Compose UI",
-				Group:       "androidx.compose.ui",
-				Artifact:    "ui",
-				Version:     "1.13.1",
-				Jar:         "ui-android-1.13.1.aar",
-				Packaging:   "aar",
-				URL:         "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-android/1.13.1/ui-android-1.13.1.aar",
-				Category:    "androidx",
-				Description: "Compose UI toolkit, BOM 2026.12.00 (transitive dependencies resolved automatically)",
-			},
-			"compose-foundation": {
-				Name:        "Compose Foundation",
-				Group:       "androidx.compose.foundation",
-				Artifact:    "foundation",
-				Version:     "1.13.1",
-				Jar:         "foundation-android-1.13.1.aar",
-				Packaging:   "aar",
-				URL:         "https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation-android/1.13.1/foundation-android-1.13.1.aar",
-				Category:    "androidx",
-				Description: "Compose foundation layouts and gestures, BOM 2026.12.00 (transitive dependencies resolved automatically)",
-			},
-			"lifecycle-runtime-ktx": {
-				Name:        "Lifecycle Runtime KTX",
-				Group:       "androidx.lifecycle",
-				Artifact:    "lifecycle-runtime-ktx",
-				Version:     "2.11.1",
-				Jar:         "lifecycle-runtime-ktx-android-2.11.1.aar",
-				Packaging:   "aar",
-				URL:         "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx-android/2.11.1/lifecycle-runtime-ktx-android-2.11.1.aar",
-				Category:    "androidx",
-				Description: "Lifecycle-aware coroutines scopes (transitive dependencies resolved automatically)",
-			},
-		},
-	}
+// defaultLibraryRegistry parses the catalog embedded in the binary.
+// It is the single source for the shipped catalog: there is no second
+// copy of the data in Go code to drift away from the JSON.
+func defaultLibraryRegistry() (*LibraryRegistry, error) {
+	return parseRegistry(bundled.LibrariesJSON())
 }
 
 func (m *LibraryManager) ListLibraries() error {

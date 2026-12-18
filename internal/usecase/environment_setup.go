@@ -38,8 +38,9 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 	// Extract embedded tools
 	logger.Step("Extracting embedded tools...")
 	toolMgr := tools.New(tools.Config{
-		DevDir:  uc.cfg.DevDir,
-		SDKPath: uc.cfg.SDKPath,
+		DevDir:   uc.cfg.DevDir,
+		SDKPath:  uc.cfg.SDKPath,
+		ToolsDir: uc.cfg.ToolsDir,
 	})
 	logger.Info(fmt.Sprintf("Tools dir: %s", toolMgr.ToolsDir()))
 	// Downloading the build tools is the point of setup on a clean
@@ -88,8 +89,9 @@ func (uc *SetupEnvironmentUseCase) VerifyEnvironment() bool {
 	}
 
 	toolMgr := tools.New(tools.Config{
-		DevDir:  uc.cfg.DevDir,
-		SDKPath: uc.cfg.SDKPath,
+		DevDir:   uc.cfg.DevDir,
+		SDKPath:  uc.cfg.SDKPath,
+		ToolsDir: uc.cfg.ToolsDir,
 	})
 	ctx := context.Background()
 	resolvers := map[string]func(context.Context) (string, error){
