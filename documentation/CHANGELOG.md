@@ -40,6 +40,12 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Changed
 
+- **One logo source**: `assets/logo.ascii` is now the only logo
+  asset. The duplicate installer copy is gone; the binary banner and
+  the four shell installers all draw the same art from that one
+  file (the standalone scripts embed a copy a test keeps
+  byte-identical), told apart by caption only.
+
 - **Author is now Company**: the wizard asks for the company
   responsible, the package is `com.<company>.<project>`, the flag is
   `--company`/`-c` (`--author` remains a deprecated alias), and

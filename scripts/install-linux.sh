@@ -43,7 +43,7 @@ if [ ! -t 1 ] || [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = "dumb" ]; then
 fi
 
 # --- Installer logo -------------------------------------------------------
-# Art source: assets/logo-installer.ascii in the repository (Android head +
+# Art source: assets/logo.ascii in the repository (Android head +
 # antennas + wordmark). Installers run standalone, outside the
 # repo, so the art is embedded here between the heredoc markers; a
 # test extracts it, strips the "|" robot-boundary marker and fails

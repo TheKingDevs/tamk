@@ -75,69 +75,16 @@ func TestParseLogoRejectsMalformed(t *testing.T) {
 	}
 }
 
-// The installer logo is the same v2 identity as the product logo
-// (Android head with antennas + wordmark); the caption tells the
-// installer apart, not different art.
-func TestInstallerLogoVariants(t *testing.T) {
-	onDisk, err := os.ReadFile("logo-installer.ascii")
-	if err != nil {
-		t.Fatalf("read logo-installer.ascii: %v", err)
-	}
-	if string(onDisk) != installerLogoASCII {
-		t.Error("embedded installer logo differs from logo-installer.ascii on disk")
-	}
-	if strings.Contains(installerLogoASCII, "\x1b") {
-		t.Error("logo-installer.ascii must stay plain text without escape codes")
-	}
-	full, compact, err := InstallerLogo()
-	if err != nil {
-		t.Fatalf("InstallerLogo: %v", err)
-	}
-	if full.Width != 58 || len(full.Lines) != 9 || full.RobotWidth != 24 {
-		t.Errorf("full = %d cols x %d lines, robot %d; want 58x9, robot 24",
-			full.Width, len(full.Lines), full.RobotWidth)
-	}
-	if compact.Width != 37 || len(compact.Lines) != 8 || compact.RobotWidth != 12 {
-		t.Errorf("compact = %d cols x %d lines, robot %d; want 37x8, robot 12",
-			compact.Width, len(compact.Lines), compact.RobotWidth)
-	}
-	// Same art as the product logo, line for line.
-	logoFull, logoCompact, err := Logo()
+// The shell installers embed the logo art between heredoc markers
+// because they run standalone outside the repo. Extract those
+// blocks, strip the "|" robot-boundary marker, and require byte
+// equality with logo.ascii, the single source — the copies can
+// never drift silently, and the installer is told apart by its
+// caption, not by different art.
+func TestInstallerScriptsEmbedSameArt(t *testing.T) {
+	full, compact, err := Logo()
 	if err != nil {
 		t.Fatalf("Logo: %v", err)
-	}
-	if strings.Join(full.Lines, "\n") != strings.Join(logoFull.Lines, "\n") ||
-		strings.Join(compact.Lines, "\n") != strings.Join(logoCompact.Lines, "\n") {
-		t.Error("installer art differs from the product logo art")
-	}
-	for name, variant := range map[string]LogoVariant{"full": full, "compact": compact} {
-		for i, line := range variant.Lines {
-			runes := []rune(line)
-			if len(runes) <= variant.RobotWidth {
-				continue
-			}
-			for col := variant.RobotWidth; col < variant.RobotWidth+2 && col < len(runes); col++ {
-				if runes[col] != ' ' {
-					t.Errorf("%s line %d: column %d = %q, want gap space", name, i, col, runes[col])
-				}
-			}
-		}
-		// Caption may sit one row past the art (below it), never further.
-		if variant.CaptionRow > len(variant.Lines) {
-			t.Errorf("%s caption row %d outside %d art lines", name, variant.CaptionRow, len(variant.Lines))
-		}
-	}
-}
-
-// The shell installers embed the installer art between heredoc
-// markers because they run standalone outside the repo. Extract
-// those blocks, strip the "|" robot-boundary marker, and require
-// byte equality with this asset file — the copies can never drift
-// silently.
-func TestInstallerScriptsEmbedSameArt(t *testing.T) {
-	full, compact, err := InstallerLogo()
-	if err != nil {
-		t.Fatalf("InstallerLogo: %v", err)
 	}
 	scripts := []string{
 		"../setup-install.sh",
