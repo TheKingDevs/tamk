@@ -4,6 +4,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"net/url"
 	"os"
@@ -47,6 +48,10 @@ type CreateProjectInput struct {
 	WebURL      string
 	WebMode     entity.WebContentMode
 	UIFramework entity.UIFramework
+	// IconImage, when set, replaces the template launcher artwork
+	// with a generated adaptive icon set (local file or site
+	// favicon). Console projects have no launcher and reject it.
+	IconImage image.Image
 }
 
 // PreflightKeystore resolves keytool before any question, password
@@ -71,6 +76,14 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	}
 	if input.UIFramework == entity.UIFrameworkCompose && input.Type != entity.ProjectTypeUIAPK {
 		return nil, fmt.Errorf("the compose framework is only available for ui_apk projects")
+	}
+	if input.IconImage != nil {
+		if input.Type == entity.ProjectTypeConsole {
+			return nil, fmt.Errorf("console projects have no launcher icon")
+		}
+		if err := checkIconSize(input.IconImage); err != nil {
+			return nil, err
+		}
 	}
 	// Fields from another engine are dropped, not persisted: a
 	// ui_apk/console project never carries web_url/web_mode, and a
@@ -106,7 +119,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	}
 	if input.WebURL != "" && !strings.HasPrefix(input.WebURL, "file://") {
 		u, err := url.Parse(input.WebURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Host == "" {
 			return nil, fmt.Errorf("invalid web URL %q: must be an http(s) URL", input.WebURL)
 		}
 	}
@@ -243,7 +256,7 @@ func (uc *CreateProjectUseCase) createWebAppStructure(ctx context.Context, proje
 		return err
 	}
 
-	return uc.processMappings(ctx, project, projectPath, mappings, placeholders)
+	return uc.processMappings(ctx, project, projectPath, mappings, placeholders, input.IconImage)
 }
 
 func (uc *CreateProjectUseCase) createUIAPKStructure(ctx context.Context, project *entity.Project, projectPath string, input CreateProjectInput) error {
@@ -275,7 +288,7 @@ func (uc *CreateProjectUseCase) createUIAPKStructure(ctx context.Context, projec
 		return err
 	}
 
-	return uc.processMappings(ctx, project, projectPath, mappings, placeholders)
+	return uc.processMappings(ctx, project, projectPath, mappings, placeholders, input.IconImage)
 }
 
 // processMappings applies template mappings to create project files.
@@ -285,8 +298,12 @@ func (uc *CreateProjectUseCase) processMappings(
 	projectPath string,
 	mappings []entity.TemplateMapping,
 	placeholders map[string]string,
+	iconImage image.Image,
 ) error {
 	for _, m := range mappings {
+		if iconImage != nil && strings.Contains(m.Dest, "ic_launcher") {
+			continue // replaced by the generated icon set below
+		}
 		tmplContent, err := uc.tmplRepo.LoadTemplateForType(ctx, string(project.Type), m.Template)
 		if err != nil {
 			// Every mapping is required, internal assets included:
@@ -307,6 +324,18 @@ func (uc *CreateProjectUseCase) processMappings(
 
 		if err := uc.tmplRepo.WriteTemplate(ctx, projectPath, dest, content); err != nil {
 			return fmt.Errorf("failed to write %s: %w", dest, err)
+		}
+	}
+
+	if iconImage != nil {
+		files, err := GenerateIconFiles(iconImage)
+		if err != nil {
+			return fmt.Errorf("generate launcher icon: %w", err)
+		}
+		for dest, data := range files {
+			if err := uc.tmplRepo.WriteTemplate(ctx, projectPath, dest, string(data)); err != nil {
+				return fmt.Errorf("failed to write %s: %w", dest, err)
+			}
 		}
 	}
 

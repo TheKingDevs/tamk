@@ -94,6 +94,8 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 		webURL    string
 		webMode   string
 		framework string
+		icon      string
+		iconFile  string
 	)
 
 	cmd := &cobra.Command{
@@ -102,7 +104,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 		Long:  `Create a new T.A.M.K project. Run without flags for interactive wizard.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if name != "" && projType != "" && version != "" && author != "" {
-				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, author, webURL, webMode, framework)
+				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, author, webURL, webMode, framework, icon, iconFile)
 			}
 			return createProjectInteractive(cmd.Context(), uc)
 		},
@@ -115,6 +117,8 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	cmd.Flags().StringVar(&webURL, "url", "", "WebApp URL (for webapp type)")
 	cmd.Flags().StringVar(&webMode, "web-mode", "internal", "Web content mode: internal, external")
 	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose")
+	cmd.Flags().StringVar(&icon, "icon", "default", "External WebApp icon: default, site (favicon) or local")
+	cmd.Flags().StringVar(&iconFile, "icon-file", "", "Local icon image for --icon local (PNG, JPEG, WebP or ICO)")
 
 	return cmd
 }

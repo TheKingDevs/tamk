@@ -6,7 +6,35 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Added
+
+- **External WebApp icon choice**: creating an external WebApp now
+  asks which launcher icon it gets — the site's own icon, a local
+  image file, or the default artwork (`--icon site|local|default`
+  and `--icon-file` on the flags path). The site icon is the largest
+  usable one the site declares (HTML `link rel=icon` /
+  `apple-touch-icon`, the web app manifest, then `/favicon.ico`),
+  fetched under strict limits: the project URL's scheme is the floor
+  (https never downgrades, http may upgrade), redirects are capped,
+  non-public addresses are refused, downloads are size- and
+  time-bounded, and the payload is decoded as an image, never
+  executed. PNG, JPEG, WebP and ICO decode; SVG is rejected rather
+  than rasterized. Any failure falls back to the default artwork
+  with a warning, and the outcome is shown on the success screen.
+  The chosen image becomes a full adaptive icon set (foreground at
+  every density inside the safe zone, background sampled from the
+  image, round and pre-API 26 fallbacks).
+
 ### Changed
+
+- **Wizard stages on a clean screen**: after the project details,
+  the wizard clears the terminal and shows only the engine question;
+  the framework/web/icon, keystore password and success stages each
+  stand alone the same way. Validation errors never clear: the
+  error stays above the re-asked field until the answer is valid.
+  Clearing happens only on a real terminal (`TERM=dumb` excluded);
+  pipes, logs and CI receive no escape sequences, and menus/errors
+  are plain there too.
 
 - **Launcher artwork per template**: the vector launcher icons are
   replaced by raster artwork drawn for each template — a bell with a
