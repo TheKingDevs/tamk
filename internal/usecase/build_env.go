@@ -43,8 +43,21 @@ func isComposeProject(project *entity.Project, projectPath string) bool {
 	return project.UIFramework == entity.UIFrameworkCompose || projectUsesCompose(projectPath)
 }
 
+// requiredCompileSDK is the android.jar level a build must compile
+// against: at least the project's targetSdk (manifest attributes such
+// as dataExtractionRules only exist in platform jars at or above the
+// level that introduced them), and higher when libraries require it.
+func requiredCompileSDK(project *entity.Project, compose bool) int {
+	sdk := project.TargetSDK
+	if compose && composeCompileSDK > sdk {
+		sdk = composeCompileSDK
+	}
+	return sdk
+}
+
 func (uc *BuildProjectUseCase) prepareBuildEnvironment(ctx context.Context, project *entity.Project, projectPath string) (*buildEnvironment, error) {
-	env := &buildEnvironment{compose: isComposeProject(project, projectPath)}
+	compose := isComposeProject(project, projectPath)
+	env := &buildEnvironment{compose: compose, sdkAPI: requiredCompileSDK(project, compose)}
 	libMgr := NewLibraryManager(uc.cfg)
 
 	graphFiles := map[string]bool{}
@@ -54,7 +67,6 @@ func (uc *BuildProjectUseCase) prepareBuildEnvironment(ctx context.Context, proj
 			return nil, fmt.Errorf("prepare Compose libraries: %w", err)
 		}
 		env.artifacts = artifacts
-		env.sdkAPI = composeCompileSDK
 		for _, artifact := range artifacts {
 			path := artifactCachePath(uc.cfg, artifact)
 			env.allFiles = append(env.allFiles, path)
