@@ -68,14 +68,17 @@ object IntegrityVerifier {
                 )
             }
 
+            // signingInfo and the legacy signatures array are both
+            // nullable in current SDK stubs; a missing signer list
+            // means verification fails, not a crash or a pass.
             val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                packageInfo.signingInfo.apkContentsSigners
+                packageInfo.signingInfo?.apkContentsSigners
             } else {
                 @Suppress("DEPRECATION")
                 packageInfo.signatures
             }
 
-            for (signature in signatures) {
+            for (signature in signatures.orEmpty()) {
                 val digest = MessageDigest.getInstance("SHA-256")
                 val hash = digest.digest(signature.toByteArray())
                     .joinToString("") { "%02x".format(it) }
