@@ -13,7 +13,7 @@ Código-fonte completo de todos os templates em `internal/bundled/templates/weba
     android:versionCode="1"
     android:versionName="{{VERSION}}">
 
-    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30" />
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

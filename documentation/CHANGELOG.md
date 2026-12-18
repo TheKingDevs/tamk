@@ -42,6 +42,15 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Project config carries only its own engine's fields, and SDK
+  levels are aligned**: `tamk.config` for ui_apk/console projects no
+  longer contains `web_url`/`web_mode`, webapp/console configs no
+  longer contain `ui_framework`, and configs written by older
+  versions are cleaned on load instead of breaking builds. Every
+  Android template (XML, Compose, WebApp) now starts at
+  minSdk 24 / targetSdk 36; previously XML/WebApp started at the
+  stale 21/30 while Compose started at 24/36.
+
 - **Build tools resolve on Termux instead of only erroring**:
   `tamk build` no longer answers a missing aapt2/kotlinc/apksigner/
   d8/r8 with a repeated per-tool path list. Tools resolve where the

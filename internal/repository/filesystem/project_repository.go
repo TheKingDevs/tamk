@@ -33,6 +33,8 @@ type projectConfig struct {
 }
 
 func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, path string) error {
+	// Never persist another engine's fields, whatever the caller set.
+	project.NormalizeTypeFields()
 	cfg := projectConfig{
 		Type:        project.Type,
 		Name:        project.Name,
@@ -99,6 +101,10 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 		MinSDK:      cfg.MinSDK,
 		TargetSDK:   cfg.TargetSDK,
 	}
+
+	// Drop fields from another engine (older configs leaked web_url
+	// into ui_apk/console projects) instead of failing the build.
+	project.NormalizeTypeFields()
 
 	// Load security config if present
 	if cfg.Security != nil {

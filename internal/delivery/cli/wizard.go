@@ -378,8 +378,8 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		}
 	}
 
-	webURL = "file:///android_asset/index.html"
 	if projType == entity.ProjectTypeWebApp {
+		webURL = "file:///android_asset/index.html"
 		fmt.Println()
 		fmt.Println("  " + logger.AnsiBold + logger.AnsiYellow + "WEB CONTENT TYPE" + logger.AnsiReset)
 		fmt.Println()
@@ -471,8 +471,14 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		return fmt.Errorf("the compose framework is only available for ui_apk projects")
 	}
 
-	if projType == entity.ProjectTypeWebApp && webMode == entity.WebContentInternal {
+	if projType != entity.ProjectTypeWebApp {
+		webURL = ""
+		webMode = ""
+	} else if webMode == entity.WebContentInternal {
 		webURL = "file:///android_asset/index.html"
+	}
+	if projType != entity.ProjectTypeUIAPK {
+		uiFw = ""
 	}
 
 	// Same preflight on the flags path, before creating anything.

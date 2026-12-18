@@ -1,0 +1,85 @@
+package filesystem
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/TheKingDevs/tamk/internal/domain/entity"
+)
+
+// A config carries only its own engine's fields: saving a ui_apk or
+// console project never writes web_url/web_mode, a webapp never
+// writes ui_framework, and a legacy config that leaked those fields
+// loads cleaned instead of breaking the build.
+func TestProjectConfigFieldsPerType(t *testing.T) {
+	repo := NewProjectRepository()
+	cases := []struct {
+		name    string
+		project *entity.Project
+		absent  []string
+		present []string
+	}{
+		{"ui_apk", &entity.Project{
+			Type: entity.ProjectTypeUIAPK, Name: "MyApp", Version: "1.0.0",
+			Author: "Dev", PackageName: "com.dev.myapp",
+			WebURL: "file:///android_asset/index.html", WebMode: entity.WebContentInternal,
+			UIFramework: entity.UIFrameworkCompose, MinSDK: 24, TargetSDK: 36,
+		}, []string{`"web_url"`, `"web_mode"`}, []string{`"ui_framework": "compose"`, `"min_sdk": 24`, `"target_sdk": 36`}},
+		{"webapp", &entity.Project{
+			Type: entity.ProjectTypeWebApp, Name: "MyWeb", Version: "1.0.0",
+			Author: "Dev", PackageName: "com.dev.myweb",
+			WebURL: "https://example.com", WebMode: entity.WebContentExternal,
+			UIFramework: entity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
+		}, []string{`"ui_framework"`}, []string{`"web_url": "https://example.com"`, `"web_mode": "external"`}},
+		{"console", &entity.Project{
+			Type: entity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
+			Author: "Dev", PackageName: "com.dev.mycli",
+			WebURL: "file:///android_asset/index.html", WebMode: entity.WebContentInternal,
+			UIFramework: entity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
+		}, []string{`"web_url"`, `"web_mode"`, `"ui_framework"`, `"min_sdk"`, `"target_sdk"`}, nil},
+	}
+	for _, tc := range cases {
+		dir := t.TempDir()
+		if err := repo.Save(context.Background(), tc.project, dir); err != nil {
+			t.Fatalf("%s save: %v", tc.name, err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "tamk.config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, absent := range tc.absent {
+			if strings.Contains(string(data), absent) {
+				t.Errorf("%s config contains %s:\n%s", tc.name, absent, data)
+			}
+		}
+		for _, present := range tc.present {
+			if !strings.Contains(string(data), present) {
+				t.Errorf("%s config missing %s:\n%s", tc.name, present, data)
+			}
+		}
+		loaded, err := repo.Load(context.Background(), dir)
+		if err != nil {
+			t.Fatalf("%s load: %v", tc.name, err)
+		}
+		if tc.name != "webapp" && (loaded.WebURL != "" || loaded.WebMode != "") {
+			t.Errorf("%s loaded web fields %q/%q, want empty", tc.name, loaded.WebURL, loaded.WebMode)
+		}
+	}
+
+	// Legacy config with the leaked field loads cleaned.
+	dir := t.TempDir()
+	legacy := `{"type":"ui_apk","name":"MyApp","version":"1.0.0","author":"thekingdevs","package":"com.thekingdevs.myapp","web_url":"file:///android_asset/index.html","ui_framework":"compose","min_sdk":24,"target_sdk":36}`
+	if err := os.WriteFile(filepath.Join(dir, "tamk.config"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.Load(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("legacy load: %v", err)
+	}
+	if loaded.WebURL != "" || loaded.WebMode != "" || loaded.UIFramework != entity.UIFrameworkCompose {
+		t.Errorf("legacy config not cleaned: %+v", loaded)
+	}
+}
