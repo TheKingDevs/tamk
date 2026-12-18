@@ -1,6 +1,6 @@
 # BANNER UTILITIES
 
-Banners são construídos diretamente na camada CLI (`internal/delivery/cli/wizard.go`) com código inline usando constantes ANSI, `golang.org/x/term.GetSize()` para detecção de largura do terminal, e caracteres Unicode de borda.
+Banners são construídos na camada CLI (`internal/delivery/cli/banner.go`) a partir da arte embutida de `assets/logo.ascii`, com `golang.org/x/term.GetSize()` para detecção de largura do terminal.
 
 ## Logger (`pkg/logger/logger.go`)
 
@@ -38,30 +38,45 @@ logger.Error(msg string, args ...any)
 ansiReset, ansiCyan, ansiGreen, ansiYellow, ansiRed, ansiGray, ansiBlue
 ```
 
-## Banner no CLI (`internal/delivery/cli/wizard.go`)
+## Banner no CLI (`internal/delivery/cli/banner.go`)
 
-Funções auxiliares para o assistente interativo:
+A arte do logo é texto puro em `assets/logo.ascii` (robô Android +
+wordmark TAMK desenhados com caracteres de bloco), embutida no
+binário via `go:embed` pelo pacote `assets/` — fonte única, nada é
+lido do disco em runtime e nenhuma ferramenta externa é executada.
+O formato do arquivo (variantes `@full` 58×15 e `@compact` 37×10,
+colunas do robô, linha de legenda) está documentado no próprio
+arquivo. A cor é aplicada pelo renderizador por região: robô em
+verde Android (`#3DDC84`), wordmark em azul céu, legendas em cinza;
+sem cor, o layout é idêntico.
 
-- `termWidth()` — usa `golang.org/x/term.GetSize()` para largura do terminal (fallback para 80)
-- `center(text, width)` — centraliza texto (ignora códigos ANSI)
-- `separator(char, color, width)` — linha repetindo caractere
-- `showBanner()` — limpa tela, exibe arte ASCII (via `toilet`) ou fallback com bordas
-- `renderArt(text, width)` — tenta `toilet` com cadeia de fallback de fontes, retorna string vazia se todas falharem
-- `tryToilet(text, font, width)` — executa `toilet` com uma fonte específica, retorna string vazia em erro
-
-### Cadeia de Fontes `toilet`
-
-```go
-fonts := []string{"", "mono12", "bigmono12", "ascii12", "future", "smblock"}
-```
-
-A ordem tenta: fonte padrão (sem `-f`, mais portável) → `mono12` (melhor saída Unicode) → `bigmono12` → `ascii12` → `future` → `smblock`. A primeira que produz saída é usada. Se todas falham (`toilet` não instalado ou sem fontes), `showBanner()` exibe o fallback Go puro com caixa de bordas.
+- `renderBanner(width, captions, style)` — escolhe a arte completa,
+  a compacta (terminal estreito, ex. celular em retrato) ou um
+  wordmark em texto puro abaixo de 37 colunas; o robô nunca é
+  truncado nem quebra no meio. Legendas (subtítulo, versão) ficam à
+  direita do robô quando cabem e descem para baixo da arte quando
+  não cabem.
+- `currentBannerStyle()` / `logger.ColorEnabled()` — cor só em
+  terminal real; nunca em pipe/log, com `NO_COLOR` presente ou
+  `TERM=dumb`. Profundidade pela capacidade anunciada: truecolor
+  (`COLORTERM=truecolor|24bit`), 256 cores (`TERM=*256color`) ou
+  ANSI básico.
+- `showBanner()` (wizard), shell interativo e `tamk version` (só em
+  terminal; saída redirecionada mantém o texto puro estável para
+  scripts) exibem o logo. O `help` não leva arte: é texto de
+  referência, frequentemente capturado.
+- `termWidth()` — largura real via `golang.org/x/term.GetSize()`
+  (fallback 80 sem terminal); larguras estreitas são reportadas
+  como são para o banner degradar graciosamente.
+- `separator(char, color, width)` — linha repetindo caractere, sem
+  escapes quando a cor está desligada.
 
 ```go
 showSuccessBanner(name, projType, projPath, pkg string)
 ```
 
-Não existem classes `Banner`, `DynamicBanner` ou enum `BannerStyle`. A arte do logo é gerada via `toilet` com fallback para caracteres Unicode de borda.
+Não existem classes `Banner`, `DynamicBanner` ou enum `BannerStyle`
+exportados; o estilo de cor é interno ao pacote CLI.
 
 ## Mudanças da v1.0.0
 

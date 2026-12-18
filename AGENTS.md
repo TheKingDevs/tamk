@@ -225,6 +225,8 @@ tamk/
 │   └── test-windows.ps1             # Windows PowerShell test
 ├── setup-install.sh                 # Auto-detect + redirect installer
 ├── assets/
+│   ├── assets.go                     # Embeds logo.ascii (leaf package)
+│   ├── logo.ascii                    # Logo art: full + compact variants
 │   └── images/logo.png
 ├── PRD/                             # Product requirements docs
 ├── documentation/                   # 22 markdown docs + VERSIONING.txt
@@ -593,11 +595,11 @@ overrides under `~/.tamk` are never touched.
 
 ### Banner (`internal/delivery/cli/`)
 
-Banners are built directly in the CLI layer using ANSI terminal utilities. Shared helpers live in the CLI package:
+Banners are built in the CLI layer (`internal/delivery/cli/banner.go`) from the plain-text art in `assets/logo.ascii`, embedded by the leaf `assets/` package (single source; never read from disk at runtime, no subprocess):
 
-- Dynamic width detection (`golang.org/x/term.GetSize()`) — no subprocess spawn
-- Text centering, box drawing with Unicode chars
-- Color styles via ANSI constants
+- Dynamic width detection (`golang.org/x/term.GetSize()`); full art 58 cols, compact 37, plain text below — never a truncated robot
+- Color by region (Android green robot, sky wordmark, gray captions) only on a real terminal; none in pipes, with `NO_COLOR`, or `TERM=dumb` (`logger.ColorEnabled()`)
+- Shown by the create wizard, interactive shell, and `tamk version` on a terminal; `help` carries no art
 
 ### Color Utilities (`pkg/logger/logger.go`)
 
@@ -614,7 +616,7 @@ Banners are built directly in the CLI layer using ANSI terminal utilities. Share
 
 ### Logo Output
 
-ASCII art logo loaded and rendered during `tamk create` and `tamk version`.
+ASCII art logo from embedded `assets/logo.ascii`, rendered during `tamk create`, `tamk shell`, and `tamk version` (terminal only).
 
 ---
 

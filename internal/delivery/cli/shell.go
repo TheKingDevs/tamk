@@ -77,14 +77,15 @@ func (s *shellState) run() error {
 	// the shell.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
-	fmt.Println("\033[36m\033[1m╔══════════════════════════════════════╗\033[0m")
-	fmt.Println("\033[36m\033[1m║     T.A.M.K Interactive Shell       ║\033[0m")
-	fmt.Println("\033[36m\033[1m║     Type 'help' for commands        ║\033[0m")
-	fmt.Println("\033[36m\033[1m╚══════════════════════════════════════╝\033[0m")
+	style := currentBannerStyle()
+	fmt.Println(renderBanner(termWidth(), []string{
+		"Interactive Shell · v" + config.DisplayVersion(),
+		"Type 'help' for commands",
+	}, style))
 	fmt.Println()
 
 	for {
-		fmt.Printf("\033[36mtamk\033[0m> ")
+		fmt.Printf("%s> ", paint(style, paintWordmark, "tamk"))
 		if !scanner.Scan() {
 			break
 		}
@@ -103,12 +104,12 @@ func (s *shellState) run() error {
 		}
 
 		if err := s.exec(input); err != nil {
-			fmt.Fprintf(os.Stderr, "\033[31mError: %v\033[0m\n", err)
+			fmt.Fprintf(os.Stderr, "%s\n", paintError(style, err))
 		}
 		fmt.Println()
 	}
 
-	fmt.Println("\033[32mGoodbye!\033[0m")
+	fmt.Println(paint(style, paintRobot, "Goodbye!"))
 	return scanner.Err()
 }
 
@@ -125,7 +126,7 @@ func (s *shellState) exec(input string) error {
 	case "help":
 		return s.showHelp()
 	case "exit", "quit":
-		fmt.Println("\033[32mGoodbye!\033[0m")
+		fmt.Println(paint(currentBannerStyle(), paintRobot, "Goodbye!"))
 		os.Exit(0)
 		return nil
 	case "history":
@@ -221,7 +222,7 @@ func (s *shellState) changeDir(args []string) error {
 }
 
 func (s *shellState) showVersion() error {
-	fmt.Printf("T.A.M.K \033[1mv%s\033[0m\n", config.DisplayVersion())
+	fmt.Printf("T.A.M.K %s\n", paint(currentBannerStyle(), paintWordmark, "v"+config.DisplayVersion()))
 	fmt.Printf("Environment: %s\n", s.cfg.Env)
 	fmt.Printf("TAMK Home: %s\n", s.cfg.TAMKHome)
 	fmt.Printf("Working dir: %s\n", s.cwd)
