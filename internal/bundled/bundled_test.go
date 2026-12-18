@@ -57,3 +57,52 @@ func TestLibrariesJSONEmbedded(t *testing.T) {
 		t.Errorf("embedded catalog looks wrong (%d bytes)", len(data))
 	}
 }
+
+// Every official template credits the organization on its surface, and
+// each Android type carries its own adaptive launcher icon instead of
+// the prototype purple square.
+func TestTemplateCreditsAndLauncherIcons(t *testing.T) {
+	for _, tc := range []struct{ typ, name string }{
+		{"ui_apk", "xml/activity_main.xml.tmpl"},
+		{"ui_apk", "kotlin/MainActivityCompose.kt.tmpl"},
+		{"webapp", "index.html.tmpl"},
+		{"webapp", "xml/strings.xml.tmpl"},
+		{"console", "Main.kt.tmpl"},
+	} {
+		data, err := Template(tc.typ, tc.name)
+		if err != nil {
+			t.Fatalf("Template(%q, %q): %v", tc.typ, tc.name, err)
+		}
+		if !strings.Contains(string(data), "Desenvolvido pela TheKingDevs") {
+			t.Errorf("%s/%s missing organization credit", tc.typ, tc.name)
+		}
+	}
+	backgrounds := map[string]bool{}
+	for _, tc := range []struct{ typ, kind string }{
+		{"ui_apk", "xml"},
+		{"ui_apk", "compose"},
+		{"webapp", "webapp"},
+	} {
+		for _, part := range []string{"background", "foreground", "fallback", "adaptive"} {
+			data, err := Template(tc.typ, "xml/icon_"+tc.kind+"_"+part+".xml.tmpl")
+			if err != nil {
+				t.Fatalf("%s icon %s: %v", tc.kind, part, err)
+			}
+			if strings.Contains(string(data), "#6200EE") {
+				t.Errorf("%s icon %s still has the prototype purple", tc.kind, part)
+			}
+			if part == "background" {
+				backgrounds[string(data)] = true
+			}
+			if part == "adaptive" && !strings.Contains(string(data), "<adaptive-icon") {
+				t.Errorf("%s adaptive icon malformed", tc.kind)
+			}
+			if part == "foreground" && !strings.Contains(string(data), "#3DDC84") {
+				t.Errorf("%s foreground missing Android head green", tc.kind)
+			}
+		}
+	}
+	if len(backgrounds) != 3 {
+		t.Errorf("launcher backgrounds = %d distinct, want 3 (one per type)", len(backgrounds))
+	}
+}

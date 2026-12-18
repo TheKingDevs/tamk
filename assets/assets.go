@@ -35,7 +35,7 @@ func Logo() (full, compact LogoVariant, err error) {
 }
 
 // InstallerLogo returns the embedded full and compact installer
-// logo variants (robot + wordmark + download arrow). The shell
+// logo variants (Android head with antennas + wordmark). The shell
 // installers carry their own embedded copy of the same art because
 // they run standalone; a test keeps the copies identical to this
 // source.
