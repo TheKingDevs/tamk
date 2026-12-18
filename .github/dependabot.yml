@@ -1,10 +1,18 @@
+# Dependency updates. Human branches in this repo are semantic without a
+# suffix (fix, feat, chore, ...); Dependabot branch names are fixed by
+# GitHub (dependabot/<ecosystem>/...) and cannot be configured, so bot
+# branches are the one documented exception: they never carry human work
+# and are deleted on merge or close. Security updates stay individual
+# and immediate in every ecosystem; grouping below applies only to
+# version updates. When a manual bump lands on main, close the bot PRs
+# it supersedes the same day instead of leaving them to conflict.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
-      day: monday
+      day: tuesday
       time: "09:00"
       timezone: America/Sao_Paulo
     open-pull-requests-limit: 10
@@ -37,14 +45,26 @@ updates:
       day: monday
       time: "09:00"
       timezone: America/Sao_Paulo
-    open-pull-requests-limit: 10
+    # Grouped updates need room for one version PR plus security PRs,
+    # not a pile of stale individual bumps.
+    open-pull-requests-limit: 3
     labels:
       - dependencies
       - ci
     groups:
-      actions-all:
+      actions-minor-patch:
+        applies-to: version-updates
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
+      actions-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - major
     commit-message:
       prefix: chore
       include: scope
@@ -55,7 +75,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-      day: monday
+      day: wednesday
       time: "09:00"
       timezone: America/Sao_Paulo
     open-pull-requests-limit: 5
