@@ -192,7 +192,7 @@ func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []reso
 	var firstErr error
 	downloaded := 0
 
-	workers := 8
+	workers := currentBuildLimits().download
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {

@@ -476,13 +476,17 @@ func encryptWebAssets(srcDir, destDir string, key []byte) error {
 		return err
 	}
 	sort.Strings(files)
-	for _, path := range files {
-		rel, err := filepath.Rel(srcDir, path)
+	// Each file seals independently on the io pool; the manifest
+	// is assembled afterwards in sorted order.
+	entries := make([]webAssetEntry, len(files))
+	rels := make([]string, len(files))
+	if err := parallelFor(len(files), currentBuildLimits().io, func(i int) error {
+		rel, err := filepath.Rel(srcDir, files[i])
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		plain, err := os.ReadFile(path) // #nosec G304 -- path from walking the project's own assets
+		plain, err := os.ReadFile(files[i]) // #nosec G304 -- path from walking the project's own assets
 		if err != nil {
 			return err
 		}
@@ -494,7 +498,14 @@ func encryptWebAssets(srcDir, destDir string, key []byte) error {
 		if err := os.WriteFile(filepath.Join(blobDir, blobName), sealed, 0o644); err != nil {
 			return err
 		}
-		manifest[rel] = webAssetEntry{Blob: blobName, MIME: webAssetMIME(rel)}
+		rels[i] = rel
+		entries[i] = webAssetEntry{Blob: blobName, MIME: webAssetMIME(rel)}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for i := range files {
+		manifest[rels[i]] = entries[i]
 	}
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {

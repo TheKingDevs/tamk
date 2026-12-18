@@ -29,6 +29,13 @@ func TestToolArgvClasspathForm(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("toolArgv() = %q, want %q", got, want)
 	}
+	// The SDK cmdline-tools form spells it -classpath; it must get
+	// the same heap cap, not the JVM default.
+	got = toolArgv("/opt/jdk/bin/java -classpath /opt/sdk/lib/r8-classpath.jar com.android.tools.r8.R8")
+	want = []string{"/opt/jdk/bin/java", javaHeapArg(), "-classpath", "/opt/sdk/lib/r8-classpath.jar", "com.android.tools.r8.R8"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("toolArgv() = %q, want %q", got, want)
+	}
 }
 
 // The JVM default heap (25% of RAM) starves R8 on a phone; the heap

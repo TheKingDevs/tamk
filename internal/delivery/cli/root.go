@@ -28,6 +28,7 @@ var (
 	guardian bool
 	optimize bool
 	debug    bool
+	parallel bool
 )
 
 func NewRootCmd() *cobra.Command {
@@ -69,6 +70,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVarP(&password, "password", "p", "", "Keystore password")
 	cmd.PersistentFlags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
 	cmd.PersistentFlags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and obfuscated with R8")
+	cmd.PersistentFlags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
 	cmd.PersistentFlags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
 
 	cmd.AddCommand(newCreateCmd(createUC))
@@ -175,6 +177,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 				Guardian:    guardian,
 				Optimize:    optimize,
 				Debug:       debug,
+				Parallel:    parallel,
 			})
 			if err != nil {
 				return err

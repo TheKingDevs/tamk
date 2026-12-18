@@ -145,6 +145,27 @@ Com `--debug`, o pipeline troca R8 por D8 depuravel, sem ofuscacao nem
 verificacao de assinatura, e gera `<app>-<versao>-debug.apk` — so para
 o seu aparelho, nunca para distribuir.
 
+### Paralelismo e varios builds ao mesmo tempo
+
+As etapas independentes rodam em paralelo com limite derivado da CPU
+e da RAM do aparelho: resolucao e download de bibliotecas, extracao
+de AARs, compilacao de recursos das bibliotecas (aapt2), hash dos
+fontes e das bibliotecas, copias de arquivos, criptografia dos
+assets web e geracao de icones. As ferramentas pesadas (kotlinc, R8)
+ja usam todos os nucleos por dentro e tem heap dimensionado pela
+RAM, entao rodam uma de cada vez por build.
+
+Entre builds simultaneos vale um governador: no celular, um build
+pesado por vez e os outros esperam numa fila justa (ordem de
+chegada), com mensagem clara e tempo real de espera — varios
+`tamk build` ao mesmo tempo nao travam mais o aparelho disputando
+CPU e RAM. Maquinas com mais RAM/nucleos admitem mais builds.
+Hash, downloads e build sem mudanca nao esperam na fila. Para forcar
+paralelismo mesmo assim: `tamk build --parallel` (ou
+`TAMK_FORCE_PARALLEL=1`). Ajustes finos: `TAMK_BUILD_SLOTS=N` (builds
+simultaneos admitidos) e `TAMK_JOBS=N` (tamanho dos pools internos,
+`1` = totalmente serial).
+
 ### Incremental (Dev Mode)
 
 ```
