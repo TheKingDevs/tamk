@@ -56,7 +56,7 @@ func TestCreateProjectPreflightMissingKeytool(t *testing.T) {
 		Name:        "ComposeApp",
 		Type:        entity.ProjectTypeUIAPK,
 		Version:     "1.0.0",
-		Author:      "Dev",
+		Company:     "Dev",
 		Password:    "secret123",
 		UIFramework: entity.UIFrameworkCompose,
 	})
@@ -80,7 +80,7 @@ func TestCreateConsoleProjectNeedsNoKeytool(t *testing.T) {
 	cfg := testConfig(t)
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
-		Name: "ConsoleApp", Type: entity.ProjectTypeConsole, Version: "1.0.0", Author: "Dev",
+		Name: "ConsoleApp", Type: entity.ProjectTypeConsole, Version: "1.0.0", Company: "Dev",
 	}); err != nil {
 		t.Errorf("console create without keytool: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestCreateComposeProjectKeytoolOnlyInTermuxJVM(t *testing.T) {
 		Name:        "ComposeApp",
 		Type:        entity.ProjectTypeUIAPK,
 		Version:     "1.0.0",
-		Author:      "Dev",
+		Company:     "Dev",
 		Password:    "secret123",
 		UIFramework: entity.UIFrameworkCompose,
 	})
@@ -134,7 +134,7 @@ func TestGenerateKeystoreErrorNotDuplicatedAndCleansUp(t *testing.T) {
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	_, err := uc.Execute(context.Background(), CreateProjectInput{
 		Name: "FailApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
-		Author: "Dev", Password: "secret123",
+		Company: "Dev", Password: "secret123",
 	})
 	if err == nil {
 		t.Fatal("expected keytool failure")

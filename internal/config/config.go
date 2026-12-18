@@ -211,8 +211,8 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-func (c *Config) DetectPackageName(author, name string) string {
-	return "com." + packageSegment(author, "dev") + "." + packageSegment(name, "app")
+func (c *Config) DetectPackageName(company, name string) string {
+	return "com." + packageSegment(company, "dev") + "." + packageSegment(name, "app")
 }
 
 // packageSegment reduces a free-form string to a valid package segment:

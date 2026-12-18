@@ -90,7 +90,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 		name      string
 		projType  string
 		version   string
-		author    string
+		company   string
 		webURL    string
 		webMode   string
 		framework string
@@ -103,8 +103,8 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 		Short: "Create a new project",
 		Long:  `Create a new T.A.M.K project. Run without flags for interactive wizard.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if name != "" && projType != "" && version != "" && author != "" {
-				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, author, webURL, webMode, framework, icon, iconFile)
+			if name != "" && projType != "" && version != "" && company != "" {
+				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, company, webURL, webMode, framework, icon, iconFile)
 			}
 			return createProjectInteractive(cmd.Context(), uc)
 		},
@@ -113,7 +113,10 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	cmd.Flags().StringVarP(&name, "name", "n", "", "Project name")
 	cmd.Flags().StringVarP(&projType, "type", "t", "", "Project type: ui_apk, webapp, console")
 	cmd.Flags().StringVarP(&version, "version", "v", "1.0.0", "Version (SEMVER)")
-	cmd.Flags().StringVarP(&author, "author", "a", "Developer", "Author name")
+	cmd.Flags().StringVarP(&company, "company", "c", "Developer", "Company responsible for the project (package: com.<company>.<project>)")
+	// Deprecated alias: scripts written before the rename keep working.
+	cmd.Flags().StringVarP(&company, "author", "a", "Developer", "Deprecated alias for --company")
+	_ = cmd.Flags().MarkDeprecated("author", "use --company instead")
 	cmd.Flags().StringVar(&webURL, "url", "", "WebApp URL (for webapp type)")
 	cmd.Flags().StringVar(&webMode, "web-mode", "internal", "Web content mode: internal, external")
 	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose")

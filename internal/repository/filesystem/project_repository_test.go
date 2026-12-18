@@ -24,19 +24,19 @@ func TestProjectConfigFieldsPerType(t *testing.T) {
 	}{
 		{"ui_apk", &entity.Project{
 			Type: entity.ProjectTypeUIAPK, Name: "MyApp", Version: "1.0.0",
-			Author: "Dev", PackageName: "com.dev.myapp",
+			Company: "Dev", PackageName: "com.dev.myapp",
 			WebURL: "file:///android_asset/index.html", WebMode: entity.WebContentInternal,
 			UIFramework: entity.UIFrameworkCompose, MinSDK: 24, TargetSDK: 36,
 		}, []string{`"web_url"`, `"web_mode"`}, []string{`"ui_framework": "compose"`, `"min_sdk": 24`, `"target_sdk": 36`}},
 		{"webapp", &entity.Project{
 			Type: entity.ProjectTypeWebApp, Name: "MyWeb", Version: "1.0.0",
-			Author: "Dev", PackageName: "com.dev.myweb",
+			Company: "Dev", PackageName: "com.dev.myweb",
 			WebURL: "https://example.com", WebMode: entity.WebContentExternal,
 			UIFramework: entity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
 		}, []string{`"ui_framework"`}, []string{`"web_url": "https://example.com"`, `"web_mode": "external"`}},
 		{"console", &entity.Project{
 			Type: entity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
-			Author: "Dev", PackageName: "com.dev.mycli",
+			Company: "Dev", PackageName: "com.dev.mycli",
 			WebURL: "file:///android_asset/index.html", WebMode: entity.WebContentInternal,
 			UIFramework: entity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
 		}, []string{`"web_url"`, `"web_mode"`, `"ui_framework"`, `"min_sdk"`, `"target_sdk"`}, nil},
@@ -71,7 +71,7 @@ func TestProjectConfigFieldsPerType(t *testing.T) {
 
 	// Legacy config with the leaked field loads cleaned.
 	dir := t.TempDir()
-	legacy := `{"type":"ui_apk","name":"MyApp","version":"1.0.0","author":"thekingdevs","package":"com.thekingdevs.myapp","web_url":"file:///android_asset/index.html","ui_framework":"compose","min_sdk":24,"target_sdk":36}`
+	legacy := `{"type":"ui_apk","name":"MyApp","version":"1.0.0","company":"thekingdevs","package":"com.thekingdevs.myapp","web_url":"file:///android_asset/index.html","ui_framework":"compose","min_sdk":24,"target_sdk":36}`
 	if err := os.WriteFile(filepath.Join(dir, "tamk.config"), []byte(legacy), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -81,5 +81,49 @@ func TestProjectConfigFieldsPerType(t *testing.T) {
 	}
 	if loaded.WebURL != "" || loaded.WebMode != "" || loaded.UIFramework != entity.UIFrameworkCompose {
 		t.Errorf("legacy config not cleaned: %+v", loaded)
+	}
+}
+
+// Configs written before the rename carry "author" instead of
+// "company": they load with the company intact, and the next save
+// migrates the file to "company" without the legacy field.
+func TestLegacyAuthorConfigLoadsAndMigrates(t *testing.T) {
+	repo := NewProjectRepository()
+	dir := t.TempDir()
+	legacy := `{"type":"webapp","name":"MyWeb","version":"1.0.0","author":"acme","package":"com.acme.myweb","web_url":"https://example.com","web_mode":"external","min_sdk":24,"target_sdk":36}`
+	if err := os.WriteFile(filepath.Join(dir, "tamk.config"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.Load(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("legacy author load: %v", err)
+	}
+	if loaded.Company != "acme" || loaded.PackageName != "com.acme.myweb" {
+		t.Fatalf("legacy author loaded as %+v", loaded)
+	}
+	if err := repo.Save(context.Background(), loaded, dir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "tamk.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"company": "acme"`) {
+		t.Errorf("migrated config missing company:\n%s", data)
+	}
+	if strings.Contains(string(data), `"author"`) {
+		t.Errorf("migrated config still carries author:\n%s", data)
+	}
+	// When both fields exist, company wins.
+	both := `{"type":"webapp","name":"MyWeb","version":"1.0.0","author":"old","company":"new","package":"com.new.myweb","web_url":"https://example.com","web_mode":"external"}`
+	if err := os.WriteFile(filepath.Join(dir, "tamk.config"), []byte(both), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = repo.Load(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Company != "new" {
+		t.Errorf("company = %q, want new", loaded.Company)
 	}
 }

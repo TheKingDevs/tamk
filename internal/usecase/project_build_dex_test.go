@@ -190,7 +190,7 @@ func TestFullBuildConsoleProject(t *testing.T) {
 	projPath := t.TempDir()
 	project := &entity.Project{
 		Name: "ConsoleApp", Type: entity.ProjectTypeConsole,
-		Version: "1.0.0", Author: "Dev", PackageName: "com.dev.consoleapp",
+		Version: "1.0.0", Company: "Dev", PackageName: "com.dev.consoleapp",
 	}
 	if err := projRepo.Save(context.Background(), project, projPath); err != nil {
 		t.Fatal(err)

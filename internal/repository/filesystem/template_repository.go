@@ -50,7 +50,7 @@ func (r *TemplateRepository) LoadTemplateForType(ctx context.Context, projectTyp
 
 // ApplyPlaceholdersFor substitutes placeholders in a single pass (a value
 // containing "{{OTHER}}" is never re-expanded) and escapes free-form values
-// for the destination file type, so an author or URL cannot break out of a
+// for the destination file type, so a company or URL cannot break out of a
 // Kotlin/JS string, an XML attribute, or an HTML title.
 func (r *TemplateRepository) ApplyPlaceholdersFor(destPath, content string, placeholders map[string]string) string {
 	pairs := make([]string, 0, len(placeholders)*2)

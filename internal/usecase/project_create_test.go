@@ -26,7 +26,7 @@ func TestCreateProjectUseCase_ConsoleProject(t *testing.T) {
 		Name:    "TestConsole",
 		Type:    entity.ProjectTypeConsole,
 		Version: "1.0.0",
-		Author:  "TestAuthor",
+		Company: "TestCompany",
 	})
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
@@ -68,7 +68,7 @@ func TestCreateProjectUseCase_WebAppInternal(t *testing.T) {
 		Name:     "TestWebApp",
 		Type:     entity.ProjectTypeWebApp,
 		Version:  "0.1.0",
-		Author:   "Dev",
+		Company:  "Dev",
 		Password: "test123",
 		WebMode:  entity.WebContentInternal,
 	})
@@ -98,7 +98,7 @@ func TestCreateProjectUseCase_Duplicate(t *testing.T) {
 		Name:    "DupTest",
 		Type:    entity.ProjectTypeConsole,
 		Version: "1.0.0",
-		Author:  "Author",
+		Company: "Company",
 	})
 	if err != nil {
 		t.Fatalf("first create failed: %v", err)
@@ -108,7 +108,7 @@ func TestCreateProjectUseCase_Duplicate(t *testing.T) {
 		Name:    "DupTest",
 		Type:    entity.ProjectTypeConsole,
 		Version: "1.0.0",
-		Author:  "Author",
+		Company: "Company",
 	})
 	if err == nil {
 		t.Error("expected error for duplicate project")
@@ -122,7 +122,7 @@ func TestCreateProjectUseCase_RejectsTraversalName(t *testing.T) {
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	for _, name := range []string{"../../victim", "..", "a/b", "a b", ".hidden"} {
 		if _, err := uc.Execute(context.Background(), CreateProjectInput{
-			Name: name, Type: entity.ProjectTypeConsole, Version: "1.0.0", Author: "Test",
+			Name: name, Type: entity.ProjectTypeConsole, Version: "1.0.0", Company: "Test",
 		}); err == nil {
 			t.Errorf("Execute(%q) succeeded, want validation error", name)
 		}
@@ -142,7 +142,7 @@ func TestCreateProjectUseCase_RefusesNonEmptyDestination(t *testing.T) {
 	}
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
-		Name: "Existing", Type: entity.ProjectTypeConsole, Version: "1.0.0", Author: "Test",
+		Name: "Existing", Type: entity.ProjectTypeConsole, Version: "1.0.0", Company: "Test",
 	}); err == nil {
 		t.Fatal("Execute into non-empty directory succeeded, want error")
 	}
@@ -158,12 +158,12 @@ func TestCreateProjectUseCase_RejectsInvalidVersionAndURL(t *testing.T) {
 	cfg.ProjectDir = t.TempDir()
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
-		Name: "GoodName", Type: entity.ProjectTypeConsole, Version: `1" android:debuggable="true`, Author: "Test",
+		Name: "GoodName", Type: entity.ProjectTypeConsole, Version: `1" android:debuggable="true`, Company: "Test",
 	}); err == nil {
 		t.Error("invalid version accepted")
 	}
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
-		Name: "GoodName", Type: entity.ProjectTypeWebApp, Version: "1.0.0", Author: "Test",
+		Name: "GoodName", Type: entity.ProjectTypeWebApp, Version: "1.0.0", Company: "Test",
 		WebURL: "javascript:alert(1)", WebMode: entity.WebContentExternal,
 	}); err == nil {
 		t.Error("javascript: URL accepted")
@@ -180,7 +180,7 @@ func TestCreateProjectUseCase_ComposeProject(t *testing.T) {
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	output, err := uc.Execute(context.Background(), CreateProjectInput{
 		Name: "ComposeApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
-		Author: "Dev", Password: "secret123", UIFramework: entity.UIFrameworkCompose,
+		Company: "Dev", Password: "secret123", UIFramework: entity.UIFrameworkCompose,
 	})
 	if err != nil {
 		t.Fatalf("compose create failed: %v", err)
@@ -223,13 +223,13 @@ func TestCreateProjectUseCase_ComposeWrongTypeAndFramework(t *testing.T) {
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
 		Name: "WebCompose", Type: entity.ProjectTypeWebApp, Version: "1.0.0",
-		Author: "Dev", UIFramework: entity.UIFrameworkCompose,
+		Company: "Dev", UIFramework: entity.UIFrameworkCompose,
 	}); err == nil {
 		t.Error("compose webapp accepted, want clear error")
 	}
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
 		Name: "BadFramework", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
-		Author: "Dev", UIFramework: "flutter",
+		Company: "Dev", UIFramework: "flutter",
 	}); err == nil {
 		t.Error("unknown framework accepted, want clear error")
 	}
@@ -242,7 +242,7 @@ func TestCreateProjectUseCase_ConsoleGetsNoKeystore(t *testing.T) {
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	output, err := uc.Execute(context.Background(), CreateProjectInput{
 		Name: "ConsoleNoKey", Type: entity.ProjectTypeConsole, Version: "1.0.0",
-		Author: "Dev", Password: "secret123",
+		Company: "Dev", Password: "secret123",
 	})
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
@@ -264,7 +264,7 @@ func TestCreateProjectUseCase_UIAPKManifestSDK(t *testing.T) {
 	uc := NewCreateProjectUseCase(cfg, repoFS.NewProjectRepository(), repoFS.NewTemplateRepository(cfg))
 	output, err := uc.Execute(context.Background(), CreateProjectInput{
 		Name: "SdkApp", Type: entity.ProjectTypeUIAPK, Version: "1.0.0",
-		Author: "Dev", Password: "secret123",
+		Company: "Dev", Password: "secret123",
 	})
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
