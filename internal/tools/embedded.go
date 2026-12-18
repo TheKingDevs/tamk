@@ -201,7 +201,7 @@ func (m *embeddedToolManager) Bundletool(_ context.Context) (string, error) {
 		}
 	}
 
-	javaPath, err := findTool("java.exe")
+	javaPath, err := ResolveJava(m.toolsDir)
 	if err != nil {
 		return "", fmt.Errorf("bundletool requires Java: %w", err)
 	}
@@ -330,7 +330,7 @@ func (m *embeddedToolManager) ApkSigner(_ context.Context) (string, error) {
 		return "", fmt.Errorf("apksigner not found: %w", err)
 	}
 
-	javaPath, err := findTool("java.exe")
+	javaPath, err := ResolveJava(m.toolsDir)
 	if err != nil {
 		return "", fmt.Errorf("apksigner requires Java: %w", err)
 	}
@@ -376,7 +376,7 @@ func (m *embeddedToolManager) D8(_ context.Context) (string, error) {
 		return "", fmt.Errorf("d8 not found: %w", err)
 	}
 
-	javaPath, err := findTool("java.exe")
+	javaPath, err := ResolveJava(m.toolsDir)
 	if err != nil {
 		return "", fmt.Errorf("d8 requires Java: %w", err)
 	}
@@ -397,12 +397,9 @@ func (m *embeddedToolManager) R8(_ context.Context) (string, error) {
 		}
 	}
 
-	javaPath, err := findTool("java.exe")
+	javaPath, err := ResolveJava(m.toolsDir)
 	if err != nil {
-		javaPath, err = findTool("java")
-		if err != nil {
-			return "", fmt.Errorf("R8 requires Java: %w", err)
-		}
+		return "", fmt.Errorf("R8 requires Java: %w", err)
 	}
 
 	// R8 ships inside the embedded d8.jar; its manifest main class is
@@ -441,6 +438,16 @@ func (m *embeddedToolManager) KotlinCompiler(_ context.Context) (string, error) 
 	}
 
 	return "", fmt.Errorf("kotlinc not found")
+}
+
+// Keytool resolves the JDK keytool; see the system manager.
+func (m *embeddedToolManager) Keytool(_ context.Context) (string, error) {
+	return ResolveKeytool(m.toolsDir)
+}
+
+// Java resolves the JDK java binary; see Keytool.
+func (m *embeddedToolManager) Java(_ context.Context) (string, error) {
+	return ResolveJava(m.toolsDir)
 }
 
 func (m *embeddedToolManager) SDKJar() (string, error) {

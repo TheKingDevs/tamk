@@ -228,7 +228,7 @@ func resolveKeystorePath(projectPath, cfgKeystore string) string {
 
 // validateKeystorePassword verifies the keystore password before build starts.
 // Returns nil if valid, error if invalid or keystore not found.
-func validateKeystorePassword(ctx context.Context, keystorePath, password string) error {
+func validateKeystorePassword(ctx context.Context, toolsDir, keystorePath, password string) error {
 	if _, err := os.Stat(keystorePath); os.IsNotExist(err) {
 		return fmt.Errorf("keystore not found at %s: %w", keystorePath, errors.ErrKeystoreNotFound)
 	}
@@ -237,11 +237,17 @@ func validateKeystorePassword(ctx context.Context, keystorePath, password string
 		return fmt.Errorf("keystore password required")
 	}
 
+	// Resolve keytool through the JDK resolver: a missing JDK is not
+	// a wrong password and must not be reported as one.
+	keytoolPath, err := tools.ResolveKeytool(toolsDir)
+	if err != nil {
+		return err
+	}
 	// Use keytool to verify password by listing keystore contents.
 	// Bounded so a hung keytool cannot stall the build forever.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "keytool", "-list",
+	cmd := exec.CommandContext(ctx, keytoolPath, "-list", // #nosec G204 -- keytool resolved by the JDK resolver, fixed argv, password via env
 		"-keystore", keystorePath,
 		"-storepass:env", "TAMK_KS_PASS",
 		"-noprompt",
@@ -293,6 +299,40 @@ func NewBuildProjectUseCase(
 func checkBuildable(project *entity.Project, projectPath string) error {
 	if project.Type == entity.ProjectTypeConsole {
 		return fmt.Errorf("console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'")
+	}
+	return nil
+}
+
+// PreflightBuildTools resolves every external tool the build needs
+// (JDK keytool/java, aapt2, kotlinc, apksigner, d8 and, for release,
+// R8) and reports all missing ones at once. It only resolves paths —
+// no downloads, no compilation — so callers can run it before asking
+// for the keystore password and before any library download or
+// hashing work, instead of discovering a missing tool mid-build.
+func (uc *BuildProjectUseCase) PreflightBuildTools(ctx context.Context, debug bool) error {
+	type check struct {
+		name    string
+		resolve func(context.Context) (string, error)
+	}
+	checks := []check{
+		{"keytool", uc.tools.Keytool},
+		{"java", uc.tools.Java},
+		{"aapt2", uc.tools.AAPT2},
+		{"kotlinc", uc.tools.KotlinCompiler},
+		{"apksigner", uc.tools.ApkSigner},
+		{"d8", uc.tools.D8},
+	}
+	if !debug {
+		checks = append(checks, check{"r8", uc.tools.R8})
+	}
+	var missing []string
+	for _, c := range checks {
+		if _, err := c.resolve(ctx); err != nil {
+			missing = append(missing, fmt.Sprintf("%s: %v", c.name, err))
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing build tools:\n  - %s", strings.Join(missing, "\n  - "))
 	}
 	return nil
 }
@@ -361,9 +401,16 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		return nil, fmt.Errorf("keystore password too short (minimum 6 characters)")
 	}
 
+	// Tool preflight before password validation, hashing and library
+	// downloads: a missing JDK/aapt2/kotlinc must fail in seconds
+	// with the install command, not after minutes of preparation.
+	if err := uc.PreflightBuildTools(ctx, input.Debug); err != nil {
+		return nil, err
+	}
+
 	// Validate keystore password before starting build
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
-	if err := validateKeystorePassword(ctx, keystorePath, input.Password); err != nil {
+	if err := validateKeystorePassword(ctx, uc.cfg.ToolsDir, keystorePath, input.Password); err != nil {
 		return nil, err
 	}
 
@@ -383,7 +430,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	// of the cache key: swapping the keystore must rebuild.
 	var fingerprints []string
 	if !input.Debug {
-		fingerprints, err = keystoreCertFingerprints(ctx, keystorePath, input.Password)
+		fingerprints, err = keystoreCertFingerprints(ctx, uc.cfg.ToolsDir, keystorePath, input.Password)
 		if err != nil {
 			return nil, err
 		}
@@ -462,9 +509,16 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 		return nil, fmt.Errorf("failed to load project: %w", err)
 	}
 
+	if _, err := uc.tools.Keytool(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := uc.tools.ApkSigner(ctx); err != nil {
+		return nil, fmt.Errorf("apksigner not available: %w", err)
+	}
+
 	// Validate keystore password before starting build
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
-	if err := validateKeystorePassword(ctx, keystorePath, input.Password); err != nil {
+	if err := validateKeystorePassword(ctx, uc.cfg.ToolsDir, keystorePath, input.Password); err != nil {
 		return nil, err
 	}
 

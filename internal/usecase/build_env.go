@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
+	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
@@ -340,18 +341,15 @@ func (env *buildEnvironment) consumerKeepRules() string {
 
 // findJavac locates javac (needed to compile generated R.java files;
 // kotlinc reads Java sources for symbols but emits no bytecode for
-// them, so library R classes would be missing from the DEX).
+// them, so library R classes would be missing from the DEX). It goes
+// through the same JDK resolver as keytool/java so a JDK that only
+// exists under JAVA_HOME or the Termux JVM directory is still found.
 func findJavac() string {
-	if javaHome := os.Getenv("JAVA_HOME"); javaHome != "" {
-		candidate := filepath.Join(javaHome, "bin", "javac")
-		if fileExists(candidate) {
-			return candidate
-		}
+	path, err := tools.ResolveJavac("")
+	if err != nil {
+		return ""
 	}
-	if path, err := exec.LookPath("javac"); err == nil {
-		return path
-	}
-	return ""
+	return path
 }
 
 // compileRClasses compiles every R.java under genDir into objDir.

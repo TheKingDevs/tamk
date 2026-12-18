@@ -254,6 +254,10 @@ func (s *shellState) doBuild(args []string) error {
 		}
 	}
 
+	if err := s.buildUC.PreflightBuildTools(ctx, debugBuild); err != nil {
+		return err
+	}
+
 	if pwd == "" {
 		pwd = askSecret("Keystore password:")
 	}

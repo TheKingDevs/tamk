@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
@@ -356,10 +357,14 @@ func parseCertFingerprints(output string) []string {
 // from the keystore that will sign the build, so the expected hash
 // embedded in the guard always tracks the key actually used: swapping
 // the keystore changes the embedded expectation automatically.
-func keystoreCertFingerprints(ctx context.Context, keystorePath, password string) ([]string, error) {
+func keystoreCertFingerprints(ctx context.Context, toolsDir, keystorePath, password string) ([]string, error) {
+	keytoolPath, err := tools.ResolveKeytool(toolsDir)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "keytool", "-list", "-v", // #nosec G204 -- fixed argv, keystore path is the project's own, password via env
+	cmd := exec.CommandContext(ctx, keytoolPath, "-list", "-v", // #nosec G204 -- keytool resolved by the JDK resolver, fixed argv, password via env
 		"-keystore", keystorePath,
 		"-storepass:env", "TAMK_KS_PASS",
 		"-noprompt",

@@ -65,6 +65,9 @@ func (m *systemToolManager) ensureAndroidJar() error {
 // tools directory populated by `tamk setup` (build-tools/, kotlinc/bin/,
 // or the directory root for jars).
 func (m *systemToolManager) resolveTool(name string) (string, error) {
+	if IsJDKTool(name) {
+		return ResolveJDKTool(name, m.toolsDir)
+	}
 	if p, err := findTool(name); err == nil {
 		return p, nil
 	}
@@ -89,9 +92,9 @@ func (m *systemToolManager) javaTool(jarName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	java, err := findTool("java")
+	java, err := ResolveJava(m.toolsDir)
 	if err != nil {
-		return "", fmt.Errorf("%s found but java is not available: install a JDK 21 and put it on the PATH (or set JAVA_HOME): %w", jarName, err)
+		return "", fmt.Errorf("%s found but java is not available: %w", jarName, err)
 	}
 	return fmt.Sprintf("%s -jar %s", java, jar), nil
 }
@@ -210,9 +213,9 @@ func (m *systemToolManager) R8(_ context.Context) (string, error) {
 		if jarErr != nil {
 			return "", fmt.Errorf("r8 not available: %w", err)
 		}
-		java, javaErr := findTool("java")
+		java, javaErr := ResolveJava(m.toolsDir)
 		if javaErr != nil {
-			return "", fmt.Errorf("d8.jar found but java is not available: install a JDK 21 and put it on the PATH (or set JAVA_HOME): %w", javaErr)
+			return "", fmt.Errorf("d8.jar found but java is not available: %w", javaErr)
 		}
 		p = fmt.Sprintf("%s -cp %s com.android.tools.r8.R8", java, jar)
 	}
@@ -233,6 +236,18 @@ func (m *systemToolManager) KotlinCompiler(_ context.Context) (string, error) {
 
 	m.cache.Set("kotlinc", p)
 	return p, nil
+}
+
+// Keytool resolves the JDK keytool. It is deliberately not cached: a
+// wizard may install the JDK mid-session and re-resolve in the same
+// process.
+func (m *systemToolManager) Keytool(_ context.Context) (string, error) {
+	return ResolveKeytool(m.toolsDir)
+}
+
+// Java resolves the JDK java binary; see Keytool.
+func (m *systemToolManager) Java(_ context.Context) (string, error) {
+	return ResolveJava(m.toolsDir)
 }
 
 func (m *systemToolManager) SDKJar() (string, error) {

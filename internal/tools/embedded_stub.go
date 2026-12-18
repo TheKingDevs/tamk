@@ -57,6 +57,17 @@ func (m *stubEmbeddedManager) KotlinCompiler(_ context.Context) (string, error) 
 	return "", fmt.Errorf("embedded tools not available on %s", runtime.GOOS)
 }
 
+// Keytool resolves the JDK keytool even though the embedded/system
+// build tools are unavailable on this platform.
+func (m *stubEmbeddedManager) Keytool(_ context.Context) (string, error) {
+	return ResolveKeytool(m.cfg.ToolsDir)
+}
+
+// Java resolves the JDK java binary; see Keytool.
+func (m *stubEmbeddedManager) Java(_ context.Context) (string, error) {
+	return ResolveJava(m.cfg.ToolsDir)
+}
+
 func (m *stubEmbeddedManager) SDKJar() (string, error) {
 	return "", fmt.Errorf("embedded tools not available on %s", runtime.GOOS)
 }
