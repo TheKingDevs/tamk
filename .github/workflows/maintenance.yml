@@ -63,8 +63,6 @@ jobs:
       - name: Test updated dependencies
         if: steps.changes.outputs.has_changes == 'true'
         run: go test -short ./...
-        env:
-          TAMK_HOME: ${{ github.workspace }}
 
       # Reuses the fixed semantic "chore" branch and its open PR when one
       # exists, resets maintenance residue safely, and refuses to

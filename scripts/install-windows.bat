@@ -1,15 +1,20 @@
 @echo off
 REM =============================================================================
-REM T.A.M.K - Termux APK Manager Kit • Windows Installer
-REM Version: 1.0.0
+REM T.A.M.K - Termux APK Manager Kit - Windows Installer
 REM Supports: Windows 10/11 (x64)
+REM
+REM Installs the single self-contained binary into
+REM %LocalAppData%\Programs\tamk and adds that directory to the user
+REM PATH. No assets are deployed and no TAMK_HOME variable is set:
+REM templates and the library catalog are embedded in the binary, and
+REM per-user state lives in %USERPROFILE%\.tamk.
 REM =============================================================================
 
 setlocal enabledelayedexpansion
 
 set VERSION=1.0.0
-set INSTALL_DIR=%USERPROFILE%\.tamk
-set BIN_DIR=%INSTALL_DIR%\bin
+set INSTALL_DIR=%LocalAppData%\Programs\tamk
+set STATE_DIR=%USERPROFILE%\.tamk
 
 echo.
 echo ========================================
@@ -28,53 +33,53 @@ if %ERRORLEVEL% NEQ 0 (
 )
 echo [OK] Go found
 
-REM Create directories
-if not exist "%BIN_DIR%" mkdir "%BIN_DIR%"
+if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 
-REM Check if already installed
-if exist "%BIN_DIR%\tamk.exe" (
-    for /f "tokens=*" %%i in ('"%BIN_DIR%\tamk.exe" version 2^>nul ^| findstr /r "v[0-9]"') do set CURRENT_VER=%%i
-    echo Current version: !CURRENT_VER!
-)
-
+REM Build to a staging name first so a failed build never leaves a
+REM truncated tamk.exe on the PATH, then replace the installed binary.
 echo.
 echo Building T.A.M.K v%VERSION%...
-
-REM Build
 set CGO_ENABLED=0
-go build -trimpath -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=%VERSION%'" -o "%BIN_DIR%\tamk.exe" .\cmd\tamk
-
-if %ERRORLEVEL% NEQ 0 (
+pushd "%~dp0.."
+go build -trimpath -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=%VERSION%'" -o "%INSTALL_DIR%\tamk.exe.new" .\cmd\tamk
+set BUILD_RC=%ERRORLEVEL%
+popd
+if %BUILD_RC% NEQ 0 (
     echo [ERROR] Build failed
+    if exist "%INSTALL_DIR%\tamk.exe.new" del /q "%INSTALL_DIR%\tamk.exe.new"
     exit /b 1
 )
+move /y "%INSTALL_DIR%\tamk.exe.new" "%INSTALL_DIR%\tamk.exe" >nul
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Could not replace %INSTALL_DIR%\tamk.exe - is tamk running?
+    exit /b 1
+)
+echo [OK] Binary installed at %INSTALL_DIR%\tamk.exe
 
-echo [OK] Binary installed at %BIN_DIR%\tamk.exe
-
-REM Deploy assets
-echo.
-echo [INFO] Deploying assets...
-if not exist "%INSTALL_DIR%\templates" mkdir "%INSTALL_DIR%\templates"
-xcopy /E /I /Y "%~dp0..\templates" "%INSTALL_DIR%\templates" >nul 2>&1
-echo [OK] Templates deployed
-if not exist "%INSTALL_DIR%\libs" mkdir "%INSTALL_DIR%\libs"
-copy /Y "%~dp0..\libs\libraries.json" "%INSTALL_DIR%\libs\" >nul 2>&1
-echo [OK] Libraries deployed
-if not exist "%INSTALL_DIR%\configs" mkdir "%INSTALL_DIR%\configs"
-copy /Y "%~dp0..\configs\*" "%INSTALL_DIR%\configs\" >nul 2>&1
-echo [OK] Configs deployed
-
-REM Add to PATH (current session)
-set "PATH=%BIN_DIR%;%PATH%"
-
-REM Add to user PATH (persistent)
-setx PATH "%BIN_DIR%;%PATH%" >nul 2>&1
-if %ERRORLEVEL% EQU 0 (
-    echo [OK] PATH configured
+REM Older installers deployed templates and the catalog into the state
+REM directory. Those files are now user overrides and keep winning
+REM over the embedded assets; warn, but never delete them.
+if exist "%STATE_DIR%\templates" (
+    echo [WARN] %STATE_DIR%\templates exists: those files are template overrides and win over the embedded templates.
+    echo [WARN] If you did not customize them, delete that directory to use the embedded templates.
+)
+if exist "%STATE_DIR%\libs\libraries.json" (
+    echo [WARN] %STATE_DIR%\libs\libraries.json overrides the embedded library catalog.
+    echo [WARN] If you did not customize it, delete that file to use the embedded catalog.
+)
+if exist "%STATE_DIR%\bin\tamk.exe" (
+    echo [WARN] An older copy exists at %STATE_DIR%\bin\tamk.exe; the global binary above replaces it.
 )
 
-REM Create TAMK_HOME environment variable
-setx TAMK_HOME "%INSTALL_DIR%" >nul 2>&1
+REM Add the install directory to the user PATH exactly once. Reading
+REM and writing the user value through PowerShell avoids the setx
+REM truncation and session-PATH duplication of the old installer.
+powershell -NoProfile -Command "$dir = '%INSTALL_DIR%'; $path = [Environment]::GetEnvironmentVariable('Path', 'User'); if (($path -split ';') -notcontains $dir) { [Environment]::SetEnvironmentVariable('Path', ($path.TrimEnd(';') + ';' + $dir).TrimStart(';'), 'User') }"
+if %ERRORLEVEL% EQU 0 (
+    echo [OK] PATH configured - open a new terminal to use tamk
+) else (
+    echo [WARN] Could not update the user PATH; add %INSTALL_DIR% to it manually
+)
 
 echo.
 echo ========================================

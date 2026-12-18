@@ -8,7 +8,7 @@ on:
       - 'documentation/**'
       - 'internal/**/*.go'
       - 'pkg/**/*.go'
-      - 'templates/**'
+      - 'internal/bundled/**'
   pull_request:
     branches: [main]
     paths:
@@ -16,7 +16,7 @@ on:
       - 'documentation/**'
       - 'internal/**/*.go'
       - 'pkg/**/*.go'
-      - 'templates/**'
+      - 'internal/bundled/**'
   schedule:
     - cron: '0 6 * * 1' # Every Monday at 6am UTC
   workflow_dispatch:
@@ -71,11 +71,12 @@ jobs:
       - name: Verify template files exist
         run: |
           echo "=== Checking template files ==="
-          WEBAPP_TEMPLATES=$(find templates/webapp -name "*.tmpl" | wc -l)
-          CONSOLE_TEMPLATES=$(find templates/console -name "*.tmpl" | wc -l)
-          UIAPK_TEMPLATES=$(find templates/ui_apk -name "*.tmpl" | wc -l)
-          echo "Webapp: $WEBAPP_TEMPLATES, Console: $CONSOLE_TEMPLATES, UI APK: $UIAPK_TEMPLATES"
-          TOTAL=$((WEBAPP_TEMPLATES + CONSOLE_TEMPLATES + UIAPK_TEMPLATES))
+          WEBAPP_TEMPLATES=$(find internal/bundled/templates/webapp -name "*.tmpl" | wc -l)
+          CONSOLE_TEMPLATES=$(find internal/bundled/templates/console -name "*.tmpl" | wc -l)
+          UIAPK_TEMPLATES=$(find internal/bundled/templates/ui_apk -name "*.tmpl" | wc -l)
+          SECURITY_TEMPLATES=$(find internal/bundled/templates/security -name "*.tmpl" | wc -l)
+          echo "Webapp: $WEBAPP_TEMPLATES, Console: $CONSOLE_TEMPLATES, UI APK: $UIAPK_TEMPLATES, Security: $SECURITY_TEMPLATES"
+          TOTAL=$((WEBAPP_TEMPLATES + CONSOLE_TEMPLATES + UIAPK_TEMPLATES + SECURITY_TEMPLATES))
           if [ "$TOTAL" -lt 15 ]; then
             echo "ERROR: Expected at least 15 templates, found $TOTAL"
             exit 1

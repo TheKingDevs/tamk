@@ -78,6 +78,7 @@ jobs:
         run: |
           mkdir -p dist/
           find artifacts/ -type f -name 'tamk-*' -exec cp {} dist/ \;
+          (cd dist && sha256sum tamk-* > SHA256SUMS.txt)
 
       - name: Generate changelog
         id: changelog
@@ -113,12 +114,35 @@ jobs:
             | macOS ARM64 | `tamk-darwin-arm64` |
             | Windows x64 | `tamk-windows-amd64.exe` |
 
-            ### Termux Install
+            ### Install
+
+            The binary is self-contained: templates and the library
+            catalog are embedded, so installing is copying one
+            executable to a global location. Per-user state lives in
+            `~/.tamk` and is created on first use.
+
+            Termux:
             ```bash
             pkg install wget
             wget https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/tamk-android-arm64
             chmod +x tamk-android-arm64
             mv tamk-android-arm64 $PREFIX/bin/tamk
             ```
+
+            Linux / macOS:
+            ```bash
+            mkdir -p ~/.local/bin
+            cp tamk-<platform> ~/.local/bin/tamk
+            chmod +x ~/.local/bin/tamk
+            ```
+
+            Windows: place `tamk-windows-amd64.exe` as `tamk.exe` in
+            `%LocalAppData%\Programs\tamk` and add that directory to
+            your user PATH.
+
+            Verify downloads against `SHA256SUMS.txt`. `tamk update`
+            replaces the installed binary in place and never touches
+            `~/.tamk`.
           files: |
             dist/tamk-*
+            dist/SHA256SUMS.txt

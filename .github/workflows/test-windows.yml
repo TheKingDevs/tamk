@@ -74,9 +74,10 @@ jobs:
           .\tamk-windows-amd64.exe version
         shell: cmd
 
-      - name: Test embedded tools extraction
+      # No TAMK_HOME and no deployed assets: templates and the
+      # catalog are embedded, which the project creation below proves.
+      - name: Test version without deployed assets
         run: |
-          $env:TAMK_HOME = "${{ github.workspace }}"
           .\tamk-windows-amd64.exe version
         shell: pwsh
 
