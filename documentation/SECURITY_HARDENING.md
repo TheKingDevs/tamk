@@ -71,6 +71,20 @@ de depurável for ligada ou se o pacote for trocado. Trocar a keystore
 do projeto atualiza o hash esperado automaticamente no próximo build,
 porque ele é lido da keystore que assina.
 
+## Assets web locais (WebApp interno)
+
+No build de distribuição, os arquivos de `src/main/assets/` de um
+WebApp não saem legíveis no APK: cada um é comprimido e cifrado com
+AES-256-GCM, com nome opaco, e o runtime gerado no build
+descriptografa sob demanda ao servir a página de uma origem virtual
+https. `--debug` mantém legível. A chave fica em
+`secret/web-assets.key`, ao lado da keystore.
+
+O limite é o mesmo da verificação de assinatura: quem roda o app
+pode extrair o conteúdo descriptografado em execução. A proteção
+impede a leitura direta do HTML/CSS/JS na descompilação; não é DRM.
+Detalhes em [WEBAPP_TEMPLATES.md](WEBAPP_TEMPLATES.md).
+
 ## Mapping: guarde, nunca publique
 
 Cada build de distribuição grava em

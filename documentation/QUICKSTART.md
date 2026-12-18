@@ -40,7 +40,7 @@ pkg install -y golang openjdk-21 aapt2 aapt termux-tools git ncurses-utils toile
 
 In the wizard:
 1. **Name**: `MyWebApp`
-2. **Author**: Your name
+2. **Company**: Your name
 3. **Version**: `1.0.0` (default)
 4. **Type**: Select `[3] WebApp (WebView + HTML/CSS/JS)`
 5. **Content mode**: `[1] Internal (assets/)`

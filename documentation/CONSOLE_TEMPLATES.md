@@ -10,17 +10,17 @@ Templates em `internal/bundled/templates/console/`, embutidos no binario. Overri
 /**
  * Project: {{NAME}}
  * Version: {{VERSION}}
- * Author: {{AUTHOR}}
+ * Company: {{COMPANY}}
  */
 fun main() {
     println("Olá do Console T.A.M.K!")
     println("Projeto: {{NAME}}")
     println("Versão: {{VERSION}}")
-    println("Autor: {{AUTHOR}}")
+    println("Autor: {{COMPANY}}")
 }
 ```
 
-**Placeholders:** `{{NAME}}`, `{{VERSION}}`, `{{AUTHOR}}`
+**Placeholders:** `{{NAME}}`, `{{VERSION}}`, `{{COMPANY}}`
 
 ---
 

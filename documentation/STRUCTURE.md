@@ -133,7 +133,7 @@ MeuWebApp/
 ├── secret/
 │   └── project.keystore               # RSA 2048 signing key
 ├── res/
-│   ├── values/strings.xml             # Name, version, author
+│   ├── values/strings.xml             # Name, version, company
 │   ├── values/styles.xml              # Material theme
 │   ├── drawable/ic_launcher.xml       # Icon
 │   └── xml/network_security_config.xml
@@ -143,7 +143,7 @@ MeuWebApp/
 │   │   ├── css/styles.css             # Styles
 │   │   ├── js/app.js                  # JavaScript
 │   │   └── .gitignore                 # Assets
-│   └── kotlin/com/author/appname/
+│   └── kotlin/com/company/appname/
 │       └── MainActivity.kt            # WebView + HMR bridge
 ├── development/
 │   ├── sdk/android.jar                # Isolated SDK
