@@ -43,7 +43,7 @@ type CreateProjectInput struct {
 	Name        string
 	Type        entity.ProjectType
 	Version     string
-	Author      string
+	Company     string
 	Password    string
 	WebURL      string
 	WebMode     entity.WebContentMode
@@ -99,8 +99,8 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		}
 	}
 	// Validate every free-form input at this single entry point. The name
-	// becomes a directory, name/author/version/URL are embedded in
-	// generated Kotlin/XML/JS, and the author lands in the keystore DN.
+	// becomes a directory, name/company/version/URL are embedded in
+	// generated Kotlin/XML/JS, and the company lands in the keystore DN.
 	if _, err := valueobject.NewProjectName(input.Name); err != nil {
 		return nil, err
 	}
@@ -110,12 +110,12 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	if _, err := valueobject.ParseVersion(input.Version); err != nil {
 		return nil, err
 	}
-	input.Author = strings.TrimSpace(input.Author)
-	if input.Author == "" {
-		input.Author = "TAMK"
+	input.Company = strings.TrimSpace(input.Company)
+	if input.Company == "" {
+		input.Company = "TAMK"
 	}
-	if len(input.Author) > 100 || strings.ContainsFunc(input.Author, unicode.IsControl) {
-		return nil, fmt.Errorf("invalid author: at most 100 characters, no control characters")
+	if len(input.Company) > 100 || strings.ContainsFunc(input.Company, unicode.IsControl) {
+		return nil, fmt.Errorf("invalid company: at most 100 characters, no control characters")
 	}
 	if input.WebURL != "" && !strings.HasPrefix(input.WebURL, "file://") {
 		u, err := url.Parse(input.WebURL)
@@ -164,7 +164,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		return nil, err
 	}
 
-	packageName := uc.cfg.DetectPackageName(input.Author, input.Name)
+	packageName := uc.cfg.DetectPackageName(input.Company, input.Name)
 	if _, err := valueobject.NewPackageName(packageName); err != nil {
 		return nil, err
 	}
@@ -173,7 +173,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		Name:        input.Name,
 		Type:        input.Type,
 		Version:     input.Version,
-		Author:      input.Author,
+		Company:     input.Company,
 		PackageName: packageName,
 		WebURL:      input.WebURL,
 		WebMode:     input.WebMode,
@@ -378,10 +378,13 @@ func (uc *CreateProjectUseCase) makePlaceholders(project *entity.Project, input 
 	}
 
 	return map[string]string{
-		"NAME":            project.Name,
-		"PACKAGE":         project.PackageName,
-		"VERSION":         project.Version,
-		"AUTHOR":          project.Author,
+		"NAME":    project.Name,
+		"PACKAGE": project.PackageName,
+		"VERSION": project.Version,
+		"COMPANY": project.Company,
+		// AUTHOR stays as a placeholder alias so user template
+		// overrides written before the rename keep rendering.
+		"AUTHOR":          project.Company,
 		"WEB_URL":         webURL,
 		"DEV_MODE":        devMode,
 		"WEB_FILE_ACCESS": webFileAccess,
@@ -411,7 +414,7 @@ func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *e
 		"-storepass:env", "TAMK_KS_PASS",
 		"-keypass:env", "TAMK_KS_PASS",
 		"-dname", fmt.Sprintf("CN=%s, OU=TAMK, O=TAMK, L=Unknown, ST=Unknown, C=UN",
-			escapeDNValue(project.Author)),
+			escapeDNValue(project.Company)),
 	}
 
 	keytoolPath, err := uc.PreflightKeystore()
@@ -441,7 +444,7 @@ func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *e
 	return nil
 }
 
-// escapeDNValue escapes X.500 DN special characters so an author name
+// escapeDNValue escapes X.500 DN special characters so a company name
 // cannot inject extra DN fields into the keystore certificate.
 func escapeDNValue(v string) string {
 	r := strings.NewReplacer(

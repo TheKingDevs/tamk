@@ -364,7 +364,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	// Stage 1: project details under the banner.
 	showBanner()
 
-	var name, author, version, webURL string
+	var name, company, version, webURL string
 	var projType entity.ProjectType
 	var webMode entity.WebContentMode
 	var iconImage image.Image
@@ -378,7 +378,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		fieldError("Invalid name. Use letters, numbers, hyphens.")
 	}
 
-	author = ask("Author", "Developer")
+	company = ask("Company", "Developer")
 
 	for {
 		version = ask("Version (SEMVER)", "1.0.0")
@@ -483,7 +483,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		Name:        name,
 		Type:        projType,
 		Version:     version,
-		Author:      author,
+		Company:     company,
 		Password:    pwd,
 		WebURL:      webURL,
 		WebMode:     webMode,
@@ -567,7 +567,7 @@ func loadLocalIcon(path string) (image.Image, error) {
 	return img, nil
 }
 
-func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, name, projTypeStr, version, author, webURL, webModeStr, framework, iconChoice, iconFile string) error {
+func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, name, projTypeStr, version, company, webURL, webModeStr, framework, iconChoice, iconFile string) error {
 	var projType entity.ProjectType
 	switch projTypeStr {
 	case "console":
@@ -674,7 +674,7 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		Name:        name,
 		Type:        projType,
 		Version:     version,
-		Author:      author,
+		Company:     company,
 		Password:    pwd,
 		WebURL:      webURL,
 		WebMode:     webMode,

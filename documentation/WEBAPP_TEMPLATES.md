@@ -1,227 +1,123 @@
-# 📄 Templates Completos para WebApp
+# WebApp: barras do sistema, login Google e assets locais
 
-Código-fonte completo de todos os templates em `internal/bundled/templates/webapp/`, embutidos no binario. Override opcional em `~/.tamk/templates/webapp/`; veja [SELF_CONTAINED_BINARY.md](SELF_CONTAINED_BINARY.md).
+Um WebApp do tamk é um app Android com uma WebView. Este documento
+explica o comportamento que o build gera para ele — inclusive em
+projetos criados antes, que ganham o comportamento novo no próximo
+`tamk build`, sem recriar o projeto e sem o build editar os seus
+arquivos.
 
----
+## O `tamk.config` manda em todo build
 
-## AndroidManifest.xml.tmpl
+A URL inicial, o modo (`web_mode`), nome, versão, empresa, pacote,
+framework e níveis de SDK são lidos do `tamk.config` **a cada
+build**. Editar `web_url` no config e rebuildar troca o site que o
+app abre; o cache de build inclui esses campos, então o rebuild
+nunca responde "nada mudou" com o site antigo dentro do APK. Versão
+e SDK do manifesto e o nome do app (`app_name`) também seguem o
+config. Se o `package` do config divergir do `AndroidManifest.xml`,
+o build para com a explicação: renomeie o pacote no manifesto e nas
+pastas de fontes Kotlin juntos, ou reverta o config.
 
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" 
-    package="{{PACKAGE}}"
-    android:versionCode="1"
-    android:versionName="{{VERSION}}">
+A empresa responsável é o campo `company` (o wizard pergunta
+"Company" e o pacote nasce `com.<company>.<projeto>`). Configs
+antigos com `author` continuam carregando; o próximo salvamento
+grava `company`. A flag é `--company` (`-c`); `--author` continua
+aceita como alias depreciado.
 
-    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
-    <uses-permission android:name="android.permission.INTERNET" />
+## Barras de status e navegação (edge-to-edge)
 
-    <application
-        android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher"
-        android:label="{{NAME}}"
-        android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="false"
-        android:roundIcon="@mipmap/ic_launcher_round">
-        
-        <activity
-            android:name=".MainActivity"
-            android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@style/AppTheme.NoActionBar">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-    </application>
-</manifest>
+Apps com `targetSdk` 35+ são desenhados **edge-to-edge** no Android
+15+: a janela ocupa a tela inteira, as barras ficam transparentes e
+`statusBarColor`/`navigationBarColor` não pintam mais as barras (no
+`targetSdk` 36 não há como optar por sair disso). Conteúdo embaixo
+da barra sem inset era bug do template, não escolha da plataforma.
+
+O runtime gerado no build (`TamkWebRuntime`) resolve assim:
+
+- a WebView fica num contêiner com padding igual aos insets reais
+  das barras, do recorte da câmera e do teclado — o conteúdo nunca
+  desliza para baixo do relógio nem da barra de gestos;
+- o fundo do contêiner é a cor das barras, e ela segue a página: o
+  `theme-color` do site quando existe, senão a cor de fundo do
+  `body`. Site escuro ganha barras escuras com ícones claros; site
+  claro, barras claras com ícones escuros. Sem página carregada, a
+  cor inicial segue o tema claro/escuro do aparelho;
+- o mesmo tratamento vale para os templates XML (contêiner com
+  insets e cor do tema) e Compose (`enableEdgeToEdge()` +
+  `safeDrawingPadding()`).
+
+Para o seu site controlar as barras, declare no HTML:
+
+```html
+<meta name="theme-color" content="#0b0f14" />
 ```
 
-**Destaques:**
-- `INTERNET` — essencial para WebView carregar conteúdo
-- `usesCleartextTraffic="false"` — HTTP cleartext bloqueado; use HTTPS (o build de distribuição mantém uma exceção explícita apenas com aviso)
-- `configChanges` — evita recriação da activity na rotação
+## Login com Google: Custom Tab, nunca WebView
 
----
+O Google bloqueia o login/OAuth dele dentro de WebView embutida
+(erro `disallowed_useragent`, política de navegador seguro em vigor
+desde 2021): o app que hospeda a WebView poderia inspecionar as
+credenciais. Fingir outro user-agent para escapar do bloqueio não é
+feito — quebra a política e o bloqueio volta sem aviso.
 
-## MainActivity.kt.tmpl
+Em vez disso, navegação para o login do Google
+(`accounts.google.com` e hosts regionais equivalentes, endpoints
+`/o/oauth2/`) abre numa **Custom Tab** (`androidx.browser`,
+resolvida pelo pipeline Maven do tamk só para projetos WebApp): é o
+navegador do próprio usuário, com a sessão dele e a lista nativa de
+contas. Sem provedor de Custom Tab, abre no navegador externo.
+Links `tel:`, `mailto:` e afins também vão para o sistema.
 
-```kotlin
-package {{PACKAGE}}
+Limite honesto: o cookie da Custom Tab **não volta sozinho** para a
+WebView. O usuário escolhe a conta no navegador, mas estar logado
+dentro do app depois depende do fluxo do seu site — por exemplo,
+redirecionar de volta para uma página que a WebView carrega já com
+sessão, ou um deep link para o app. Se o seu site só sabe logar
+dentro da própria página, ofereça também login por e-mail/senha ou
+código, que funciona na WebView.
 
-import android.app.Activity
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.Bundle
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.webkit.WebSettings
-import android.util.Log
-import android.widget.Toast
+O primeiro build de um WebApp baixa o `androidx.browser` uma vez
+(como o primeiro build Compose baixa o grafo dele); os seguintes
+usam o cache e funcionam offline. Projetos XML/Compose/console não
+baixam nada por causa disso.
 
-class MainActivity : Activity() {
+## Assets web locais protegidos no build de distribuição
 
-    private lateinit var webView: WebView
+WebApp interno: no build padrão (endurecido), HTML/CSS/JS/imagens/
+fontes de `src/main/assets/` **não saem legíveis** no APK. Cada
+arquivo é comprimido e cifrado com AES-256-GCM, gravado com nome
+opaco em `assets/tamk-web/`, e o manifesto que mapeia caminho →
+arquivo também vai cifrado. Em tempo de execução a página carrega de
+uma origem virtual (`https://appassets.tamk.local/`) e o runtime
+descriptografa sob demanda via `shouldInterceptRequest`: navegação
+entre páginas locais, âncoras, CSS/JS/imagens/fontes e
+`fetch`/XHR para arquivos locais continuam funcionando, com origem
+https de verdade (a WebView não recebe acesso a `file://`).
 
-    // BroadcastReceiver para HMR refresh
-    private val refreshReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                "tamk.ACTION_REFRESH_ASSET" -> {
-                    val path = intent.getStringExtra("path")
-                    refreshAsset(path)
-                }
-                "tamk.ACTION_REFRESH_ALL" -> webView.reload()
-            }
-        }
-    }
+- `--debug` mantém os assets legíveis, para depurar.
+- A chave fica em `secret/web-assets.key` (0600), ao lado da
+  keystore: guarde a pasta `secret/` fora do versionamento. Apagar
+  a chave e rebuildar gera uma nova.
+- Limite honesto, igual ao da verificação de assinatura: quem roda
+  o app pode extrair o conteúdo descriptografado em execução, e
+  quem reverter o DEX ofuscado pode recuperar a chave. O objetivo é
+  impedir a leitura direta na descompilação — abrir o APK e ler o
+  seu HTML/CSS/JS — não é DRM.
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        webView = WebView(this)
+## MainActivity customizada
 
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = true
-            allowContentAccess = false
-            cacheMode = WebSettings.LOAD_DEFAULT
-            setSupportZoom(true)
-            builtInZoomControls = true
-            displayZoomControls = false
-        }
+Se você reescreveu o `MainActivity.kt`, o build não o altera: ele
+avisa que o runtime não foi ligado. Para ligar manualmente, use as
+chamadas do template atual:
 
-        webView.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                injectHMRBridge()
-            }
-        }
+- `setContentView(TamkWebRuntime.wrapWithInsets(this, webView))`
+- `shouldOverrideUrlLoading` → `TamkWebRuntime.handleNavigation(this, view, url)`
+- `shouldInterceptRequest` → `TamkWebRuntime.intercept(this, request)`
+- `onPageFinished` → `TamkWebRuntime.applyPageTheme(webView)`
+- URL inicial → `TamkWebRuntime.WEB_URL` (vem do `tamk.config`)
+- `onDestroy` → `TamkWebRuntime.release()`
 
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(m: android.webkit.ConsoleMessage?): Boolean {
-                if (m != null) Log.d(TAG, "JS: ${m.message()}")
-                return true
-            }
-        }
-
-        setContentView(webView)
-        webView.loadUrl("{{WEB_URL}}")
-    }
-
-    override fun onResume() {
-        super.onResume()
-        val filter = IntentFilter().apply {
-            addAction("tamk.ACTION_REFRESH_ASSET")
-            addAction("tamk.ACTION_REFRESH_ALL")
-        }
-        registerReceiver(refreshReceiver, filter)
-    }
-
-    override fun onPause() {
-        super.onPause()
-        unregisterReceiver(refreshReceiver)
-    }
-
-    override fun onBackPressed() {
-        if (webView.canGoBack()) webView.goBack()
-        else super.onBackPressed()
-    }
-
-    private fun injectHMRBridge() {
-        // Injeta JavaScript bridge para HMR
-        val bridgeJS = """
-            (function() {
-                if (typeof window.TAMK_DEV === 'undefined') {
-                    window.TAMK_DEV = { ws: null, connected: false, hmr: { enabled: true, debug: false } };
-                }
-                if (typeof window.TAMK_HMR === 'undefined') {
-                    window.TAMK_HMR = { _handlers: {}, accept: function(p, h) { ... }, saveState: function(k, v) { ... }, getState: function(k) { ... }, dispose: function(p) { ... } };
-                }
-            })();
-        """.trimIndent()
-        webView.evaluateJavascript(bridgeJS, null)
-    }
-}
-```
-
-**Destaques:**
-- `injectHMRBridge()` — injeta API JS para hot reload
-- `BroadcastReceiver` — recebe comandos de refresh do ADB
-- `onBackPressed()` — navegação no histórico WebView
-- `WebChromeClient.onConsoleMessage()` — loga console JS
-
----
-
-## strings.xml.tmpl
-
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">{{NAME}}</string>
-    <string name="app_version">{{VERSION}}</string>
-    <string name="app_author">{{AUTHOR}}</string>
-    <string name="tamk_version">{{TAMK_VERSION}}</string>
-</resources>
-```
-
----
-
-## styles.xml.tmpl
-
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <style name="AppTheme" parent="android:Theme.Material.Light">
-        <item name="android:colorPrimary">#6200EE</item>
-        <item name="android:colorPrimaryDark">#3700B3</item>
-        <item name="android:colorAccent">#03DAC5</item>
-    </style>
-    <style name="AppTheme.NoActionBar" parent="AppTheme">
-        <item name="android:windowNoTitle">true</item>
-        <item name="android:windowActionBar">false</item>
-    </style>
-</resources>
-```
-
----
-
-## network_security_config.xml.tmpl
-
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false">
-        <trust-anchors>
-            <certificates src="system" />
-        </trust-anchors>
-    </base-config>
-</network-security-config>
-```
-
----
-
-## icon.xml.tmpl
-
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#6200EE"
-        android:pathData="M54,54m-40,0a40,40 0,1 1,80 0a40,40 0,1 1,-80 0"/>
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M44,38h20v4h-20zM44,46h20v4h-20zM44,54h20v4h-20z"/>
-</vector>
-```
-
----
-
-<!-- Templates HTML/CSS/JS estão nos arquivos .tmpl correspondentes -->
-
-<div align="center">
-  <sub>T.A.M.K v1.0.0 — Templates WebApp</sub>
-</div>
+Com assets locais e build de distribuição, uma MainActivity sem o
+runtime faz o build parar com essa explicação: empacotar os assets
+cifrados sem quem os sirva geraria um app que não abre a própria
+página, e empacotar legível quebraria a proteção prometida.

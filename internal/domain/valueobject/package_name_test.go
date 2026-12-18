@@ -7,7 +7,7 @@ func TestNewPackageName_Valid(t *testing.T) {
 		"com.example.app",
 		"com.google.android",
 		"io.github.user.project",
-		"com.author.myapp",
+		"com.company.myapp",
 	}
 
 	for _, pkg := range tests {

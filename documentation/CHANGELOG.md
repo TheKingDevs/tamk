@@ -8,6 +8,19 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **WebApp system bars, Google sign-in and protected local assets**:
+  WebApps (and the XML/Compose templates) now handle edge-to-edge
+  properly — real window insets keep content clear of the status and
+  navigation bars on Android 15+, and the bars follow the loaded
+  page's `theme-color`/background with matching icon contrast.
+  Google sign-in/OAuth navigation opens in a Custom Tab
+  (`androidx.browser`, resolved only for WebApp builds) instead of
+  the embedded WebView Google blocks; no user agent is spoofed, and
+  the session limit is documented. Internal WebApp assets are
+  AES-256-GCM encrypted with opaque names in distribution builds
+  and decrypted at runtime from a virtual https origin; `--debug`
+  keeps them readable. See `documentation/WEBAPP_TEMPLATES.md`.
+
 - **External WebApp icon choice**: creating an external WebApp now
   asks which launcher icon it gets — the site's own icon, a local
   image file, or the default artwork (`--icon site|local|default`
@@ -26,6 +39,12 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   image, round and pre-API 26 fallbacks).
 
 ### Changed
+
+- **Author is now Company**: the wizard asks for the company
+  responsible, the package is `com.<company>.<project>`, the flag is
+  `--company`/`-c` (`--author` remains a deprecated alias), and
+  configs carrying the old `author` field still load and migrate on
+  the next save.
 
 - **Wizard stages on a clean screen**: after the project details,
   the wizard clears the terminal and shows only the engine question;
@@ -80,6 +99,19 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   fallbacks.
 
 ### Fixed
+
+- **`web_url` edits now take effect**: the build re-reads
+  `tamk.config` on every build (start URL, mode, name, version,
+  company, package, framework, SDK levels are in the cache key and
+  synced into the package), so editing `web_url` and rebuilding no
+  longer keeps opening the old site.
+- **`tamk dev` per project kind**: an external WebApp no longer
+  fails with "assets directory not found" — the dev session serves a
+  status page naming the configured `web_url`, watches
+  `tamk.config` and reloads on edit. Internal WebApps serve their
+  assets over loopback with HMR as before; UI APK and console
+  projects fail with the command that does work (`tamk build` /
+  `tamk run`) instead of a generic error.
 
 - **Project config carries only its own engine's fields, and SDK
   levels are aligned**: `tamk.config` for ui_apk/console projects no

@@ -27,7 +27,7 @@ type Project struct {
 	Name        string
 	Type        ProjectType
 	Version     string
-	Author      string
+	Company     string
 	PackageName string
 
 	WebURL       string

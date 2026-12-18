@@ -4,6 +4,13 @@
         <item name="android:colorPrimary">#6200EE</item>
         <item name="android:colorPrimaryDark">#3700B3</item>
         <item name="android:colorAccent">#03DAC5</item>
+        <!-- System bars match the theme; on Android 15+
+             (edge-to-edge) the insets-padded root background
+             carries this color behind the transparent bars. -->
+        <item name="android:statusBarColor">#3700B3</item>
+        <item name="android:navigationBarColor">#3700B3</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 
     <style name="AppTheme.NoActionBar" parent="AppTheme">

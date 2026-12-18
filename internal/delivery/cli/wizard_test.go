@@ -115,7 +115,7 @@ func TestRenderSuccessScreenLongValuesWrap(t *testing.T) {
 	name := "MyVeryLongApplicationNameForTesting"
 	screen := renderSuccessScreen(name, "ui_apk", "compose",
 		"/data/data/com.termux/files/home/projects/golang/"+name,
-		"com.verylongauthorname.myverylongapplicationnamefortesting", "", 44)
+		"com.verylongcompanyname.myverylongapplicationnamefortesting", "", 44)
 	for _, line := range strings.Split(screen, "\n") {
 		if utf8.RuneCountInString(line) > 44 {
 			t.Errorf("line overflows (%d cols): %q\n%s", utf8.RuneCountInString(line), line, screen)

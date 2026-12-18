@@ -27,7 +27,8 @@ T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvol
 | :--- | :--- |
 | **3 Tipos de Projeto** | UI APK nativo (XML ou Jetpack Compose), Console Kotlin, WebApp hibrido (WebView) |
 | **Jetpack Compose** | `tamk create -t ui_apk --framework compose`: Material3, dependencias AndroidX (AAR) resolvidas do Google Maven/Maven Central com cache local, APK e AAB assinados |
-| **WebApp com URL Remota** | Suporte a carregamento de URLs externas no WebView |
+| **WebApp com URL Remota** | Site externo na WebView, barras do sistema no tema da página (edge-to-edge com insets), login Google em Custom Tab e `web_url` do `tamk.config` relida a cada build |
+| **Assets Web Protegidos** | WebApp interno: HTML/CSS/JS cifrados (AES-GCM) no build de distribuição, descriptografados em runtime; `--debug` legível |
 | **Hot Module Replacement** | Bridge JS inline + file watcher + assets rebuild |
 | **Build Incremental** | Atualizacao rapida de assets sem rebuild completo |
 | **Assinatura Segura** | Keystore privada por projeto + validacao de senha inline |
@@ -112,7 +113,7 @@ tamk version
 ```
 tamk create
   1. Nome do projeto
-  2. Author
+  2. Company (empresa responsavel; pacote com.<company>.<projeto>)
   3. Versao (semver)
   4. Engine:
       [1] Console          → Kotlin CLI
@@ -238,7 +239,7 @@ MeuWebApp/
 │   │   ├── css/styles.css
 │   │   ├── js/app.js
 │   │   └── .gitignore
-│   └── kotlin/com/author/name/
+│   └── kotlin/com/company/name/
 │       └── MainActivity.kt
 ├── development/
 │   ├── sdk/android.jar

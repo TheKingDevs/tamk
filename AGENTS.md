@@ -266,7 +266,7 @@ tamk/
 | `-n, --name` | Project name | `-n MeuApp` |
 | `-t, --type` | Project type: `ui_apk`, `webapp`, `console` | `-t webapp` |
 | `-v, --version` | Version (SEMVER) | `-v 1.0.0` |
-| `-a, --author` | Author name | `-a Developer` |
+| `-c, --company` | Company responsible (package `com.<company>.<project>`); `--author` is a deprecated alias | `-c acme` |
 | `--url` | WebApp URL | `--url https://example.com` |
 | `--web-mode` | Web content mode: `internal`, `external` | `--web-mode external` |
 | `--framework` | UI framework: `xml`, `compose` | `--framework compose` |
@@ -342,7 +342,7 @@ MyWebApp/
 │   │   ├── css/styles.css
 │   │   ├── js/app.js
 │   │   └── .gitignore
-│   └── kotlin/com/author/name/
+│   └── kotlin/com/company/name/
 │       └── MainActivity.kt
 ├── development/
 │   ├── sdk/android.jar
@@ -365,9 +365,9 @@ install tree. See `documentation/SELF_CONTAINED_BINARY.md`.
 
 | Type | Templates | Placeholders |
 | :--- | :--- | :--- |
-| **webapp** | `AndroidManifest.xml`, `MainActivity.kt`, `index.html`, `strings.xml`, `styles.xml`, `icon.xml`, `network_security_config.xml`, `css/styles.css`, `js/app.js`, `gitignore_root`, `gitignore_assets` | `{{NAME}}`, `{{PACKAGE}}`, `{{VERSION}}`, `{{AUTHOR}}`, `{{WEB_URL}}`, `{{DEV_MODE}}`, `{{MIN_SDK}}`, `{{TARGET_SDK}}`, `{{TAMK_VERSION}}`, `{{DEV_PORT}}` |
-| **ui_apk** | `AndroidManifest.xml`, `MainActivity.kt`, `activity_main.xml`, `strings.xml`, `styles.xml`, `icon.xml` | `{{NAME}}`, `{{PACKAGE}}`, `{{VERSION}}`, `{{AUTHOR}}` |
-| **console** | `Main.kt` | `{{NAME}}`, `{{VERSION}}`, `{{AUTHOR}}` |
+| **webapp** | `AndroidManifest.xml`, `MainActivity.kt`, `index.html`, `strings.xml`, `styles.xml`, `icon.xml`, `network_security_config.xml`, `css/styles.css`, `js/app.js`, `gitignore_root`, `gitignore_assets` | `{{NAME}}`, `{{PACKAGE}}`, `{{VERSION}}`, `{{COMPANY}}`, `{{WEB_URL}}`, `{{DEV_MODE}}`, `{{MIN_SDK}}`, `{{TARGET_SDK}}`, `{{TAMK_VERSION}}`, `{{DEV_PORT}}` |
+| **ui_apk** | `AndroidManifest.xml`, `MainActivity.kt`, `activity_main.xml`, `strings.xml`, `styles.xml`, `icon.xml` | `{{NAME}}`, `{{PACKAGE}}`, `{{VERSION}}`, `{{COMPANY}}` |
+| **console** | `Main.kt` | `{{NAME}}`, `{{VERSION}}`, `{{COMPANY}}` |
 | **security** | `GuardianBridge.kt`, `RASPSecurityModule.kt`, `CertificatePinner.kt`, `StringObfuscator.kt`, `IntegrityVerifier.kt` | `{{PACKAGE}}` |
 
 ### Template Processing Flow (in `internal/repository/filesystem/template_repository.go`)

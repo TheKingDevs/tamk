@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -519,9 +520,26 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		}
 	}
 	envName := buildEnvName(input.Debug)
+	// The cache key covers the config fields that change the
+	// package (web_url above all: editing it in tamk.config and
+	// rebuilding must not report "Nothing changed" with the old
+	// site inside) and, for WebApps, the asset key identity.
 	currentHash := projectHash + ":" + env.fingerprint() +
-		fmt.Sprintf(":mode=%s:guardian=%v:hardening=%s:signer=%s",
-			envName, input.Guardian, hardeningVersion, fingerprintKey(fingerprints))
+		fmt.Sprintf(":mode=%s:guardian=%v:hardening=%s:signer=%s:config=%s",
+			envName, input.Guardian, hardeningVersion, fingerprintKey(fingerprints),
+			configFingerprint(project))
+	if project.Type == entity.ProjectTypeWebApp && !input.Debug {
+		// Create the asset key before hashing when local assets
+		// will be encrypted, so the first build's cache key already
+		// names the key it used instead of forcing one extra
+		// rebuild on the second invocation.
+		if dirHasFiles(filepath.Join(input.ProjectPath, "src", "main", "assets")) {
+			if _, err := loadOrCreateWebAssetKey(input.ProjectPath); err != nil {
+				return nil, err
+			}
+		}
+		currentHash += ":webkey=" + webAssetKeyFingerprint(input.ProjectPath)
+	}
 
 	mustRecompile, err := uc.buildRepo.MustRecompile(ctx, input.ProjectPath, currentHash)
 	if err == nil && !mustRecompile {
@@ -566,10 +584,18 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		project.Security = entity.SecurityConfigForLevel(entity.SecurityLevelStandard)
 		logger.Step("Applying Guardian security protection...")
 
-		// Encrypt assets
-		encryptor := &AssetEncryptor{}
-		if err := encryptor.EncryptAssets(input.ProjectPath, input.Password); err != nil {
-			logger.Warn(fmt.Sprintf("Asset encryption failed: %v", err))
+		// WebApp local assets are encrypted by the release
+		// pipeline itself (see webapp_runtime.go), with runtime
+		// decryption; the Guardian in-place encryption would
+		// destroy the project sources and the app could not read
+		// them back, so it no longer applies to WebApps.
+		if project.Type == entity.ProjectTypeWebApp {
+			logger.Info("WebApp local assets are encrypted by the distribution build; Guardian asset encryption skipped")
+		} else {
+			encryptor := &AssetEncryptor{}
+			if err := encryptor.EncryptAssets(input.ProjectPath, input.Password); err != nil {
+				logger.Warn(fmt.Sprintf("Asset encryption failed: %v", err))
+			}
 		}
 	}
 
@@ -583,6 +609,14 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	return result, nil
 }
 
+// AssetsOnlyBuild repackages the current local web assets into a
+// dev APK based on the last full build, without recompiling code.
+// Only an internal WebApp has local assets to swap: external
+// WebApps and other kinds fail with the command that does work.
+// When the base APK is a distribution build, its assets are
+// encrypted, so the swapped-in assets are re-encrypted with the
+// project key (secret/web-assets.key) the installed runtime
+// carries; a debug base gets plain assets, matching its runtime.
 func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildInput) (*entity.BuildResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -591,33 +625,45 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	if err != nil {
 		return nil, fmt.Errorf("failed to load project: %w", err)
 	}
+	if project.Type != entity.ProjectTypeWebApp {
+		return nil, fmt.Errorf("assets-only rebuild is for internal WebApp projects; run 'tamk build' for a %s project", project.Type)
+	}
+	if project.WebMode == entity.WebContentExternal {
+		return nil, fmt.Errorf("external WebApp has no local assets to rebuild: edit web_url in tamk.config and run 'tamk build' to update the app")
+	}
+	assetsDir := filepath.Join(input.ProjectPath, "src", "main", "assets")
+	if _, err := os.Stat(filepath.Join(assetsDir, "index.html")); err != nil {
+		return nil, fmt.Errorf("internal WebApp has no src/main/assets/index.html: create it, then run 'tamk build' once before dev rebuilds")
+	}
 
 	if _, err := uc.tools.Keytool(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := uc.tools.ApkSigner(ctx); err != nil {
+	apksignerPath, err := uc.tools.ApkSigner(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("apksigner not available: %w", err)
 	}
 
-	// Validate keystore password before starting build
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
 	if err := validateKeystorePassword(ctx, uc.cfg.ToolsDir, keystorePath, input.Password); err != nil {
 		return nil, err
 	}
 
-	releaseAPK := apkFilename(project, "release")
 	devAPKName := apkFilename(project, "dev")
-	baseAPK := filepath.Join(input.ProjectPath, releaseAPK)
-	if _, err := os.Stat(baseAPK); os.IsNotExist(err) {
-		baseAPK = filepath.Join(input.ProjectPath, devAPKName)
-		if _, err := os.Stat(baseAPK); os.IsNotExist(err) {
-			return nil, fmt.Errorf("apk base not found: %w", errors.ErrAPKBaseNotFound)
+	baseAPK := ""
+	for _, candidate := range []string{
+		apkFilename(project, "release"),
+		apkFilename(project, "debug"),
+		devAPKName,
+	} {
+		path := filepath.Join(input.ProjectPath, candidate)
+		if _, err := os.Stat(path); err == nil {
+			baseAPK = path
+			break
 		}
 	}
-
-	assetsDir := filepath.Join(input.ProjectPath, "src", "main", "assets")
-	if _, err := os.Stat(assetsDir); os.IsNotExist(err) {
-		return nil, fmt.Errorf("assets directory not found: %w", errors.ErrBuildFailed)
+	if baseAPK == "" {
+		return nil, fmt.Errorf("no built APK to base the dev rebuild on: run 'tamk build' once first: %w", errors.ErrAPKBaseNotFound)
 	}
 
 	devAPK := filepath.Join(input.ProjectPath, devAPKName)
@@ -626,25 +672,40 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	if err := os.MkdirAll(extractDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create extract dir: %w", err)
 	}
+	defer os.RemoveAll(extractDir)
 
 	if err := extractZipFile(baseAPK, extractDir); err != nil {
 		return nil, fmt.Errorf("failed to extract APK: %w", err)
 	}
 
+	encrypted := apkHasEncryptedWebAssets(baseAPK)
 	oldAssets := filepath.Join(extractDir, "assets")
 	os.RemoveAll(oldAssets)
-
-	if err := copyDirTree(assetsDir, filepath.Join(extractDir, "assets")); err != nil {
-		return nil, fmt.Errorf("failed to copy assets: %w", err)
+	if err := stageDevAssets(input.ProjectPath, assetsDir, oldAssets, encrypted); err != nil {
+		return nil, err
 	}
+	// The old signature must not ride along into the repackaged APK.
+	os.RemoveAll(filepath.Join(extractDir, "META-INF"))
 
-	if err := zipDir(extractDir, devAPK); err != nil {
+	unsignedDevAPK := devAPK + ".unsigned"
+	os.Remove(unsignedDevAPK)
+	if err := zipDir(extractDir, unsignedDevAPK); err != nil {
 		return nil, fmt.Errorf("failed to repackage APK: %w", err)
 	}
+	defer os.Remove(unsignedDevAPK)
 
-	apksignerPath, err := uc.tools.ApkSigner(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("apksigner not available: %w", err)
+	// Align before signing when zipalign is available, like the
+	// full pipeline; signing is the step that must not be skipped.
+	signInput := unsignedDevAPK
+	if zipalignPath, err := uc.tools.Zipalign(ctx); err == nil {
+		aligned := devAPK + ".aligned"
+		os.Remove(aligned)
+		if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", unsignedDevAPK, aligned)); err == nil {
+			signInput = aligned
+			defer os.Remove(aligned)
+		} else {
+			logger.Debug(fmt.Sprintf("zipalign dev APK failed, signing unaligned: %s", string(out)))
+		}
 	}
 
 	signArgs := toolArgv(apksignerPath)
@@ -652,7 +713,7 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
 		"--out", devAPK+".signed",
-		devAPK,
+		signInput,
 	)
 	signCmd := exec.CommandContext(ctx, signArgs[0], signArgs[1:]...)
 	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
@@ -666,6 +727,43 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 
 	logger.Info("Incremental assets build complete")
 	return &entity.BuildResult{Success: true, APKPath: devAPK}, nil
+}
+
+// apkHasEncryptedWebAssets reports whether a packaged APK carries
+// the encrypted web asset manifest, i.e. it is a distribution build
+// whose runtime decrypts local pages.
+func apkHasEncryptedWebAssets(apkPath string) bool {
+	reader, err := zip.OpenReader(apkPath)
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	for _, f := range reader.File {
+		if f.Name == "assets/tamk-web/manifest.bin" {
+			return true
+		}
+	}
+	return false
+}
+
+// stageDevAssets writes the current local assets into the extracted
+// APK tree in the form its runtime expects.
+func stageDevAssets(projectPath, assetsDir, destAssets string, encrypted bool) error {
+	if !encrypted {
+		if err := copyDirTree(assetsDir, destAssets); err != nil {
+			return fmt.Errorf("failed to copy assets: %w", err)
+		}
+		return nil
+	}
+	keyPath := webAssetKeyPath(projectPath)
+	key, err := os.ReadFile(keyPath) // #nosec G304 -- fixed path inside the project secret dir
+	if err != nil || len(key) != 32 {
+		return fmt.Errorf("the base APK has encrypted web assets but %s is missing or corrupt: run 'tamk build' once to regenerate the key and the APK", keyPath)
+	}
+	if err := encryptWebAssets(assetsDir, destAssets, key); err != nil {
+		return fmt.Errorf("failed to encrypt assets for the dev APK: %w", err)
+	}
+	return nil
 }
 
 // buildTools holds resolved tool paths for one build.
@@ -768,15 +866,42 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	}
 	tools := buildTools{aapt2: aapt2Path, kotlinc: kotlincPath, d8: d8Path, r8: r8Path, apksigner: apksignerPath, sdk: sdkPath}
 
+	scratch := filepath.Join(projPath, ".tamk-build")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
+
+	// Resources are staged so the app name follows tamk.config on
+	// every build; the project tree is only read.
+	stagedRes, err := stageResources(project, projPath, scratch)
+	if err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Compile, err.Error())
+	}
+
 	// Shared: compile resources
 	logger.Step("Compiling resources (AAPT2)...")
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, aapt2Path, "compile", "--dir",
-		filepath.Join(projPath, "res"), "-o", resZip)); err != nil {
+		stagedRes, "-o", resZip)); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Compile, string(out))
 	}
 
 	assetsDir := filepath.Join(projPath, "src", "main", "assets")
 	kotlinDir := filepath.Join(projPath, "src", "main", "kotlin")
+
+	// WebApps compile staged sources with a runtime generated from
+	// the current tamk.config (start URL, insets, Custom Tab
+	// sign-in) and package staged assets (encrypted in release).
+	if project.Type == entity.ProjectTypeWebApp {
+		staged, err := stageWebApp(project, projPath, scratch, input.Debug)
+		if err != nil {
+			return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+		}
+		kotlinDir = staged.kotlinDir
+		assetsDir = staged.assetsDir
+		if staged.encrypted {
+			logger.Step("Local web assets encrypted (AES-256-GCM, opaque names); --debug keeps them readable")
+		}
+	}
 
 	// Library resources and the merged, hardened manifest are shared
 	// by APK/AAB. The manifest the user wrote is never edited: the
@@ -785,13 +910,14 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	if err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Compile, err.Error())
 	}
-	scratch := filepath.Join(projPath, ".tamk-build")
-	if err := os.MkdirAll(scratch, 0o755); err != nil {
-		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
-	}
 	plan := &buildPlan{debug: input.Debug, scratch: scratch, dexDir: filepath.Join(scratch, "dex"), fingerprints: fingerprints}
 	manifestTree, err := env.mergedManifestTree(projPath)
 	if err != nil {
+		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
+	}
+	// Version, SDK levels, label and Custom Tab queries follow
+	// tamk.config, not the values baked in at creation time.
+	if err := syncManifestConfig(manifestTree, project); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
 	inject, warnings := hardenManifest(manifestTree, project.PackageName, input.Debug)

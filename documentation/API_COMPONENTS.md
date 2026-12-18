@@ -49,7 +49,7 @@ func (uc *CreateProjectUseCase) Execute(input CreateProjectInput) (*CreateProjec
 | :--- | :--- | :--- |
 | `CreateProjectInput.Name` | `string` | Sanitized project name |
 | `CreateProjectInput.Version` | `string` | SEMVER version |
-| `CreateProjectInput.Author` | `string` | Author identifier |
+| `CreateProjectInput.Company` | `string` | Company identifier |
 | `CreateProjectInput.Password` | `string` | Keystore password |
 | `CreateProjectInput.WebURL` | `string` | URL for external WebApp mode |
 | `CreateProjectInput.WebMode` | `WebContentMode` | Internal vs External |
@@ -166,7 +166,7 @@ func DisplayVersion() string
 func (c *Config) GetProjectDir(name string) string
 func (c *Config) IsTermux() bool
 func (c *Config) Validate() error
-func (c *Config) DetectPackageName(author, name string) string
+func (c *Config) DetectPackageName(company, name string) string
 ```
 
 ---
@@ -214,9 +214,9 @@ func (c *Config) DetectPackageName(author, name string) string
 | Placeholder | Usage | Example |
 | :--- | :--- | :--- |
 | `{{NAME}}` | All | `MeuApp` |
-| `{{PACKAGE}}` | WebApp, UI APK | `com.author.meuapp` |
+| `{{PACKAGE}}` | WebApp, UI APK | `com.company.meuapp` |
 | `{{VERSION}}` | All | `1.0.0` |
-| `{{AUTHOR}}` | All | `JoaoSilva` |
+| `{{COMPANY}}` | All | `JoaoSilva` |
 | `{{WEB_URL}}` | WebApp | `file:///android_asset/index.html` |
 | `{{DEV_MODE}}` | WebApp | `false` |
 | `{{MIN_SDK}}` | WebApp | `21` |
@@ -281,8 +281,8 @@ func (w *Watcher) IsRunning() bool
 type=webapp|ui_apk|console
 name=ProjectName
 version=1.0.0
-author=AuthorName
-package=com.author.name
+company=CompanyName
+package=com.company.name
 web_url=file:///android_asset/index.html
 created_with=1.0.0
 ```

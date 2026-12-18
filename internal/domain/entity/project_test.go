@@ -30,8 +30,8 @@ func TestProject_Creation(t *testing.T) {
 		Name:        "TestApp",
 		Type:        ProjectTypeWebApp,
 		Version:     "1.0.0",
-		Author:      "TestAuthor",
-		PackageName: "com.testauthor.testapp",
+		Company:     "TestCompany",
+		PackageName: "com.testcompany.testapp",
 		MinSDK:      21,
 		TargetSDK:   30,
 	}
@@ -45,7 +45,7 @@ func TestProject_Creation(t *testing.T) {
 	if p.TargetSDK != 30 {
 		t.Errorf("TargetSDK = %d, want %d", p.TargetSDK, 30)
 	}
-	if p.Type != ProjectTypeWebApp || p.Version != "1.0.0" || p.Author != "TestAuthor" || p.PackageName != "com.testauthor.testapp" {
+	if p.Type != ProjectTypeWebApp || p.Version != "1.0.0" || p.Company != "TestCompany" || p.PackageName != "com.testcompany.testapp" {
 		t.Errorf("project fields not preserved: %+v", p)
 	}
 }

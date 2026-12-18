@@ -19,17 +19,22 @@ func NewProjectRepository() *ProjectRepository {
 }
 
 type projectConfig struct {
-	Type        entity.ProjectType     `json:"type"`
-	Name        string                 `json:"name"`
-	Version     string                 `json:"version"`
-	Author      string                 `json:"author"`
-	PackageName string                 `json:"package"`
-	WebURL      string                 `json:"web_url,omitempty"`
-	WebMode     string                 `json:"web_mode,omitempty"`
-	UIFramework string                 `json:"ui_framework,omitempty"`
-	MinSDK      int                    `json:"min_sdk,omitempty"`
-	TargetSDK   int                    `json:"target_sdk,omitempty"`
-	Security    *entity.SecurityConfig `json:"security,omitempty"`
+	Type    entity.ProjectType `json:"type"`
+	Name    string             `json:"name"`
+	Version string             `json:"version"`
+	Company string             `json:"company"`
+	// LegacyAuthor is read-only compatibility: configs written before
+	// the field was renamed carry "author" instead of "company". It
+	// is never written back (omitempty and Save leaves it empty), so
+	// the next save migrates the config to "company".
+	LegacyAuthor string                 `json:"author,omitempty"`
+	PackageName  string                 `json:"package"`
+	WebURL       string                 `json:"web_url,omitempty"`
+	WebMode      string                 `json:"web_mode,omitempty"`
+	UIFramework  string                 `json:"ui_framework,omitempty"`
+	MinSDK       int                    `json:"min_sdk,omitempty"`
+	TargetSDK    int                    `json:"target_sdk,omitempty"`
+	Security     *entity.SecurityConfig `json:"security,omitempty"`
 }
 
 func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, path string) error {
@@ -39,7 +44,7 @@ func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, p
 		Type:        project.Type,
 		Name:        project.Name,
 		Version:     project.Version,
-		Author:      project.Author,
+		Company:     project.Company,
 		PackageName: project.PackageName,
 		WebURL:      project.WebURL,
 		WebMode:     string(project.WebMode),
@@ -89,11 +94,15 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 		}
 	}
 
+	company := cfg.Company
+	if company == "" {
+		company = cfg.LegacyAuthor
+	}
 	project := &entity.Project{
 		Name:        cfg.Name,
 		Type:        cfg.Type,
 		Version:     cfg.Version,
-		Author:      cfg.Author,
+		Company:     company,
 		PackageName: cfg.PackageName,
 		WebURL:      cfg.WebURL,
 		WebMode:     entity.WebContentMode(cfg.WebMode),

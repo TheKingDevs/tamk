@@ -23,6 +23,9 @@ var WatchExtensions = ExtSet{
 	".json": true, ".png": true, ".jpg": true,
 	".jpeg": true, ".svg": true, ".webp": true,
 	".xml": true, ".kt": true,
+	// tamk.config: an external WebApp dev session watches it so a
+	// web_url edit reloads clients instead of going unnoticed.
+	".config": true,
 }
 
 var IgnoreDirs = map[string]bool{
@@ -30,6 +33,7 @@ var IgnoreDirs = map[string]bool{
 	"node_modules": true,
 	"secret":       true,
 	".idea":        true,
+	".tamk-build":  true,
 }
 
 type Watcher struct {
