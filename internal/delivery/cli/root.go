@@ -36,8 +36,9 @@ func NewRootCmd() *cobra.Command {
 	buildRepo := repoFS.NewBuildRepository()
 	updateRepo := repoRemote.NewUpdateRepository()
 	toolMgr := tools.New(tools.Config{
-		DevDir:  cfg.DevDir,
-		SDKPath: cfg.SDKPath,
+		DevDir:   cfg.DevDir,
+		SDKPath:  cfg.SDKPath,
+		ToolsDir: cfg.ToolsDir,
 	})
 
 	createUC := usecase.NewCreateProjectUseCase(cfg, projRepo, tmplRepo)

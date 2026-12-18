@@ -6,13 +6,14 @@ import (
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 )
 
+// TemplateRepository is the port for project templates. Templates are
+// embedded in the binary; the only filesystem source is an explicit
+// user override under TAMK_HOME (see the filesystem implementation
+// for the precedence). There is deliberately no template-directory
+// lookup: no caller may depend on templates existing on disk.
 type TemplateRepository interface {
-	LoadTemplate(ctx context.Context, name string) (string, error)
 	LoadTemplateForType(ctx context.Context, projectType, name string) (string, error)
-	LoadTemplateWithFallback(ctx context.Context, name, fallbackType string) (string, error)
-	ApplyPlaceholders(content string, placeholders map[string]string) string
 	ApplyPlaceholdersFor(destPath, content string, placeholders map[string]string) string
 	WriteTemplate(ctx context.Context, projectPath, destPath, content string) error
-	GetTemplateDir(ctx context.Context, projectType string) (string, error)
 	GetMappings(ctx context.Context, projectType string, isInternal bool) ([]entity.TemplateMapping, error)
 }

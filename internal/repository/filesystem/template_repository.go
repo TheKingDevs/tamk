@@ -6,84 +6,64 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
+	"github.com/TheKingDevs/tamk/internal/bundled"
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
+	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
+// TemplateRepository loads project templates from exactly two places,
+// in this order:
+//
+//  1. a user override at $TAMK_HOME/templates/<type>/<name>, when that
+//     file exists;
+//  2. the template embedded in the binary (internal/bundled).
+//
+// Nothing is read from the working directory or from an install tree:
+// a cloned repository must never be able to inject code into a
+// generated project by shipping a templates/ directory, and the
+// binary must work when it is the only file that was installed. An
+// override that exists but cannot be read is an error, not a silent
+// fallback, because the user put it there on purpose.
 type TemplateRepository struct {
-	cfg   *config.Config
-	cache sync.Map
+	cfg *config.Config
 }
 
 func NewTemplateRepository(cfg *config.Config) *TemplateRepository {
 	return &TemplateRepository{cfg: cfg}
 }
 
-func (r *TemplateRepository) LoadTemplate(ctx context.Context, name string) (string, error) {
-	return r.LoadTemplateForType(ctx, "", name)
-}
-
 func (r *TemplateRepository) LoadTemplateForType(ctx context.Context, projectType, name string) (string, error) {
-	if strings.Contains(name, "..") || filepath.IsAbs(name) {
-		return "", fmt.Errorf("invalid template name %q", name)
+	if err := bundled.ValidatePath(projectType); err != nil {
+		return "", fmt.Errorf("invalid template type: %w", err)
 	}
-	key := projectType + ":" + name
-	if cached, ok := r.cache.Load(key); ok {
-		if content, ok := cached.(string); ok {
-			return content, nil
-		}
+	if !strings.HasSuffix(name, ".tmpl") {
+		name += ".tmpl"
 	}
-
-	if projectType != "" {
-		dir := r.cfg.GetTemplateDir(projectType)
-		path := filepath.Join(dir, name)
-		if !strings.HasSuffix(path, ".tmpl") {
-			path += ".tmpl"
-		}
-		data, err := os.ReadFile(path)
-		if err == nil {
-			content := string(data)
-			r.cache.Store(key, content)
-			return content, nil
-		}
+	if err := bundled.ValidatePath(name); err != nil {
+		return "", fmt.Errorf("invalid template name: %w", err)
 	}
 
-	for _, tmplDir := range r.getTemplateDirCandidates() {
-		path := filepath.Join(tmplDir, name)
-		if !strings.HasSuffix(path, ".tmpl") {
-			path += ".tmpl"
-		}
-		data, err := os.ReadFile(path)
-		if err == nil {
-			content := string(data)
-			r.cache.Store(key, content)
-			return content, nil
-		}
+	override := filepath.Join(r.cfg.TAMKHome, "templates",
+		filepath.FromSlash(projectType), filepath.FromSlash(name))
+	data, err := os.ReadFile(override) // #nosec G304 -- override path is built from the validated type/name under the user's own TAMK_HOME
+	switch {
+	case err == nil:
+		logger.Debug(fmt.Sprintf("Using template override %s", override))
+		return string(data), nil
+	case os.IsNotExist(err):
+		// No override: fall through to the embedded template.
+	default:
+		return "", fmt.Errorf("template override %s exists but cannot be read: %w", override, err)
 	}
-	return "", fmt.Errorf("template %s not found", name)
-}
 
-func (r *TemplateRepository) LoadTemplateWithFallback(ctx context.Context, name, fallbackType string) (string, error) {
-	content, err := r.LoadTemplate(ctx, name)
-	if err == nil {
-		return content, nil
-	}
-	fallbackDir := r.cfg.GetTemplateDir(fallbackType)
-	path := filepath.Join(fallbackDir, name)
-	if !strings.HasSuffix(path, ".tmpl") {
-		path += ".tmpl"
-	}
-	data, err := os.ReadFile(path)
+	data, err = bundled.Template(projectType, name)
 	if err != nil {
-		return "", fmt.Errorf("template %s not found in %s or %s fallback", name, name, fallbackType)
+		return "", fmt.Errorf("required template %s/%s not found (no override at %s and none embedded in this binary): %w",
+			projectType, name, override, err)
 	}
 	return string(data), nil
-}
-
-func (r *TemplateRepository) ApplyPlaceholders(content string, placeholders map[string]string) string {
-	return r.ApplyPlaceholdersFor("", content, placeholders)
 }
 
 // ApplyPlaceholdersFor substitutes placeholders in a single pass (a value
@@ -133,18 +113,6 @@ func (r *TemplateRepository) WriteTemplate(ctx context.Context, projectPath, des
 		return fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 	return os.WriteFile(fullPath, []byte(content), 0o644)
-}
-
-func (r *TemplateRepository) GetTemplateDir(ctx context.Context, projectType string) (string, error) {
-	dir := r.cfg.GetTemplateDir(projectType)
-	info, err := os.Stat(dir)
-	if err != nil {
-		return "", fmt.Errorf("template directory %s not found: %w", dir, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", dir)
-	}
-	return dir, nil
 }
 
 func (r *TemplateRepository) GetMappings(ctx context.Context, projectType string, isInternal bool) ([]entity.TemplateMapping, error) {
@@ -217,14 +185,5 @@ func (r *TemplateRepository) getUIAPKMappings(compose bool) []entity.TemplateMap
 func (r *TemplateRepository) getConsoleMappings() []entity.TemplateMapping {
 	return []entity.TemplateMapping{
 		{Dest: "src/Main.kt", Template: "Main.kt.tmpl"},
-	}
-}
-
-func (r *TemplateRepository) getTemplateDirCandidates() []string {
-	return []string{
-		r.cfg.GetTemplateDir("webapp"),
-		r.cfg.GetTemplateDir("ui_apk"),
-		r.cfg.GetTemplateDir("console"),
-		r.cfg.GetTemplateDir("security"),
 	}
 }

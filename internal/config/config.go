@@ -12,6 +12,10 @@ import (
 )
 
 var (
+	// Version is injected at build time via -ldflags -X. Release
+	// tooling stamps it without a leading "v" (for example "1.0.0" or
+	// "1.0.0-55-g7f7cdd3"); DisplayVersion tolerates a stray prefix so
+	// a build that stamps "v1.0.0" never renders as "vv1.0.0".
 	Version = "1.0.0"
 	Commit  = "unknown"
 	Date    = ""
@@ -19,6 +23,13 @@ var (
 	once     sync.Once
 	instance *Config
 )
+
+// DisplayVersion returns Version normalized for display and for values
+// written into generated projects: exactly one leading "v" is the
+// caller's to add, never part of the stored version.
+func DisplayVersion() string {
+	return strings.TrimPrefix(Version, "v")
+}
 
 // Get returns a singleton Config instance.
 // Use this in CLI entry points where a fresh config is not needed.
@@ -41,11 +52,16 @@ const (
 )
 
 type Config struct {
-	Version    string
-	Env        Environment
-	EnvType    string
+	Version string
+	Env     Environment
+	EnvType string
+	// TAMKHome is the per-user state directory: downloaded tools,
+	// installed libraries, caches, keystores and optional template or
+	// catalog overrides. It never holds assets the binary needs in
+	// order to run; those are embedded (internal/bundled).
 	TAMKHome   string
 	DevDir     string
+	ToolsDir   string
 	SDKPath    string
 	Keystore   string
 	PkgMgr     string
@@ -54,7 +70,7 @@ type Config struct {
 
 func New() *Config {
 	cfg := &Config{
-		Version: Version,
+		Version: DisplayVersion(),
 		EnvType: os.Getenv("TAMK_ENV"),
 	}
 	if cfg.EnvType == "" {
@@ -63,25 +79,24 @@ func New() *Config {
 	cfg.detectEnvironment()
 	cfg.resolvePaths()
 
-	// Override keystore path from environment if set
-	if ks := os.Getenv("TAMK_KEYSTORE"); ks != "" {
-		cfg.Keystore = ks
+	// Environment overrides for individual state paths. TAMK_HOME is
+	// the single source for the state root; these only relocate parts
+	// of it (for example a shared SDK) without splitting the root.
+	if devDir := os.Getenv("TAMK_DEV_DIR"); devDir != "" {
+		cfg.DevDir = devDir
+		cfg.SDKPath = filepath.Join(devDir, "sdk", "android.jar")
+		cfg.Keystore = filepath.Join(devDir, "secret", "debug.keystore")
 	}
-
-	return cfg
-}
-
-func ConfigFromEnv() *Config {
-	cfg := New()
 	if sdk := os.Getenv("TAMK_SDK_PATH"); sdk != "" {
 		cfg.SDKPath = sdk
 	}
-	if devDir := os.Getenv("TAMK_DEV_DIR"); devDir != "" {
-		cfg.DevDir = devDir
+	if ks := os.Getenv("TAMK_KEYSTORE"); ks != "" {
+		cfg.Keystore = ks
 	}
 	if projDir := os.Getenv("TAMK_PROJECT_DIR"); projDir != "" {
 		cfg.ProjectDir = projDir
 	}
+
 	return cfg
 }
 
@@ -129,62 +144,41 @@ func (c *Config) detectEnvironment() {
 	}
 }
 
+// resolvePaths derives every state path from one root. The default
+// root is $HOME/.tamk regardless of where the executable lives: the
+// binary is installed globally ($PREFIX/bin on Termux, ~/.local/bin
+// on Linux/macOS) and its location must not move the state. Deriving
+// the root from the executable path only ever worked for a binary
+// sitting in ~/.tamk/bin and silently pointed state at $PREFIX or
+// /usr/local everywhere else.
 func (c *Config) resolvePaths() {
-	if home := os.Getenv("TAMK_HOME"); home != "" {
-		c.TAMKHome = home
-	} else {
-		execPath, err := os.Executable()
-		if err == nil {
-			c.TAMKHome = filepath.Dir(filepath.Dir(execPath))
-		} else {
-			cwd, _ := os.Getwd() // best effort: empty cwd only drops one template candidate
-			c.TAMKHome = cwd
-		}
+	if home := os.Getenv("TAMK_HOME"); validStateRoot(home) {
+		c.TAMKHome = filepath.Clean(home)
+	} else if home := HomeDir(); home != "" {
+		c.TAMKHome = filepath.Join(home, ".tamk")
 	}
 
 	c.DevDir = filepath.Join(c.TAMKHome, "development")
 	c.SDKPath = filepath.Join(c.DevDir, "sdk", "android.jar")
 	c.Keystore = filepath.Join(c.DevDir, "secret", "debug.keystore")
+	c.ToolsDir = filepath.Join(c.TAMKHome, "tools", runtime.GOOS)
 }
 
-var templateDirCache sync.Map
-
-func (c *Config) GetTemplateDir(projectType string) string {
-	if cached, ok := templateDirCache.Load(projectType); ok {
-		if dir, ok := cached.(string); ok {
-			return dir
-		}
+// validStateRoot rejects TAMK_HOME values that would scatter state
+// across a filesystem root or shared storage. An invalid value is
+// ignored in favor of the default instead of being honored literally.
+func validStateRoot(p string) bool {
+	if p == "" {
+		return false
 	}
-
-	cwd, _ := os.Getwd() // best effort: empty cwd only drops one template candidate
-	candidates := []string{
-		filepath.Join(c.TAMKHome, "templates", projectType),
-		filepath.Join(c.TAMKHome, "assets", "templates", projectType),
-		filepath.Join(c.TAMKHome, "src", "templates", projectType),
-		filepath.Join(cwd, "templates", projectType),
-		filepath.Join(cwd, "assets", "templates", projectType),
+	clean := filepath.Clean(p)
+	if clean == string(os.PathSeparator) || clean == "." {
+		return false
 	}
-
-	for _, dir := range candidates {
-		if info, err := os.Stat(dir); err == nil && info.IsDir() {
-			templateDirCache.Store(projectType, dir)
-			return dir
-		}
+	if TermuxPrefix() != "" && (clean == "/sdcard" || strings.HasPrefix(clean, "/sdcard/")) {
+		return false
 	}
-
-	if c.Env == EnvTermux {
-		for _, p := range []string{"templates", filepath.Join("assets", "templates")} {
-			termuxPath := filepath.Join(TermuxPrefix(), "opt", "tamk", p, projectType)
-			if info, err := os.Stat(termuxPath); err == nil && info.IsDir() {
-				templateDirCache.Store(projectType, termuxPath)
-				return termuxPath
-			}
-		}
-	}
-
-	result := filepath.Join(c.TAMKHome, "templates", projectType)
-	templateDirCache.Store(projectType, result)
-	return result
+	return true
 }
 
 func (c *Config) GetProjectDir(name string) string {
@@ -257,22 +251,49 @@ func SecurePath(base string, parts ...string) string {
 // elsewhere; neither is writable inside Termux (there is no usable
 // /tmp at the standard path there), so every path derived from it
 // broke when HOME was scrubbed from the environment.
+//
+// A candidate is only accepted when it can actually hold private,
+// executable state: never empty, never the filesystem root, and never
+// shared storage (/sdcard) inside Termux, where files cannot be made
+// executable and symlinks do not work. os.UserHomeDir on Android
+// falls back to /sdcard when HOME is unset, which is exactly the
+// value that must not be trusted there; the Termux home is instead
+// reconstructed from $PREFIX (.../files/usr -> .../files/home).
 func HomeDir() string {
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home, err := os.UserHomeDir(); err == nil && validHome(home) {
 		return home
 	}
-	if home := os.Getenv("HOME"); home != "" {
+	if home := os.Getenv("HOME"); validHome(home) {
 		return home
 	}
 	if prefix := TermuxPrefix(); prefix != "" {
-		// $PREFIX is .../files/usr; the Termux home is .../files/home.
 		return filepath.Join(filepath.Dir(prefix), "home")
 	}
-	if home := os.Getenv("TAMK_HOME"); home != "" {
-		return filepath.Dir(home)
+	if home := os.Getenv("TAMK_HOME"); validStateRoot(home) {
+		if parent := filepath.Dir(filepath.Clean(home)); validHome(parent) {
+			return parent
+		}
 	}
-	if cwd, err := os.Getwd(); err == nil {
+	// Last resort only: no home signal at all. State then lives under
+	// the working directory instead of failing every command; this
+	// path is unreachable on Termux, Linux, macOS and Windows with an
+	// intact environment.
+	if cwd, err := os.Getwd(); err == nil && validHome(cwd) {
 		return cwd
 	}
 	return ""
+}
+
+func validHome(home string) bool {
+	if home == "" {
+		return false
+	}
+	clean := filepath.Clean(home)
+	if clean == string(os.PathSeparator) || clean == "." {
+		return false
+	}
+	if TermuxPrefix() != "" && (clean == "/sdcard" || strings.HasPrefix(clean, "/sdcard/")) {
+		return false
+	}
+	return true
 }
