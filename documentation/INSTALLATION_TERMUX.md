@@ -11,8 +11,16 @@ de qualquer diretório. Não é preciso exportar `TAMK_HOME`, editar o
 
 ```bash
 pkg update && pkg upgrade
-pkg install -y golang openjdk-21 kotlin wget zip apksigner aapt2 git
+pkg install -y golang openjdk-21 aapt2 aapt git
 ```
+
+Só as ferramentas nativas vêm do `pkg` (`aapt2` e `aapt`, que traz o
+`zipalign` — não existe pacote `zipalign`). O compilador Kotlin e os
+jars `apksigner`/`d8`/`r8`/`bundletool` são multiplataforma: o
+`tamk setup` (e o `tamk build`, com confirmação) baixa as versões
+fixadas das fontes oficiais para `~/.tamk/tools`. Se algo faltar, o
+`tamk build` interativo oferece instalar/baixar na hora; sem
+terminal, ele imprime o comando exato.
 
 ## Instalação a partir do código-fonte
 
@@ -52,7 +60,7 @@ Confira o download contra o `SHA256SUMS.txt` da release.
 
 ```bash
 tamk version
-tamk setup     # baixa o SDK e gera a keystore de debug em ~/.tamk
+tamk setup     # instala/baixa as ferramentas, baixa o SDK e gera a keystore de debug
 tamk create    # assistente de criação (de qualquer diretório)
 tamk build     # dentro do projeto criado
 ```

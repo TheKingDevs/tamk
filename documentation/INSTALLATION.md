@@ -15,7 +15,7 @@ próprio tamk. Detalhes e justificativa em
 
 ```bash
 pkg update && pkg upgrade
-pkg install -y golang openjdk-21 kotlin wget zip apksigner aapt2 git
+pkg install -y golang openjdk-21 aapt2 aapt git
 git clone https://github.com/TheKingDevs/tamk.git
 cd tamk
 make build-arm

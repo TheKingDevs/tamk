@@ -14,6 +14,7 @@ import (
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	repoFS "github.com/TheKingDevs/tamk/internal/repository/filesystem"
+	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/internal/usecase"
 	"github.com/TheKingDevs/tamk/pkg/errors"
 	"github.com/TheKingDevs/tamk/pkg/logger"
@@ -255,7 +256,11 @@ func (s *shellState) doBuild(args []string) error {
 		}
 	}
 
-	if err := s.buildUC.PreflightBuildTools(ctx, debugBuild); err != nil {
+	if err := ensureToolsResolved(ctx,
+		s.buildUC.MissingBuildTools(ctx, debugBuild, nil),
+		s.buildUC.DownloadMissingBuildTools,
+		func() []tools.MissingTool { return s.buildUC.MissingBuildTools(ctx, debugBuild, nil) },
+	); err != nil {
 		return err
 	}
 

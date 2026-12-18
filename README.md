@@ -47,7 +47,7 @@ T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvol
 
 ```bash
 pkg update && pkg upgrade
-pkg install -y golang openjdk-21 kotlin wget zip apksigner aapt2 git
+pkg install -y golang openjdk-21 aapt2 aapt git
 ```
 
 ### Instalacao Rapida

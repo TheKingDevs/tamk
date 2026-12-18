@@ -73,7 +73,7 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		compileArgs = append(compileArgs, "-cp", sdkPath)
 	}
 
-	compileCmd := exec.CommandContext(ctx, kotlincPath, compileArgs...)
+	compileCmd := withJDKEnv(exec.CommandContext(ctx, kotlincPath, compileArgs...), uc.tools.ToolsDir())
 	output, err := compileCmd.CombinedOutput()
 	if err != nil {
 		if len(output) > 64*1024 {
@@ -109,7 +109,7 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 	if _, err := os.Stat(kotlinBin); err != nil {
 		kotlinBin = "kotlin"
 	}
-	runCmd := exec.CommandContext(ctx, kotlinBin, runArgs...)
+	runCmd := withJDKEnv(exec.CommandContext(ctx, kotlinBin, runArgs...), uc.tools.ToolsDir())
 	runCmd.Stdout = os.Stdout
 	runCmd.Stderr = os.Stderr
 	runCmd.Stdin = os.Stdin

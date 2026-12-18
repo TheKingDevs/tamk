@@ -304,36 +304,53 @@ func checkBuildable(project *entity.Project, projectPath string) error {
 	return nil
 }
 
-// PreflightBuildTools resolves every external tool the build needs
-// (JDK keytool/java, aapt2, kotlinc, apksigner, d8 and, for release,
-// R8) and reports all missing ones at once. It only resolves paths —
-// no downloads, no compilation — so callers can run it before asking
-// for the keystore password and before any library download or
-// hashing work, instead of discovering a missing tool mid-build.
-func (uc *BuildProjectUseCase) PreflightBuildTools(ctx context.Context, debug bool) error {
-	type check struct {
-		name    string
-		resolve func(context.Context) (string, error)
+// buildToolNames lists the external tools a build needs: the JDK,
+// the native packaging tools, the Kotlin compiler and the dexer/
+// signer jars. Release builds dex with R8, debug builds with D8;
+// AAB targets additionally need bundletool. zipalign is part of
+// every APK build, so it is preflighted too instead of being
+// discovered after signing.
+func buildToolNames(debug bool, targets []entity.BuildTarget) []string {
+	names := []string{"keytool", "java", "aapt2", "zipalign", "kotlinc", "apksigner"}
+	if debug {
+		names = append(names, "d8")
+	} else {
+		names = append(names, "d8", "r8")
 	}
-	checks := []check{
-		{"keytool", uc.tools.Keytool},
-		{"java", uc.tools.Java},
-		{"aapt2", uc.tools.AAPT2},
-		{"kotlinc", uc.tools.KotlinCompiler},
-		{"apksigner", uc.tools.ApkSigner},
-		{"d8", uc.tools.D8},
-	}
-	if !debug {
-		checks = append(checks, check{"r8", uc.tools.R8})
-	}
-	var missing []string
-	for _, c := range checks {
-		if _, err := c.resolve(ctx); err != nil {
-			missing = append(missing, fmt.Sprintf("%s: %v", c.name, err))
+	for _, target := range targets {
+		if target == entity.BuildTargetAAB {
+			names = append(names, "bundletool")
 		}
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("missing build tools:\n  - %s", strings.Join(missing, "\n  - "))
+	return names
+}
+
+// MissingBuildTools returns the build tools that cannot be resolved
+// right now, in catalog order. It only resolves paths — no
+// downloads, no installs — so callers can offer to fix the list
+// before asking for the keystore password.
+func (uc *BuildProjectUseCase) MissingBuildTools(ctx context.Context, debug bool, targets []entity.BuildTarget) []tools.MissingTool {
+	return tools.CheckMissing(ctx, uc.tools, buildToolNames(debug, targets))
+}
+
+// DownloadMissingBuildTools downloads the named tools tamk can fetch
+// into the managed tools directory (see tools.DownloadMissingTools).
+func (uc *BuildProjectUseCase) DownloadMissingBuildTools(ctx context.Context, names []string) error {
+	return uc.tools.DownloadMissingTools(ctx, names)
+}
+
+// PreflightBuildTools fails with one short, actionable block when
+// any build tool is missing: the names once, then exactly how to
+// get them on this platform (pkg packages on Termux, `tamk setup`
+// downloads for the jars) instead of a repeated per-tool path list.
+func (uc *BuildProjectUseCase) PreflightBuildTools(ctx context.Context, debug bool) error {
+	return uc.PreflightBuildToolsFor(ctx, debug, nil)
+}
+
+// PreflightBuildToolsFor is PreflightBuildTools for explicit targets.
+func (uc *BuildProjectUseCase) PreflightBuildToolsFor(ctx context.Context, debug bool, targets []entity.BuildTarget) error {
+	if missing := uc.MissingBuildTools(ctx, debug, targets); len(missing) > 0 {
+		return fmt.Errorf("%s", tools.MissingGuidance(missing))
 	}
 	return nil
 }
@@ -405,7 +422,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	// Tool preflight before password validation, hashing and library
 	// downloads: a missing JDK/aapt2/kotlinc must fail in seconds
 	// with the install command, not after minutes of preparation.
-	if err := uc.PreflightBuildTools(ctx, input.Debug); err != nil {
+	if err := uc.PreflightBuildToolsFor(ctx, input.Debug, input.Targets); err != nil {
 		return nil, err
 	}
 
@@ -1180,7 +1197,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 			"-Xassertions=always-disable",
 		)
 	}
-	kotlinCmd := exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...)
+	kotlinCmd := withJDKEnv(exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...), uc.cfg.ToolsDir)
 	if out, err := uc.executeWithLoading("Compiling Kotlin sources", kotlinCmd); err != nil {
 		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", string(out)))
 		return failedResult(entity.BuildPhaseKotlinCompile, string(out))

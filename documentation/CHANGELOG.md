@@ -35,6 +35,23 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Build tools resolve on Termux instead of only erroring**:
+  `tamk build` no longer answers a missing aapt2/kotlinc/apksigner/
+  d8/r8 with a repeated per-tool path list. Tools resolve where the
+  Termux packages actually install them (`$PREFIX/bin`,
+  `$PREFIX/opt/kotlin`, `$PREFIX/share/java` jars run through the
+  resolved JDK), the multi-platform jars and the Kotlin compiler
+  download pinned from their official sources into the managed
+  tools directory, and the native tools come from pkg (`aapt2` and
+  `aapt`, which ships `zipalign` — there is no `zipalign` package;
+  the old guidance asked pkg for it and failed the whole install).
+  Interactive `tamk build`/`tamk setup` offer to install/download
+  what is missing right there, with consent, loading and a captured
+  install log; without a terminal the error is one short block with
+  the exact command. `tamk setup` on Termux never extracts the
+  desktop native binaries from the build-tools archive (they cannot
+  run there) — only the jars.
+
 - **Missing JDK discovered before the wizard, not after it**:
   `keytool`/`java`/`javac` now resolve through one JDK resolver
   (PATH, `JAVA_HOME`, the Termux JVM under

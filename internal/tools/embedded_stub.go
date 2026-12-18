@@ -72,6 +72,10 @@ func (m *stubEmbeddedManager) SDKJar() (string, error) {
 	return "", fmt.Errorf("embedded tools not available on %s", runtime.GOOS)
 }
 
+func (m *stubEmbeddedManager) DownloadMissingTools(_ context.Context, _ []string) error {
+	return fmt.Errorf("embedded tools not available on %s", runtime.GOOS)
+}
+
 func (m *stubEmbeddedManager) Cleanup() error {
 	return nil
 }

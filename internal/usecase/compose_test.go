@@ -56,6 +56,34 @@ func TestComposeCompilerPluginJar(t *testing.T) {
 		// Same layout: the plugin is found relative to the bin dir.
 		t.Errorf("composeCompilerPluginJar(missing kotlinc) = %q", got)
 	}
+	// Termux layout: $PREFIX/bin/kotlinc is a link into
+	// $PREFIX/opt/kotlin/bin/kotlinc; the plugin lives in the real
+	// distribution, so the link must be resolved first.
+	prefix := t.TempDir()
+	optBin := filepath.Join(prefix, "opt", "kotlin", "bin")
+	optLib := filepath.Join(prefix, "opt", "kotlin", "lib")
+	prefixBin := filepath.Join(prefix, "bin")
+	for _, dir := range []string{optBin, optLib, prefixBin} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realKotlinc := filepath.Join(optBin, "kotlinc")
+	if err := os.WriteFile(realKotlinc, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	optPlugin := filepath.Join(optLib, "compose-compiler-plugin.jar")
+	if err := os.WriteFile(optPlugin, []byte("jar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(prefixBin, "kotlinc")
+	if err := os.Symlink(realKotlinc, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := composeCompilerPluginJar(link); got != optPlugin {
+		t.Errorf("composeCompilerPluginJar(symlink) = %q, want %q", got, optPlugin)
+	}
+
 	empty := t.TempDir()
 	if got := composeCompilerPluginJar(filepath.Join(empty, "bin", "kotlinc")); got != "" {
 		t.Errorf("composeCompilerPluginJar(empty) = %q, want empty", got)

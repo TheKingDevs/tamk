@@ -142,9 +142,15 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 				return fmt.Errorf("invalid build target %q: %w", buildTarget, err)
 			}
 
-			// Tool preflight before the password prompt: a missing
-			// JDK/aapt2/kotlinc must not be discovered mid-build.
-			if err := uc.PreflightBuildTools(ctx, debug); err != nil {
+			// Tool preflight before the password prompt: missing
+			// tools are offered for install/download right here
+			// (interactive) or reported in one short block, never
+			// discovered mid-build.
+			if err := ensureToolsResolved(ctx,
+				uc.MissingBuildTools(ctx, debug, targets),
+				uc.DownloadMissingBuildTools,
+				func() []tools.MissingTool { return uc.MissingBuildTools(ctx, debug, targets) },
+			); err != nil {
 				return err
 			}
 
@@ -232,9 +238,22 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
 	return &cobra.Command{
 		Use:   "setup",
-		Short: "Download SDK and generate debug keystore",
+		Short: "Install/download build tools, download SDK and generate debug keystore",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return uc.Execute(cmd.Context())
+			ctx := cmd.Context()
+			// On an interactive Termux terminal, offer the pkg
+			// install for the native tools (and the JDK) before
+			// setup proper; the jars download inside Execute.
+			// Without a TTY, Execute still downloads the jars and
+			// reports the exact pkg command for the rest.
+			if err := ensureToolsResolved(ctx,
+				uc.MissingSetupTools(ctx),
+				uc.DownloadMissingSetupTools,
+				func() []tools.MissingTool { return uc.MissingSetupTools(ctx) },
+			); err != nil && stdinIsTerminal() {
+				return err
+			}
+			return uc.Execute(ctx)
 		},
 	}
 }
