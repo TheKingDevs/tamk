@@ -209,7 +209,7 @@ func (uc *DevModeUseCase) quickAssetsBuild(ctx context.Context) {
 	}
 
 	if result.Success {
-		logger.Success(fmt.Sprintf("Assets rebuilt: %s", result.APKPath))
+		logger.Success(fmt.Sprintf("Assets rebuilt: %s", config.DisplayPath(result.APKPath)))
 	}
 }
 

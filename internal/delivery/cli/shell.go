@@ -165,7 +165,7 @@ func (s *shellState) showHelp() error {
 	entries := []entry{
 		{"help", "Show this help message"},
 		{"create", "Create a new project via interactive wizard"},
-		{"build [-p <password>]", "Build APK from current directory project"},
+		{"build", "Build APK from current directory project (asks for the keystore password)"},
 		{"dev", "Start development mode with HMR"},
 		{"run <code>", "Execute Kotlin/Java snippet"},
 		{"install", "Serve APK download via local HTTP server"},
@@ -274,7 +274,7 @@ func (s *shellState) doBuild(args []string) error {
 	if !result.Success {
 		return fmt.Errorf("%s", result.ErrorMsg)
 	}
-	logger.Success(fmt.Sprintf("APK ready: %s", result.APKPath))
+	// FullBuild already confirmed the artifact; do not repeat it.
 	return nil
 }
 

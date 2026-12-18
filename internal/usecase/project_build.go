@@ -777,13 +777,13 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	os.RemoveAll(scratch)
 
 	if !input.Debug {
-		logger.Info(fmt.Sprintf("Mapping files (keep them with this release, never ship them): %s", mappingDir(projPath)))
+		logger.Info(fmt.Sprintf("Mapping files (keep them with this release, never ship them): %s", config.DisplayPath(mappingDir(projPath))))
 	}
 	if result.APKPath != "" {
-		logger.Success(fmt.Sprintf("APK ready: %s", result.APKPath))
+		logger.Success(fmt.Sprintf("APK ready: %s", config.DisplayPath(result.APKPath)))
 	}
 	if result.AABPath != "" {
-		logger.Success(fmt.Sprintf("AAB ready: %s", result.AABPath))
+		logger.Success(fmt.Sprintf("AAB ready: %s", config.DisplayPath(result.AABPath)))
 	}
 	return result
 }

@@ -167,12 +167,8 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 			if !result.Success {
 				return fmt.Errorf("%s", result.ErrorMsg)
 			}
-			if result.APKPath != "" {
-				logger.Success(fmt.Sprintf("APK ready: %s", result.APKPath))
-			}
-			if result.AABPath != "" {
-				logger.Success(fmt.Sprintf("AAB ready: %s", result.AABPath))
-			}
+			// FullBuild already confirms each artifact once, with a
+			// path relative to here; repeating it was duplicate noise.
 			return nil
 		},
 	}

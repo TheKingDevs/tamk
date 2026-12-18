@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -117,40 +118,192 @@ func showBanner() {
 		"Terminal Wizard · v" + config.DisplayVersion(),
 	}, currentBannerStyle()))
 	fmt.Println()
-	fmt.Println(separator("─", logger.AnsiGray, w))
+	// One column short of the terminal: a rule exactly as wide as
+	// the screen leaves some terminals in pending-wrap and the
+	// newline then drops a stray blank line under it.
+	fmt.Println(separator("─", logger.AnsiGray, w-1))
 	fmt.Println()
 }
 
-func showSuccessBanner(name, projType, projPath, pkg string) {
-	// Same color discipline as the banner and prompts: no escape
-	// codes into pipes, logs, NO_COLOR or dumb terminals.
+func showSuccessBanner(name, projType, framework, projPath, pkg string) {
+	fmt.Print(renderSuccessScreen(name, projType, framework, projPath, pkg, termWidth()))
+}
+
+// renderSuccessScreen is the post-password confirmation, with the
+// same discipline as the install-offer block: air before and after,
+// one language (the wizard's English), every line inside the real
+// terminal width, and paths relative to where the user stands
+// ("./MyApp", "secret/project.keystore") instead of the absolute
+// Termux path that used to wrap mid-word across the phone screen.
+// No decorative rule: the old double-line box was wider than the
+// terminal and left "══" residue on the next line.
+func renderSuccessScreen(name, projType, framework, projPath, pkg string, width int) string {
+	if width <= 0 {
+		width = termWidth()
+	}
+	if width < 24 {
+		width = 24
+	}
+	// Prose stays in a readable column even on wide terminals.
+	textWidth := width - 4
+	if textWidth > 64 {
+		textWidth = 64
+	}
 	paint := func(code, text string) string {
 		if !logger.ColorEnabled() {
 			return text
 		}
 		return code + text + logger.AnsiReset
 	}
-	fmt.Println()
-	fmt.Println("  " + paint(logger.AnsiGreen, separator("═", logger.AnsiGreen, 0)))
-	fmt.Println("  " + paint(logger.AnsiGreen, "✅  PROJETO '"+name+"' CRIADO!"))
-	fmt.Println("  " + paint(logger.AnsiGreen, separator("═", logger.AnsiGreen, 0)))
-	fmt.Println()
-	fmt.Println("  " + paint(logger.AnsiCyan, "▸") + " Tipo: " + paint(logger.AnsiBold, projType))
-	fmt.Println("  " + paint(logger.AnsiCyan, "▸") + " Pacote: " + paint(logger.AnsiBold, pkg))
-	fmt.Println("  " + paint(logger.AnsiCyan, "▸") + " Destino: " + paint(logger.AnsiBold, projPath))
-	fmt.Println()
-	fmt.Println("  " + paint(logger.AnsiGray, separator("─", logger.AnsiGray, 0)))
-	fmt.Println("  " + paint(logger.AnsiYellow+logger.AnsiBold, "Próximo passo:") + " " + paint(logger.AnsiGray, nextStepHint(name, projType)))
-	fmt.Println()
+
+	var b strings.Builder
+	b.WriteString("\n")
+	for i, line := range wrapDisplay("✓ Project '"+name+"' created", width-2) {
+		indent := "  "
+		if i > 0 {
+			indent = "    "
+		}
+		b.WriteString(indent + paint(logger.AnsiGreen+logger.AnsiBold, line) + "\n")
+	}
+	b.WriteString("\n")
+
+	fields := [][2]string{{"Type", projectTypeLabel(projType, framework)}}
+	if projType != string(entity.ProjectTypeConsole) {
+		fields = append(fields, [2]string{"Package", pkg})
+	}
+	fields = append(fields, [2]string{"Folder", config.DisplayPath(projPath)})
+	if projType != string(entity.ProjectTypeConsole) {
+		fields = append(fields, [2]string{"Keystore", "secret/project.keystore"})
+	}
+	for _, field := range fields {
+		b.WriteString(renderField(field[0], field[1], width, paint))
+	}
+
+	b.WriteString("\n")
+	b.WriteString("  " + paint(logger.AnsiYellow+logger.AnsiBold, "Next step") + "\n")
+	for _, line := range wrapDisplay(nextStepHint(name, projType), textWidth) {
+		b.WriteString("    " + paint(logger.AnsiCyan+logger.AnsiBold, line) + "\n")
+	}
+	if projType != string(entity.ProjectTypeConsole) {
+		note := "tamk build asks for the keystore password itself, " +
+			"so it never goes on the command line."
+		for _, line := range wrapDisplay(note, textWidth) {
+			b.WriteString("    " + paint(logger.AnsiGray, line) + "\n")
+		}
+	}
+	b.WriteString("\n")
+	return b.String()
 }
 
-// nextStepHint returns the command that actually works for the project
-// type: console projects run, they do not build an APK.
+// renderField renders one "Label   value" row. The value wraps under
+// itself (hanging indent aligned with the value column), never under
+// the label and never past the terminal width; on very narrow
+// terminals the label stacks above the value instead of squeezing
+// both into unreadable columns.
+func renderField(label, value string, width int, paint func(code, text string) string) string {
+	const indent = "    "
+	labelCol := 10 // "Keystore" + two spaces
+	valueWidth := width - len(indent) - labelCol
+	var b strings.Builder
+	if valueWidth < 12 {
+		b.WriteString(indent + paint(logger.AnsiGray, label) + "\n")
+		for _, line := range wrapDisplay(value, width-len(indent)-2) {
+			b.WriteString(indent + "  " + line + "\n")
+		}
+		return b.String()
+	}
+	padded := label + strings.Repeat(" ", labelCol-utf8.RuneCountInString(label))
+	for i, line := range wrapDisplay(value, valueWidth) {
+		if i == 0 {
+			b.WriteString(indent + paint(logger.AnsiGray, padded) + line + "\n")
+		} else {
+			b.WriteString(indent + strings.Repeat(" ", labelCol) + line + "\n")
+		}
+	}
+	return b.String()
+}
+
+// projectTypeLabel names the engine the way the wizard offered it,
+// not by its internal identifier ("ui_apk").
+func projectTypeLabel(projType, framework string) string {
+	switch projType {
+	case string(entity.ProjectTypeConsole):
+		return "Console"
+	case string(entity.ProjectTypeWebApp):
+		return "WebApp"
+	case string(entity.ProjectTypeUIAPK):
+		if framework == string(entity.UIFrameworkCompose) {
+			return "Android · Compose"
+		}
+		return "Android · XML"
+	default:
+		return projType
+	}
+}
+
+// nextStepHint returns the command that actually works for the
+// project type: console projects run, they do not build an APK. The
+// build hint carries no password flag: tamk build asks for the
+// keystore password with a hidden prompt, and suggesting it in argv
+// would put the secret in shell history and the process list.
 func nextStepHint(name, projType string) string {
 	if projType == string(entity.ProjectTypeConsole) {
 		return "cd " + name + " && tamk run"
 	}
-	return "cd " + name + " && tamk build -p <senha>"
+	return "cd " + name + " && tamk build"
+}
+
+// wrapDisplay word-wraps text to width columns and guarantees no
+// line exceeds it. A single token longer than the width (a package
+// name, a path) breaks at its last separator inside the width —
+// after "/" or "." — so it reads as a path continuing, not a word
+// cut in half; only a token with no separator at all is hard-split.
+func wrapDisplay(text string, width int) []string {
+	if width < 8 {
+		width = 8
+	}
+	var lines []string
+	current := ""
+	flush := func() {
+		if current != "" {
+			lines = append(lines, current)
+			current = ""
+		}
+	}
+	for _, word := range strings.Fields(text) {
+		for utf8.RuneCountInString(word) > width {
+			flush()
+			head, tail := splitLongToken(word, width)
+			lines = append(lines, head)
+			word = tail
+		}
+		switch {
+		case current == "":
+			current = word
+		case utf8.RuneCountInString(current)+1+utf8.RuneCountInString(word) <= width:
+			current += " " + word
+		default:
+			flush()
+			current = word
+		}
+	}
+	flush()
+	if len(lines) == 0 {
+		return []string{""}
+	}
+	return lines
+}
+
+func splitLongToken(token string, width int) (string, string) {
+	runes := []rune(token)
+	cut := width
+	for i := width - 1; i >= 4; i-- {
+		if strings.ContainsRune("/._-", runes[i]) {
+			cut = i + 1
+			break
+		}
+	}
+	return string(runes[:cut]), string(runes[cut:])
 }
 
 func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseCase) error {
@@ -276,7 +429,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		return err
 	}
 
-	showSuccessBanner(name, string(projType), output.ProjectPath, output.Project.PackageName)
+	showSuccessBanner(name, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName)
 
 	return nil
 }
@@ -333,7 +486,7 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 	pwd := password
 	if pwd == "" && (projType == entity.ProjectTypeWebApp || projType == entity.ProjectTypeUIAPK) {
 		pwd = "test123"
-		logger.Warn("No -p password given: keystore created with the well-known default password \"test123\". Pass -p with a strong password for anything you publish.")
+		logger.Warn("No password given: keystore created with the well-known default password \"test123\". Create the project interactively (tamk create) to choose a strong password at the hidden prompt for anything you publish.")
 	}
 
 	output, err := uc.Execute(ctx, usecase.CreateProjectInput{
@@ -350,6 +503,6 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		return err
 	}
 
-	showSuccessBanner(name, string(projType), output.ProjectPath, output.Project.PackageName)
+	showSuccessBanner(name, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName)
 	return nil
 }
