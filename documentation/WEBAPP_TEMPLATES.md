@@ -68,12 +68,66 @@ navegador do próprio usuário, com a sessão dele e a lista nativa de
 contas. Sem provedor de Custom Tab, abre no navegador externo.
 Links `tel:`, `mailto:` e afins também vão para o sistema.
 
+A URL do login é aberta **exatamente como o site a montou**:
+`redirect_uri`, `state` e qualquer parâmetro de callback são do
+site e nunca são reescritos pelo app — reescrever quebraria o fluxo
+e o callback registrado no provedor. Se depois de escolher a conta
+a aba cai numa rota inexistente do seu servidor (por exemplo um
+JSON `{"error":{"code":"NOT_FOUND","message":"Route not found"}}`),
+o problema está no callback do site, não no app: confira se a rota
+de callback do provedor está montada no servidor que o
+`redirect_uri` aponta (o mesmo host do `redirect_uri` registrado no
+console do provedor, com o handler de auth respondendo GET nessa
+rota), se a URL base pública do servidor de auth está configurada
+com esse host, e se a origem do site está na lista de origens
+confiáveis do servidor de auth.
+
+### Volta para o app: `auth_return_url`
+
 Limite honesto: o cookie da Custom Tab **não volta sozinho** para a
-WebView. O usuário escolhe a conta no navegador, mas estar logado
-dentro do app depois depende do fluxo do seu site — por exemplo,
-redirecionar de volta para uma página que a WebView carrega já com
-sessão, ou um deep link para o app. Se o seu site só sabe logar
-dentro da própria página, ofereça também login por e-mail/senha ou
+WebView — ele pertence ao navegador. Sem um caminho de volta, o
+usuário termina o login dentro da aba do navegador e o app continua
+na tela de login (ao voltar para o app, a página recarrega uma vez,
+mas a sessão do navegador não entra na WebView).
+
+O caminho de volta é um link de retorno que o site abre depois do
+callback. Configure no `tamk.config` do WebApp externo (o wizard
+pergunta, opcional; nas flags é `--auth-return-url`):
+
+```json
+"auth_return_url": "myapp://auth/callback"
+```
+
+Também aceita um app link https do seu domínio
+(`https://example.com/app/auth-return`): nesse caso o build declara
+o intent-filter com `android:autoVerify="true"` e o seu domínio
+precisa publicar `/.well-known/assetlinks.json` nomeando o pacote
+do app e o SHA-256 do certificado que assina o APK instalado, senão
+o Android entrega o link ao navegador, não ao app. O caminho precisa
+ser específico — nunca o domínio inteiro.
+
+Com isso, a cada build o manifesto ganha o intent-filter do link
+(atividade `singleTop`, retorno em `onNewIntent`) e o runtime passa
+a tratar o retorno. Depois do callback, o site redireciona para o
+link dizendo onde a WebView deve pousar, **na própria origem**:
+
+```
+myapp://auth/callback?url=https%3A%2F%2Fexample.com%2Fauth%2Fapp-callback%3Fcode%3DCODIGO_DE_USO_UNICO
+```
+
+(`/caminho` relativo também vale; destino de outra origem é
+ignorado — o link de retorno nunca vira redirecionamento aberto
+dentro do app.) O desenho recomendado é: o callback do provedor
+cria um código curto de uso único, redireciona para o link de
+retorno com `url` apontando para um endpoint seu que troca esse
+código pela sessão **dentro da WebView** (cookie na resposta) e
+redireciona para o painel. Nunca coloque um token de longa duração
+nessa URL. Sem `?url=`, um app link https carrega ele mesmo na
+WebView (o endpoint pode criar a sessão ali) e um deep link de
+scheme próprio recarrega a URL inicial.
+
+Se o seu site só sabe logar dentro da própria página e não pode
+implementar o retorno, ofereça também login por e-mail/senha ou
 código, que funciona na WebView.
 
 O primeiro build de um WebApp baixa o `androidx.browser` uma vez
@@ -115,6 +169,8 @@ chamadas do template atual:
 - `shouldInterceptRequest` → `TamkWebRuntime.intercept(this, request)`
 - `onPageFinished` → `TamkWebRuntime.applyPageTheme(webView)`
 - URL inicial → `TamkWebRuntime.WEB_URL` (vem do `tamk.config`)
+- `onCreate`/`onNewIntent` → `TamkWebRuntime.handleReturnIntent(this, webView, intent)`
+- `onResume` → `TamkWebRuntime.onResume(webView)`
 - `onDestroy` → `TamkWebRuntime.release()`
 
 Com assets locais e build de distribuição, uma MainActivity sem o

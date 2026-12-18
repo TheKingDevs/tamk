@@ -110,13 +110,30 @@ class MainActivity : Activity() {
         // TamkWebRuntime on every build: editing web_url and
         // rebuilding is enough, no source edit needed.
         val webUrl = TamkWebRuntime.WEB_URL
-        if (!TamkWebRuntime.handleNavigation(this, webView, Uri.parse(webUrl))) {
+        // Opened from the sign-in return link (auth_return_url):
+        // land where the site asked instead of the start URL.
+        if (!TamkWebRuntime.handleReturnIntent(this, webView, intent) &&
+            !TamkWebRuntime.handleNavigation(this, webView, Uri.parse(webUrl))
+        ) {
             webView.loadUrl(webUrl)
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Sign-in finished in the Custom Tab and the site
+        // redirected to the return link: this activity is
+        // singleTop, so the return arrives here and the WebView
+        // loads the landing page the site named.
+        TamkWebRuntime.handleReturnIntent(this, webView, intent)
+    }
+
     override fun onResume() {
         super.onResume()
+        // Back from a sign-in Custom Tab without a return link:
+        // refresh once instead of leaving a stale login screen.
+        TamkWebRuntime.onResume(webView)
         val filter = IntentFilter().apply {
             addAction(ACTION_REFRESH_ASSET)
             addAction(ACTION_REFRESH_ALL)

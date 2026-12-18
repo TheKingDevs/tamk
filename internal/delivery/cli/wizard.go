@@ -364,7 +364,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	// Stage 1: project details under the banner.
 	showBanner()
 
-	var name, company, version, webURL string
+	var name, company, version, webURL, authReturnURL string
 	var projType entity.ProjectType
 	var webMode entity.WebContentMode
 	var iconImage image.Image
@@ -456,6 +456,22 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 				}
 				fieldError("URL must start with http:// or https://")
 			}
+			// Optional sign-in return link: where the site sends
+			// the user back into the app after a Google sign-in
+			// that ran in a Custom Tab. Empty skips it; it can be
+			// set later as auth_return_url in tamk.config.
+			for {
+				answer := ask("Sign-in return link (optional)", "skip")
+				if strings.TrimSpace(answer) == "" || strings.EqualFold(strings.TrimSpace(answer), "skip") {
+					break
+				}
+				normalized, err := usecase.ValidateAuthReturnURL(answer)
+				if err == nil {
+					authReturnURL = normalized
+					break
+				}
+				fieldError(err.Error())
+			}
 			// Stage 4: only the app icon question.
 			clearStage()
 			iconImage, iconLabel = askWebAppIcon(ctx, webURL)
@@ -480,15 +496,16 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	}
 
 	output, err := uc.Execute(ctx, usecase.CreateProjectInput{
-		Name:        name,
-		Type:        projType,
-		Version:     version,
-		Company:     company,
-		Password:    pwd,
-		WebURL:      webURL,
-		WebMode:     webMode,
-		UIFramework: uiFw,
-		IconImage:   iconImage,
+		Name:          name,
+		Type:          projType,
+		Version:       version,
+		Company:       company,
+		Password:      pwd,
+		WebURL:        webURL,
+		WebMode:       webMode,
+		AuthReturnURL: authReturnURL,
+		UIFramework:   uiFw,
+		IconImage:     iconImage,
 	})
 	if err != nil {
 		return err
@@ -567,7 +584,7 @@ func loadLocalIcon(path string) (image.Image, error) {
 	return img, nil
 }
 
-func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, name, projTypeStr, version, company, webURL, webModeStr, framework, iconChoice, iconFile string) error {
+func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, name, projTypeStr, version, company, webURL, webModeStr, framework, iconChoice, iconFile, authReturnURL string) error {
 	var projType entity.ProjectType
 	switch projTypeStr {
 	case "console":
@@ -612,6 +629,9 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 	}
 	if projType != entity.ProjectTypeUIAPK {
 		uiFw = ""
+	}
+	if authReturnURL != "" && (projType != entity.ProjectTypeWebApp || webMode != entity.WebContentExternal) {
+		return fmt.Errorf("--auth-return-url is only available for external webapp projects (--type webapp --web-mode external)")
 	}
 
 	// Icon choice: only an external WebApp can take a site or local
@@ -671,15 +691,16 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 	}
 
 	output, err := uc.Execute(ctx, usecase.CreateProjectInput{
-		Name:        name,
-		Type:        projType,
-		Version:     version,
-		Company:     company,
-		Password:    pwd,
-		WebURL:      webURL,
-		WebMode:     webMode,
-		UIFramework: uiFw,
-		IconImage:   iconImage,
+		Name:          name,
+		Type:          projType,
+		Version:       version,
+		Company:       company,
+		Password:      pwd,
+		WebURL:        webURL,
+		WebMode:       webMode,
+		AuthReturnURL: authReturnURL,
+		UIFramework:   uiFw,
+		IconImage:     iconImage,
 	})
 	if err != nil {
 		return err

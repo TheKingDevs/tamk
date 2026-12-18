@@ -11,7 +11,7 @@ import (
 // values that come from tamk.config (start URL, mode) and the asset
 // key are baked in here, in the scratch directory, so the project
 // sources stay untouched and the next build re-reads the config.
-func webRuntimeSource(packageName, webURL string, external, encrypted bool, key []byte) string {
+func webRuntimeSource(packageName, webURL, authReturnURL string, external, encrypted bool, key []byte) string {
 	hosts := make([]string, 0, len(authHosts))
 	for _, host := range authHosts {
 		hosts = append(hosts, strconv.Quote(host))
@@ -32,6 +32,7 @@ func webRuntimeSource(packageName, webURL string, external, encrypted bool, key 
 	replacer := strings.NewReplacer(
 		"__PACKAGE__", packageName,
 		"__WEB_URL__", kotlinStringEscap.Replace(webURL),
+		"__AUTH_RETURN_URL__", kotlinStringEscap.Replace(authReturnURL),
 		"__EXTERNAL__", fmt.Sprintf("%v", external),
 		"__ENCRYPTED__", fmt.Sprintf("%v", encrypted),
 		"__ASSET_HOST__", assetOriginHost,
@@ -91,6 +92,14 @@ object TamkWebRuntime {
     /** True when the WebApp loads a remote site. */
     const val EXTERNAL: Boolean = __EXTERNAL__
 
+    /**
+     * Sign-in return link from tamk.config (auth_return_url), or
+     * empty. After the OAuth callback the site redirects here to
+     * bring the user back from the Custom Tab into this app; see
+     * handleReturnIntent.
+     */
+    const val AUTH_RETURN_URL: String = "__AUTH_RETURN_URL__"
+
     private const val ENCRYPTED_ASSETS: Boolean = __ENCRYPTED__
     private const val ASSET_HOST: String = "__ASSET_HOST__"
 
@@ -100,6 +109,12 @@ object TamkWebRuntime {
     // user's own browser, with its session and account list. The
     // WebView user agent is never spoofed to evade that block.
     private val AUTH_HOSTS = setOf(__AUTH_HOSTS__)
+
+    // True between opening a sign-in Custom Tab and coming back, so
+    // onResume can refresh the page once (the site may have a
+    // session by then) instead of leaving a stale login screen.
+    @Volatile
+    private var authPending: Boolean = false
 
     private var container: FrameLayout? = null
     private var barColor: Int = Color.rgb(0x15, 0x65, 0xC0)
@@ -316,9 +331,19 @@ object TamkWebRuntime {
      */
     fun handleNavigation(activity: Activity, view: WebView?, uri: Uri): Boolean {
         val scheme = uri.scheme?.lowercase() ?: return false
+        if (isAuthReturn(uri)) {
+            authPending = false
+            view?.loadUrl(authReturnTarget(uri))
+            return true
+        }
         when (scheme) {
             "http", "https" -> {
                 if (isAuthUrl(uri)) {
+                    // The URL is opened exactly as the site built
+                    // it: redirect_uri and callback parameters are
+                    // the site's, and rewriting them would break
+                    // the OAuth flow (and its registered callback).
+                    authPending = true
                     openCustomTab(activity, uri)
                     return true
                 }
@@ -338,6 +363,73 @@ object TamkWebRuntime {
                 return true
             }
         }
+    }
+
+    /**
+     * Handles the intent the app was opened (or re-opened) with.
+     * Returns true when it was the configured sign-in return link
+     * and the WebView is loading where the site asked to land, so
+     * the caller must not load the start URL over it. Call from
+     * onCreate (before the first load) and onNewIntent.
+     */
+    fun handleReturnIntent(activity: Activity, view: WebView?, intent: Intent?): Boolean {
+        val uri = intent?.data ?: return false
+        if (!isAuthReturn(uri)) return false
+        authPending = false
+        view?.loadUrl(authReturnTarget(uri))
+        return true
+    }
+
+    /**
+     * Call from onResume. When the user comes back from a sign-in
+     * Custom Tab without a return link (closed the tab, or the site
+     * has no return redirect yet), the page reloads once so it can
+     * pick up whatever session state exists instead of showing the
+     * stale pre-login screen forever. The browser session cookie
+     * itself does not transfer to the WebView; a site that needs
+     * the user signed in inside the app must hand off through the
+     * return link (one-time code exchange on its own origin).
+     */
+    fun onResume(view: WebView?) {
+        if (!authPending) return
+        authPending = false
+        view?.reload()
+    }
+
+    private fun isAuthReturn(uri: Uri): Boolean {
+        if (AUTH_RETURN_URL.isEmpty()) return false
+        val configured = Uri.parse(AUTH_RETURN_URL)
+        if (!configured.scheme.equals(uri.scheme, ignoreCase = true)) return false
+        if (!configured.host.equals(uri.host, ignoreCase = true)) return false
+        val configuredPath = (configured.path ?: "").removeSuffix("/")
+        if (configuredPath.isEmpty()) return true
+        val path = uri.path ?: ""
+        return path == configuredPath || path.startsWith(configuredPath + "/")
+    }
+
+    // Where the WebView lands on return. The site names it with
+    // ?url= (or return_to/next), but only on the start URL's own
+    // origin: a return link must never become an open redirect
+    // into an arbitrary site inside the app. Without a usable
+    // target, an https return link loads itself (its endpoint can
+    // set the WebView session cookie) and a custom-scheme link
+    // reloads the start URL.
+    private fun authReturnTarget(uri: Uri): String {
+        val web = Uri.parse(WEB_URL)
+        for (param in listOf("url", "return_to", "next")) {
+            val raw = uri.getQueryParameter(param) ?: continue
+            if (raw.startsWith("/") && !raw.startsWith("//")) {
+                return web.scheme + "://" + web.authority + raw
+            }
+            val target = Uri.parse(raw)
+            if (target.scheme == web.scheme &&
+                target.host.equals(web.host, ignoreCase = true)
+            ) {
+                return raw
+            }
+            break
+        }
+        return if (uri.scheme == "https") uri.toString() else WEB_URL
     }
 
     private fun isAuthUrl(uri: Uri): Boolean {

@@ -27,30 +27,32 @@ type projectConfig struct {
 	// the field was renamed carry "author" instead of "company". It
 	// is never written back (omitempty and Save leaves it empty), so
 	// the next save migrates the config to "company".
-	LegacyAuthor string                 `json:"author,omitempty"`
-	PackageName  string                 `json:"package"`
-	WebURL       string                 `json:"web_url,omitempty"`
-	WebMode      string                 `json:"web_mode,omitempty"`
-	UIFramework  string                 `json:"ui_framework,omitempty"`
-	MinSDK       int                    `json:"min_sdk,omitempty"`
-	TargetSDK    int                    `json:"target_sdk,omitempty"`
-	Security     *entity.SecurityConfig `json:"security,omitempty"`
+	LegacyAuthor  string                 `json:"author,omitempty"`
+	PackageName   string                 `json:"package"`
+	WebURL        string                 `json:"web_url,omitempty"`
+	WebMode       string                 `json:"web_mode,omitempty"`
+	AuthReturnURL string                 `json:"auth_return_url,omitempty"`
+	UIFramework   string                 `json:"ui_framework,omitempty"`
+	MinSDK        int                    `json:"min_sdk,omitempty"`
+	TargetSDK     int                    `json:"target_sdk,omitempty"`
+	Security      *entity.SecurityConfig `json:"security,omitempty"`
 }
 
 func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, path string) error {
 	// Never persist another engine's fields, whatever the caller set.
 	project.NormalizeTypeFields()
 	cfg := projectConfig{
-		Type:        project.Type,
-		Name:        project.Name,
-		Version:     project.Version,
-		Company:     project.Company,
-		PackageName: project.PackageName,
-		WebURL:      project.WebURL,
-		WebMode:     string(project.WebMode),
-		UIFramework: string(project.UIFramework),
-		MinSDK:      project.MinSDK,
-		TargetSDK:   project.TargetSDK,
+		Type:          project.Type,
+		Name:          project.Name,
+		Version:       project.Version,
+		Company:       project.Company,
+		PackageName:   project.PackageName,
+		WebURL:        project.WebURL,
+		WebMode:       string(project.WebMode),
+		AuthReturnURL: project.AuthReturnURL,
+		UIFramework:   string(project.UIFramework),
+		MinSDK:        project.MinSDK,
+		TargetSDK:     project.TargetSDK,
 	}
 
 	// Only include security config if enabled
@@ -99,16 +101,17 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 		company = cfg.LegacyAuthor
 	}
 	project := &entity.Project{
-		Name:        cfg.Name,
-		Type:        cfg.Type,
-		Version:     cfg.Version,
-		Company:     company,
-		PackageName: cfg.PackageName,
-		WebURL:      cfg.WebURL,
-		WebMode:     entity.WebContentMode(cfg.WebMode),
-		UIFramework: entity.UIFramework(cfg.UIFramework),
-		MinSDK:      cfg.MinSDK,
-		TargetSDK:   cfg.TargetSDK,
+		Name:          cfg.Name,
+		Type:          cfg.Type,
+		Version:       cfg.Version,
+		Company:       company,
+		PackageName:   cfg.PackageName,
+		WebURL:        cfg.WebURL,
+		WebMode:       entity.WebContentMode(cfg.WebMode),
+		AuthReturnURL: cfg.AuthReturnURL,
+		UIFramework:   entity.UIFramework(cfg.UIFramework),
+		MinSDK:        cfg.MinSDK,
+		TargetSDK:     cfg.TargetSDK,
 	}
 
 	// Drop fields from another engine (older configs leaked web_url
