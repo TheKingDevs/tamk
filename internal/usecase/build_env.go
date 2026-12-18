@@ -346,11 +346,27 @@ func (env *buildEnvironment) consumerKeepRules() string {
 // the JVM tree, so without this the compiler dies even though tamk
 // resolved java fine.
 func withJDKEnv(cmd *exec.Cmd, toolsDir string) *exec.Cmd {
+	env := cmd.Env
+	if env == nil {
+		env = os.Environ()
+	}
 	if os.Getenv("JAVA_HOME") == "" {
 		if home := tools.JDKHome(toolsDir); home != "" {
-			cmd.Env = append(os.Environ(), "JAVA_HOME="+home)
+			env = append(env, "JAVA_HOME="+home)
 		}
 	}
+	// The kotlinc script defaults to a 512 MB heap, which leaves no
+	// headroom for a Compose compile on a phone. Give it the same
+	// RAM-sized heap as the jar tools, capped at 1 GiB, unless the
+	// user already configured JAVA_OPTS.
+	if os.Getenv("JAVA_OPTS") == "" {
+		heap := javaHeapMB(totalRAMMB())
+		if heap > 1024 {
+			heap = 1024
+		}
+		env = append(env, fmt.Sprintf("JAVA_OPTS=-Xmx%dm", heap))
+	}
+	cmd.Env = env
 	return cmd
 }
 

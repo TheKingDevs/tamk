@@ -58,7 +58,10 @@ func TestDexInputJarsAddsKotlinStdlib(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jars := dexInputJars(nil, kotlinc)
+	jars, err := dexInputJars(nil, kotlinc)
+	if err != nil {
+		t.Fatalf("dexInputJars() error = %v", err)
+	}
 	if len(jars) != 1 || jars[0] != stdlib {
 		t.Fatalf("dexInputJars() = %v, want [%s]", jars, stdlib)
 	}
@@ -68,9 +71,60 @@ func TestDexInputJarsAddsKotlinStdlib(t *testing.T) {
 	if err := os.WriteFile(installedJar, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	jars = dexInputJars([]string{installedJar}, kotlinc)
+	jars, err = dexInputJars([]string{installedJar}, kotlinc)
+	if err != nil {
+		t.Fatalf("dexInputJars() with installed stdlib error = %v", err)
+	}
 	if len(jars) != 1 || !strings.Contains(jars[0], "kotlin-stdlib-2.5.0.jar") {
 		t.Fatalf("dexInputJars() with installed stdlib = %v, want only the installed jar", jars)
+	}
+}
+
+// Package layouts link kotlinc into a shared bin directory (Termux:
+// $PREFIX/bin/kotlinc -> $PREFIX/opt/kotlin/bin/kotlinc). The stdlib
+// must be found through the link; resolving relative to the link
+// silently omitted it and the APK crashed on launch.
+func TestDexInputJarsFollowsKotlincSymlink(t *testing.T) {
+	prefix := t.TempDir()
+	dist := filepath.Join(prefix, "opt", "kotlin")
+	if err := os.MkdirAll(filepath.Join(dist, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dist, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(prefix, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realKotlinc := filepath.Join(dist, "bin", "kotlinc")
+	if err := os.WriteFile(realKotlinc, []byte("kotlinc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdlib := filepath.Join(dist, "lib", "kotlin-stdlib.jar")
+	if err := os.WriteFile(stdlib, []byte("stdlib"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(prefix, "bin", "kotlinc")
+	if err := os.Symlink(realKotlinc, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	jars, err := dexInputJars(nil, link)
+	if err != nil {
+		t.Fatalf("dexInputJars() via symlink error = %v", err)
+	}
+	if len(jars) != 1 || jars[0] != stdlib {
+		t.Fatalf("dexInputJars() via symlink = %v, want [%s]", jars, stdlib)
+	}
+}
+
+// A missing stdlib must fail the build loudly instead of producing an
+// APK that crashes on launch.
+func TestDexInputJarsMissingStdlibIsError(t *testing.T) {
+	dist := t.TempDir()
+	kotlinc := filepath.Join(dist, "bin", "kotlinc")
+	if _, err := dexInputJars(nil, kotlinc); err == nil {
+		t.Fatal("dexInputJars() without stdlib = nil error, want failure")
 	}
 }
 

@@ -472,16 +472,30 @@ class TamkGuardProvider : ContentProvider() {
         if (!verify(ctx)) {
             try {
                 Toast.makeText(ctx, "Este aplicativo nao pode ser iniciado.", Toast.LENGTH_LONG).show()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+            }
+            // Remove the task before dying: killing the process alone
+            // makes ActivityManager relaunch the activity, and the
+            // guard kills it again in a loop.
+            try {
+                val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                for (task in am.appTasks) {
+                    task.finishAndRemoveTask()
+                }
+            } catch (_: Throwable) {
             }
             Process.killProcess(Process.myPid())
         }
         return true
     }
 
+    // Fail closed on any Throwable, not just Exception: a linkage
+    // error inside the check must stop the app with the generic
+    // message instead of crashing the provider installation, which
+    // surfaces as a relaunch loop with no explanation.
     private fun verify(ctx: Context): Boolean {
         return try {
-            if (ctx.packageName != EXPECTED_PACKAGE) return false
+            if (!EXPECTED_PACKAGE.equals(ctx.packageName)) return false
             val info = ctx.applicationInfo
             if (info.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) return false
             val actual = signingHashes(ctx)
@@ -493,29 +507,46 @@ class TamkGuardProvider : ContentProvider() {
                 }
             }
             false
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
 
+    // Plain loops and java.util collections only: the guard runs
+    // before any app code and must not depend on Kotlin stdlib
+    // helpers (Intrinsics, CollectionsKt) being present in the DEX.
     private fun signingHashes(ctx: Context): List<ByteArray> {
         val pm = ctx.packageManager
-        val certs: List<ByteArray> = if (Build.VERSION.SDK_INT >= 28) {
+        val certs = java.util.ArrayList<ByteArray>()
+        if (Build.VERSION.SDK_INT >= 28) {
             val info = pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-            val signing = info.signingInfo ?: return emptyList()
+            val signing = info.signingInfo ?: return certs
             val signers = if (signing.hasMultipleSigners()) {
                 signing.apkContentsSigners
             } else {
                 signing.signingCertificateHistory
             }
-            signers.map { it.toByteArray() }
+            if (signers != null) {
+                for (signer in signers) {
+                    certs.add(signer.toByteArray())
+                }
+            }
         } else {
             @Suppress("DEPRECATION")
             val info = pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES)
             @Suppress("DEPRECATION")
-            info.signatures?.map { it.toByteArray() } ?: emptyList()
+            val signatures = info.signatures
+            if (signatures != null) {
+                for (signature in signatures) {
+                    certs.add(signature.toByteArray())
+                }
+            }
         }
-        return certs.map { MessageDigest.getInstance("SHA-256").digest(it) }
+        val hashes = java.util.ArrayList<ByteArray>()
+        for (cert in certs) {
+            hashes.add(MessageDigest.getInstance("SHA-256").digest(cert))
+        }
+        return hashes
     }
 
     private fun decode(encoded: IntArray): ByteArray {

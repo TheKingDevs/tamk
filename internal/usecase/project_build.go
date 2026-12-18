@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,13 +62,58 @@ func toolArgv(tool string) []string {
 		// The class name is the final token and never contains spaces;
 		// the jar path before it may.
 		if i := strings.LastIndex(rest, " "); i >= 0 {
-			return []string{java, "-cp", rest[:i], rest[i+1:]}
+			return []string{java, javaHeapArg(), "-cp", rest[:i], rest[i+1:]}
 		}
 	}
 	if java, jar, ok := strings.Cut(tool, " -jar "); ok {
-		return []string{java, "-jar", jar}
+		return []string{java, javaHeapArg(), "-jar", jar}
 	}
 	return []string{tool}
+}
+
+// javaHeapArg sizes the heap for jar-based build tools (R8/D8 above
+// all). The JVM default is 25% of RAM: on a 4 GB phone that is a
+// 1 GiB heap for an R8 Compose run measured at ~1.3 GB RSS, which
+// means GC thrashing or an OOM/LMKD kill minutes into the build.
+// Half the RAM, capped at 2 GiB so a weak device is not pushed into
+// the low-memory killer, floored at 512 MiB.
+func javaHeapArg() string {
+	return fmt.Sprintf("-Xmx%dm", javaHeapMB(totalRAMMB()))
+}
+
+func javaHeapMB(totalMB int) int {
+	if totalMB <= 0 {
+		return 2048
+	}
+	heap := totalMB / 2
+	if heap > 2048 {
+		heap = 2048
+	}
+	if heap < 512 {
+		heap = 512
+	}
+	return heap
+}
+
+// totalRAMMB reads MemTotal from /proc/meminfo (Linux and Android).
+// It returns 0 where that is unavailable; callers then use the cap.
+func totalRAMMB() int {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				kb, err := strconv.Atoi(fields[1])
+				if err == nil {
+					return kb / 1024
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // buildDexArgs assembles D8/R8 arguments. Library jars are program inputs,
@@ -105,10 +151,27 @@ func buildDexArgs(debug bool, sdkPath, outputDir, minAPI, pgConf, mapOutput, res
 
 // kotlinStdlibJar locates kotlin-stdlib.jar in the Kotlin distribution that
 // provides kotlinc (<dist>/bin/kotlinc, <dist>/lib/kotlin-stdlib.jar).
+// Package layouts link the compiler into a shared bin directory (the
+// Termux kotlin package links $PREFIX/bin/kotlinc into
+// $PREFIX/opt/kotlin/bin), so the link must be resolved first: relative
+// to the unresolved link the candidate is $PREFIX/lib/kotlin-stdlib.jar,
+// which does not exist, and the stdlib silently stayed out of the DEX —
+// the APK built, installed, and crashed on launch with
+// NoClassDefFoundError for kotlin/jvm/internal/Intrinsics.
 func kotlinStdlibJar(kotlincPath string) string {
-	candidate := filepath.Join(filepath.Dir(filepath.Dir(kotlincPath)), "lib", "kotlin-stdlib.jar")
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate
+	if resolved, err := filepath.EvalSymlinks(kotlincPath); err == nil {
+		kotlincPath = resolved
+	}
+	binDir := filepath.Dir(kotlincPath)
+	candidates := []string{
+		filepath.Join(filepath.Dir(binDir), "lib", "kotlin-stdlib.jar"),
+		filepath.Join(binDir, "..", "share", "kotlin", "lib", "kotlin-stdlib.jar"),
+		filepath.Join(binDir, "..", "lib", "kotlin", "lib", "kotlin-stdlib.jar"),
+	}
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err == nil {
+			return filepath.Clean(candidate)
+		}
 	}
 	return ""
 }
@@ -117,18 +180,20 @@ func kotlinStdlibJar(kotlincPath string) string {
 // library jar, plus the Kotlin standard library from the compiler
 // distribution when the user has not installed one explicitly. Kotlin code
 // always references the runtime (Intrinsics, Metadata), so an APK without
-// it crashes on launch.
-func dexInputJars(installed []string, kotlincPath string) []string {
+// it crashes on launch; a missing stdlib is a build error, never a silent
+// omission.
+func dexInputJars(installed []string, kotlincPath string) ([]string, error) {
 	jars := append([]string(nil), installed...)
 	for _, jar := range jars {
 		if strings.HasPrefix(filepath.Base(jar), "kotlin-stdlib") {
-			return jars
+			return jars, nil
 		}
 	}
-	if stdlib := kotlinStdlibJar(kotlincPath); stdlib != "" {
-		jars = append(jars, stdlib)
+	stdlib := kotlinStdlibJar(kotlincPath)
+	if stdlib == "" {
+		return nil, fmt.Errorf("kotlin-stdlib.jar not found next to kotlinc (%s); the APK would crash on launch without it — reinstall the Kotlin compiler with 'tamk setup'", kotlincPath)
 	}
-	return jars
+	return append(jars, stdlib), nil
 }
 
 // jarsFingerprint hashes jar paths and contents so installing, removing or
@@ -1214,7 +1279,10 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		return failedResult(phase, "no .class files found in "+objDir)
 	}
 
-	libJars := dexInputJars(env.classesJars(), tools.kotlinc)
+	libJars, err := dexInputJars(env.classesJars(), tools.kotlinc)
+	if err != nil {
+		return failedResult(phase, err.Error())
+	}
 	minSdk := extractMinSdkVersion(plan.manifestPath)
 	pgConf, mapOutput := "", ""
 	if !debug {
