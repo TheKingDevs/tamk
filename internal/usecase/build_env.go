@@ -247,7 +247,7 @@ func (env *buildEnvironment) compileLibraryResources(ctx context.Context, aapt2P
 		defer os.Remove(tmp)
 		cmd := exec.CommandContext(ctx, aapt2Path, "compile", "--dir", j.lib.ResDir, "-o", tmp)
 		if out, err := run(cmd); err != nil {
-			return fmt.Errorf("compile resources of %s: %s", j.lib.Label, strings.TrimSpace(string(out)))
+			return fmt.Errorf("compile resources of %s: %s", j.lib.Label, stageCause(out, err))
 		}
 		if err := os.Rename(tmp, j.compiled); err != nil && !fileExists(j.compiled) {
 			return err
@@ -480,7 +480,7 @@ func compileRClasses(ctx context.Context, genDir, objDir, sdkPath string, run fu
 	args := []string{"-cp", sdkPath, "-d", objDir, "-source", "17", "-target", "17", "-nowarn"}
 	args = append(args, sources...)
 	if out, err := run(exec.CommandContext(ctx, javac, args...)); err != nil {
-		return false, fmt.Errorf("compile generated R classes: %s", strings.TrimSpace(string(out)))
+		return false, fmt.Errorf("compile generated R classes: %s", stageCause(out, err))
 	}
 	return true, nil
 }
