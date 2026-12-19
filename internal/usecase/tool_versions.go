@@ -24,8 +24,12 @@ import (
 // (see the tools version policy); every build still probes the
 // resolved versions in parallel, logs them behind --verbose, and
 // warns once in plain language when a tool is older than the
-// supported minimum. Probes never fail the build: an unprobeable
-// tool reports "unknown", not a guess, and unknown never warns.
+// supported minimum or a managed copy does not report a version
+// at all (it is present but does not run — the state that once
+// failed builds with an empty cause and no warning). Probes never
+// fail the build: an unprobeable tool reports "unknown", not a
+// guess. The one silent unknown is a PATH zipalign, which has no
+// version flag and no source.properties in its Termux package.
 
 // toolOrigin labels where a resolved tool came from: the managed
 // tools directory (downloaded by `tamk setup`, pinned) or the PATH.
@@ -130,16 +134,18 @@ func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved bui
 	wg.Wait()
 
 	parts := make([]string, len(entries))
+	origins := make([]string, len(entries))
 	for i, e := range entries {
 		origin := toolOrigin(e.tool, uc.cfg.ToolsDir, uc.cfg.TAMKHome)
 		if e.label == "java" && os.Getenv("JAVA_HOME") != "" &&
 			strings.HasPrefix(e.tool, os.Getenv("JAVA_HOME")) {
 			origin = "JAVA_HOME"
 		}
+		origins[i] = origin
 		parts[i] = fmt.Sprintf("%s %s (%s)", displayToolLabel(e.label), versions[i], origin)
 	}
 	logger.Debug("Tools: " + strings.Join(parts, " · "))
-	warnOutdatedTools(entries, versions)
+	warnToolVersions(entries, versions, origins)
 	return r8Metadata
 }
 
@@ -171,27 +177,37 @@ func displayToolLabel(name string) string {
 	}
 }
 
-// warnOutdatedTools is the one plain-language warning for tools
-// older than the supported minimum: what it means and the command
-// that fixes it, with names and versions only in the debug detail.
-// The build itself never downloads over a present tool.
+// warnToolVersions is the plain-language warning for tools older
+// than the supported minimum and for managed copies that do not
+// report a version at all: what it means and the command that
+// fixes it, with names and versions only in the debug detail. A
+// PATH tool reporting unknown is not warned about here (the stage
+// that runs it reports the real cause if it truly cannot run),
+// and neither is a PATH zipalign, whose unknown is benign. The
+// build itself never downloads over a present tool.
 type toolVersionEntry struct {
 	label string
 	tool  string
 	probe func() string
 }
 
-func warnOutdatedTools(entries []toolVersionEntry, versions []string) {
-	var outdated []string
+func warnToolVersions(entries []toolVersionEntry, versions, origins []string) {
+	var outdated, notRunning []string
 	for i, e := range entries {
-		if tools.BelowMinimum(e.label, versions[i]) {
+		switch {
+		case tools.BelowMinimum(e.label, versions[i]):
 			minimum, _ := tools.MinimumVersion(e.label)
 			outdated = append(outdated, fmt.Sprintf("%s %s (minimum %s)", e.label, versions[i], minimum))
+		case versions[i] == "unknown" && origins[i] == "managed":
+			notRunning = append(notRunning, e.label)
 		}
 	}
-	if len(outdated) == 0 {
-		return
+	if len(outdated) > 0 {
+		logger.Warn("Some build tools on this device are older than tamk supports, which can change or break the result. Run 'tamk setup' to update them.")
+		logger.Debug("Outdated tools: " + strings.Join(outdated, ", "))
 	}
-	logger.Warn("Some build tools on this device are older than tamk supports, which can change or break the result. Run 'tamk setup' to update them.")
-	logger.Debug("Outdated tools: " + strings.Join(outdated, ", "))
+	if len(notRunning) > 0 {
+		logger.Warn("A build tool copy downloaded by tamk does not run on this device, which will break the build. Run 'tamk setup' to repair it.")
+		logger.Debug("Managed tools not reporting a version: " + strings.Join(notRunning, ", "))
+	}
 }
