@@ -37,7 +37,7 @@ type aarLibrary struct {
 	ManifestData  []byte
 	RTxtData      []byte
 	ProguardData  []byte
-	MinCompileSDK int
+	MinCompileSDK compileSDK
 	Depth         int
 }
 
@@ -200,17 +200,29 @@ func extractAARFresh(aarPath, destDir string) error {
 	return nil
 }
 
-func parseAARMetadataMinCompileSDK(data string) int {
+// parseAARMetadataMinCompileSDK reads both halves of the compile
+// level an AAR declares: minCompileSdk and minCompileMinorSdk. The
+// minor is not decoration — Compose 1.13.1 declares 37.1, and
+// dropping it compiled those libraries against the 37.0 jar.
+func parseAARMetadataMinCompileSDK(data string) compileSDK {
+	var sdk compileSDK
 	for _, line := range strings.Split(data, "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if ok && key == "minCompileSdk" {
-			n, err := strconv.Atoi(strings.TrimSpace(value))
-			if err == nil {
-				return n
-			}
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "minCompileSdk":
+			sdk.Major = n
+		case "minCompileMinorSdk":
+			sdk.Minor = n
 		}
 	}
-	return 0
+	return sdk
 }
 
 func fileExists(path string) bool {

@@ -147,6 +147,35 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **CLI sweep: every command validates its arguments**: an unknown
+  command, a stray argument (`tamk setup extra`, `tamk update
+  extra`, `tamk version extra`, `tamk libs list extra`), an unknown
+  help topic or an unknown completion shell now fails with a usage
+  error instead of printing help with exit 0 — or, for setup and
+  update, running anyway. Partial create flags (`tamk create -n
+  MyApp` without `--type`) say what is missing instead of dropping
+  the flags and opening the wizard; the wizard itself now ends with
+  a clear error on a closed stdin (it used to spin at full CPU in
+  the password loop, ignoring SIGTERM). Build-only flags
+  (`--guardian`, `--optimize`, `--parallel`, `--debug`) live on
+  `tamk build` instead of every command's help, `--target` is
+  validated before the project lookup, `tamk --version` works, an
+  external WebApp without `--url` and a keystore password under 6
+  characters are rejected up front with a clear message, `tamk run`
+  compiles lone Java files with javac (kotlinc failed them with "no
+  source files"), and piped `tamk libs list` output carries no ANSI
+  escapes.
+
+- **Compose compiles against platform 37.1**: the pinned Compose
+  libraries declare `minCompileSdk=37` with
+  `minCompileMinorSdk=1`, but the minor was dropped and builds
+  compiled against the 37.0 `android.jar`. The compile level is now
+  major.minor end to end — AAR metadata parsing, the required
+  level, the platform download (archive name and checksum resolved
+  from the official SDK repository index, never guessed), the
+  `android-37.1` cache directory and the build-cache fingerprint.
+  `minSdk` 24 / `targetSdk` 36 are unchanged.
+
 - **`tamk dev` asset rebuilds no longer fail with "keystore
   password required"**: the dev APK is re-signed with the project
   keystore (the installed app only accepts updates from its own

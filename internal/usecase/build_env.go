@@ -37,7 +37,7 @@ type buildEnvironment struct {
 	aarLibs   []*aarLibrary // shallow (direct) libraries first
 	jarFiles  []string      // plain jars: installed + graph jars
 	allFiles  []string      // every artifact file, for cache fingerprint
-	sdkAPI    int           // required compile SDK, 0 = project default
+	sdk       compileSDK    // required compile SDK (major.minor)
 }
 
 func isComposeProject(project *entity.Project, projectPath string) bool {
@@ -48,10 +48,10 @@ func isComposeProject(project *entity.Project, projectPath string) bool {
 // against: at least the project's targetSdk (manifest attributes such
 // as dataExtractionRules only exist in platform jars at or above the
 // level that introduced them), and higher when libraries require it.
-func requiredCompileSDK(project *entity.Project, compose bool) int {
-	sdk := project.TargetSDK
-	if compose && composeCompileSDK > sdk {
-		sdk = composeCompileSDK
+func requiredCompileSDK(project *entity.Project, compose bool) compileSDK {
+	sdk := compileSDK{Major: project.TargetSDK}
+	if compose {
+		sdk = maxCompileSDK(sdk, composeCompileSDK)
 	}
 	return sdk
 }
@@ -61,7 +61,7 @@ func (uc *BuildProjectUseCase) prepareBuildEnvironment(ctx context.Context, proj
 	env := &buildEnvironment{
 		compose: compose,
 		webapp:  project.Type == entity.ProjectTypeWebApp,
-		sdkAPI:  requiredCompileSDK(project, compose),
+		sdk:     requiredCompileSDK(project, compose),
 	}
 	libMgr := NewLibraryManager(uc.cfg)
 
@@ -160,9 +160,7 @@ func (uc *BuildProjectUseCase) prepareBuildEnvironment(ctx context.Context, proj
 	sort.Strings(env.jarFiles)
 	sort.Strings(env.allFiles)
 	for _, lib := range env.aarLibs {
-		if lib.MinCompileSDK > env.sdkAPI {
-			env.sdkAPI = lib.MinCompileSDK
-		}
+		env.sdk = maxCompileSDK(env.sdk, lib.MinCompileSDK)
 	}
 	return env, nil
 }
@@ -179,7 +177,7 @@ func fileSHA256(path string) (string, error) {
 // fingerprint covers everything outside the project that changes the
 // artifact: library contents, the Compose root set and compile SDK.
 func (env *buildEnvironment) fingerprint() string {
-	parts := []string{jarsFingerprint(env.allFiles), fmt.Sprintf("sdk=%d", env.sdkAPI)}
+	parts := []string{jarsFingerprint(env.allFiles), fmt.Sprintf("sdk=%s", env.sdk)}
 	if env.compose {
 		parts = append(parts, "compose="+composeBOMVersion)
 	}

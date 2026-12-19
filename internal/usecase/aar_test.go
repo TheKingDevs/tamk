@@ -45,7 +45,7 @@ func TestExtractAAR(t *testing.T) {
 		"R.txt":                 "int string lib_name 0x0\n",
 		"proguard.txt":          "-keep class com.example.lib.** { *; }\n",
 		"lint.jar":              "must-not-extract",
-		"META-INF/com/android/build/gradle/aar-metadata.properties": "minCompileSdk=35\n",
+		"META-INF/com/android/build/gradle/aar-metadata.properties": "minCompileSdk=37\nminCompileMinorSdk=1\n",
 	})
 	lib, err := extractAAR(aarPath, filepath.Join(dir, "extracted"), "com.example:lib:1.0")
 	if err != nil {
@@ -54,8 +54,8 @@ func TestExtractAAR(t *testing.T) {
 	if lib.Package != "com.example.lib" {
 		t.Errorf("Package = %q", lib.Package)
 	}
-	if lib.MinCompileSDK != 35 {
-		t.Errorf("MinCompileSDK = %d, want 35", lib.MinCompileSDK)
+	if lib.MinCompileSDK != (compileSDK{Major: 37, Minor: 1}) {
+		t.Errorf("MinCompileSDK = %s, want 37.1 (minor must not be dropped)", lib.MinCompileSDK)
 	}
 	if len(lib.ClassesJars) != 2 {
 		t.Errorf("ClassesJars = %v, want classes.jar + libs/inner.jar", lib.ClassesJars)

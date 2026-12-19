@@ -146,6 +146,12 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		}
 		input.AuthReturnURL = normalized
 	}
+	if input.Type == entity.ProjectTypeWebApp && input.WebMode == entity.WebContentExternal && input.WebURL == "" {
+		return nil, fmt.Errorf("external webapp projects require a web URL (--url https://example.com, or web_url in tamk.config)")
+	}
+	if input.Password != "" && input.Type != entity.ProjectTypeConsole && len(input.Password) < 6 {
+		return nil, fmt.Errorf("keystore password too short (minimum 6 characters)")
+	}
 	if input.WebURL != "" && !strings.HasPrefix(input.WebURL, "file://") {
 		u, err := url.Parse(input.WebURL)
 		if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Host == "" {

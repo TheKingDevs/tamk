@@ -208,7 +208,7 @@ func ensureKeytool(ctx context.Context, uc *usecase.CreateProjectUseCase, intera
 		_, resolveErr := uc.PreflightKeystore()
 		return resolveErr
 	}
-	answer := ask(offer.question, "y/N")
+	answer := askOrDefault(offer.question, "y/N")
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes", "s", "sim":
 	default:
