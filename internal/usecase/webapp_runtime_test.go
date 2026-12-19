@@ -360,7 +360,7 @@ func TestChooseBarColor(t *testing.T) {
 // choice: sampling the real background (not just theme-color) is the
 // behavior, and the luminance gap must match the Go mirror.
 func TestWebRuntimeSamplesPageBackground(t *testing.T) {
-	src := webRuntimeSource("com.acme.myapp", "https://example.com", true, false, nil)
+	src := webRuntimeSource("com.acme.myapp", "https://example.com", "", true, false, nil)
 	for _, want := range []string{
 		"document.elementFromPoint(",
 		"getComputedStyle(chain[j]).backgroundColor",

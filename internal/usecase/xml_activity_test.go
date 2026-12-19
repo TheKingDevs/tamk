@@ -37,7 +37,7 @@ func TestXMLTemplateInsetsControllerAfterSetContentView(t *testing.T) {
 // wrapWithInsets, before setContentView, so it must install the
 // decor view first.
 func TestWebRuntimeDecorViewBeforeInsetsController(t *testing.T) {
-	src := webRuntimeSource("com.acme.myapp", "https://example.com", true, false, nil)
+	src := webRuntimeSource("com.acme.myapp", "https://example.com", "", true, false, nil)
 	insets := strings.Index(src, "window.insetsController")
 	decor := strings.Index(src, "window.decorView")
 	if insets < 0 || decor < 0 || decor > insets {

@@ -228,7 +228,7 @@ func TestGovernorContextCancelWhileWaiting(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := g.acquire(ctx, "waiter"); err == nil {
-		t.Fatal("cancelled waiter must not acquire")
+		t.Fatal("canceled waiter must not acquire")
 	}
 }
 

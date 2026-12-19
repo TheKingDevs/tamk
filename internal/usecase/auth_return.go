@@ -55,7 +55,7 @@ func ValidateAuthReturnURL(raw string) (string, error) {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if !authReturnSchemeRe.MatchString(scheme) {
-		return "", fmt.Errorf("invalid auth_return_url %q: scheme must start with a letter and contain only letters, digits, +, - or .", raw)
+		return "", fmt.Errorf("invalid auth_return_url %q: scheme must start with a letter and contain only letters, digits, +, - or dot", raw)
 	}
 	switch scheme {
 	case "javascript", "data", "blob", "file", "intent", "about",
