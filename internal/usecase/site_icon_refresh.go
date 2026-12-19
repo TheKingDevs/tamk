@@ -78,7 +78,8 @@ func (uc *BuildProjectUseCase) refreshSiteIconIfURLChanged(ctx context.Context, 
 		// if that write fails, the field stays as the fallback
 		// record and the next build retries the seeding.
 		if err := writeSiteIconState(projectPath, project.WebURL); err != nil {
-			logger.Warn(fmt.Sprintf("Could not record the site icon origin (%v); it will be retried on the next build", err))
+			logger.Warn("Could not record the site icon origin; it will be retried on the next build")
+			logger.Debug(fmt.Sprintf("Recording the site icon origin failed: %v", err))
 			return
 		}
 		uc.dropLegacyIconSourceURL(ctx, project, projectPath)
@@ -91,27 +92,33 @@ func (uc *BuildProjectUseCase) refreshSiteIconIfURLChanged(ctx context.Context, 
 	}
 	img, source, err := fetcher.fetch(ctx, project.WebURL)
 	if err != nil {
-		logger.Warn(fmt.Sprintf("Could not fetch a site icon for the new web_url (%v); using the default artwork", err))
+		logger.Warn("Could not fetch a site icon for the new web_url; using the default artwork")
+		logger.Debug(fmt.Sprintf("Fetching the site icon failed: %v", err))
 		files, derr := defaultWebAppIconFiles(uc.cfg)
 		if derr != nil {
-			logger.Warn(fmt.Sprintf("Default icon artwork unavailable (%v); keeping the current launcher icon", derr))
+			logger.Warn("Default icon artwork unavailable; keeping the current launcher icon")
+			logger.Debug(fmt.Sprintf("Loading the default icon artwork failed: %v", derr))
 			return
 		}
 		if werr := writeIconFiles(projectPath, files); werr != nil {
-			logger.Warn(fmt.Sprintf("Could not write the default launcher icon (%v); keeping the current one", werr))
+			logger.Warn("Could not write the default launcher icon; keeping the current one")
+			logger.Debug(fmt.Sprintf("Writing the default launcher icon failed: %v", werr))
 			return
 		}
 	} else {
 		files, gerr := GenerateIconFiles(img)
 		if gerr != nil {
-			logger.Warn(fmt.Sprintf("Site icon from %s is unusable (%v); keeping the current launcher icon", source, gerr))
+			logger.Warn("The site icon is unusable; keeping the current launcher icon")
+			logger.Debug(fmt.Sprintf("Site icon from %s is unusable: %v", source, gerr))
 			return
 		}
 		if werr := writeIconFiles(projectPath, files); werr != nil {
-			logger.Warn(fmt.Sprintf("Could not write the new launcher icon (%v); keeping the current one", werr))
+			logger.Warn("Could not write the new launcher icon; keeping the current one")
+			logger.Debug(fmt.Sprintf("Writing the new launcher icon failed: %v", werr))
 			return
 		}
-		logger.Info(fmt.Sprintf("Launcher icon updated from the new site: %s", source))
+		logger.Info("Launcher icon updated from the new site")
+		logger.Debug(fmt.Sprintf("Launcher icon source: %s", source))
 	}
 
 	// Record the origin the icon now belongs to, whatever the
@@ -120,7 +127,8 @@ func (uc *BuildProjectUseCase) refreshSiteIconIfURLChanged(ctx context.Context, 
 	// never a failed build, and the legacy config field (when
 	// present) is kept until the state is recorded.
 	if err := writeSiteIconState(projectPath, project.WebURL); err != nil {
-		logger.Warn(fmt.Sprintf("Could not record the site icon origin (%v); the site icon will be fetched again on the next build", err))
+		logger.Warn("Could not record the site icon origin; the site icon will be fetched again on the next build")
+		logger.Debug(fmt.Sprintf("Recording the site icon origin failed: %v", err))
 		return
 	}
 	uc.dropLegacyIconSourceURL(ctx, project, projectPath)
@@ -136,7 +144,8 @@ func (uc *BuildProjectUseCase) dropLegacyIconSourceURL(ctx context.Context, proj
 	}
 	project.LegacyIconSourceURL = ""
 	if err := uc.projRepo.Save(ctx, project, projectPath); err != nil {
-		logger.Warn(fmt.Sprintf("Could not rewrite tamk.config without the legacy icon origin (%v); it will be retried on the next build", err))
+		logger.Warn("Could not rewrite tamk.config without the legacy icon origin; it will be retried on the next build")
+		logger.Debug(fmt.Sprintf("Rewriting tamk.config failed: %v", err))
 	}
 }
 

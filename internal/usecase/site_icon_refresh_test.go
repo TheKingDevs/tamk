@@ -19,6 +19,7 @@ import (
 
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	repoFS "github.com/TheKingDevs/tamk/internal/repository/filesystem"
+	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
 // siteFixture serves a page declaring one 192px icon in the given
@@ -476,5 +477,37 @@ func TestCreateSiteIconRecordsStateNotConfig(t *testing.T) {
 	}
 	if recorded, ok := readSiteIconState(dir); !ok || recorded != siteIconURLHash(siteB.URL+"/") {
 		t.Fatalf("recorded origin = %q (ok=%v), want hash of web_url", recorded, ok)
+	}
+}
+
+// A failed site icon fetch warns in fixed human text: the URL,
+// host and raw network error belong behind --verbose, never in
+// the normal build log.
+func TestSiteIconFailureLogIsClean(t *testing.T) {
+	red := color.RGBA{200, 30, 30, 255}
+	// A site that was up at creation and is gone by the next
+	// build: the fetch fails with a raw connection error naming
+	// the host and port.
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := dead.URL + "/"
+	dead.Close()
+
+	dir, project := externalIconProject(t, red, entity.IconSourceSite,
+		"https://previous.example/", deadURL)
+	uc := refreshBuildUC(t)
+
+	defer logger.Init(false)
+	var normal bytes.Buffer
+	logger.Init(false)
+	logger.SetOutput(&normal)
+	uc.refreshSiteIconIfURLChanged(context.Background(), project, dir)
+	if !strings.Contains(normal.String(),
+		"Could not fetch a site icon for the new web_url; using the default artwork") {
+		t.Errorf("normal log missing the fixed human warning: %q", normal.String())
+	}
+	for _, leak := range []string{"127.0.0.1", "http://", "connection refused", "previous.example"} {
+		if strings.Contains(normal.String(), leak) {
+			t.Errorf("normal log leaks %q: %q", leak, normal.String())
+		}
 	}
 }

@@ -693,7 +693,7 @@ func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string, str
 		img, _, err := usecase.FetchSiteIcon(ctx, webURL)
 		if err != nil {
 			fieldError("Could not fetch a site icon; using the default artwork.")
-			fmt.Println("    " + tint(logger.AnsiGray, err.Error()))
+			logger.Debug(fmt.Sprintf("Fetching the site icon failed: %v", err))
 			// Recorded as "site" anyway: the first build retries
 			// the fetch once against the configured web_url.
 			return nil, "Default (site icon unavailable)", entity.IconSourceSite, nil
@@ -869,10 +869,12 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 			}
 			img, source, err := usecase.FetchSiteIcon(ctx, webURL)
 			if err != nil {
-				logger.Warn(fmt.Sprintf("Could not fetch a site icon (%v); using the default artwork", err))
+				logger.Warn("Could not fetch a site icon; using the default artwork")
+				logger.Debug(fmt.Sprintf("Fetching the site icon failed: %v", err))
 				iconLabel, iconSource = "Default (site icon unavailable)", entity.IconSourceSite
 			} else {
-				logger.Info(fmt.Sprintf("Using site icon from %s", source))
+				logger.Info("Using the site icon")
+				logger.Debug(fmt.Sprintf("Site icon source: %s", source))
 				iconImage, iconLabel, iconSource = img, "Site favicon", entity.IconSourceSite
 			}
 		}
