@@ -112,3 +112,39 @@ func TestSwapExecutable(t *testing.T) {
 		t.Errorf("executable after swap = %q, %v; want new", data, err)
 	}
 }
+
+type stubCheckRepo struct{ info *entity.UpdateInfo }
+
+func (r *stubCheckRepo) CheckForUpdates(ctx context.Context, current string) (*entity.UpdateInfo, error) {
+	return r.info, nil
+}
+func (r *stubCheckRepo) DetectUpdateLevel(latest, current, notes string) entity.UpdateLevel {
+	return entity.UpdateLevelPatch
+}
+func (r *stubCheckRepo) DownloadUpdate(ctx context.Context, url, dest string, onProgress func(written, total int64)) error {
+	return nil
+}
+func (r *stubCheckRepo) FetchText(ctx context.Context, url string) (string, error) { return "", nil }
+func (r *stubCheckRepo) GetCachePath() string                                      { return "" }
+func (r *stubCheckRepo) ClearCache() error                                         { return nil }
+
+// Check never surfaces a downgrade, the same version, or a
+// prerelease, even when the source (a stale cache) offers one.
+func TestUpdateCheckFiltersDowngradeAndPrerelease(t *testing.T) {
+	cfg := config.New()
+	for _, latest := range []string{"0.9.0", cfg.Version, "9.9.9-beta.1", "not-a-version"} {
+		uc := NewUpdateUseCase(cfg, &stubCheckRepo{info: &entity.UpdateInfo{
+			CurrentVersion: cfg.Version, LatestVersion: latest, Level: entity.UpdateLevelPatch,
+		}})
+		info, err := uc.Check(context.Background())
+		if err != nil || info != nil {
+			t.Errorf("Check with latest %q = %v, %v; want no update", latest, info, err)
+		}
+	}
+	uc := NewUpdateUseCase(cfg, &stubCheckRepo{info: &entity.UpdateInfo{
+		CurrentVersion: cfg.Version, LatestVersion: "9.9.9", Level: entity.UpdateLevelPatch,
+	}})
+	if info, err := uc.Check(context.Background()); err != nil || info == nil {
+		t.Errorf("Check with newer stable = %v, %v; want the update", info, err)
+	}
+}

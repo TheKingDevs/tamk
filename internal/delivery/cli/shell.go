@@ -21,6 +21,7 @@ import (
 )
 
 type shellState struct {
+	scanner  *bufio.Scanner
 	history  []string
 	cwd      string
 	cfg      *config.Config
@@ -75,6 +76,7 @@ func getCwd() string {
 
 func (s *shellState) run() error {
 	scanner := bufio.NewScanner(os.Stdin)
+	s.scanner = scanner
 	// Default scanner limit is 64K; long pasted commands must not kill
 	// the shell.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -182,7 +184,7 @@ func (s *shellState) showHelp() error {
 		{"install [-p <project>]", "Serve APK download via local HTTP server"},
 		{"logs [-p <project>]", "Show the installed app's logs (Ctrl+C stops following)"},
 		{"setup", "Download build tools and create the debug signing key"},
-		{"update", "Check for T.A.M.K updates"},
+		{"update", "Check for and install T.A.M.K updates"},
 		{"version", "Show version and environment info"},
 		{"cd <dir>", "Change working directory"},
 		{"pwd", "Show current working directory"},
@@ -381,15 +383,21 @@ func (s *shellState) doSetup() error {
 func (s *shellState) doUpdate() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	info, err := s.updateUC.Check(ctx)
+	// The same flow as `tamk update`: prompt and install, patch and
+	// optional included, reading the answer through the shell's own
+	// scanner so buffered input is not split between readers.
+	installed, err := runUpdateFlow(ctx, s.updateUC, func() (string, error) {
+		if s.scanner != nil && s.scanner.Scan() {
+			return strings.TrimSpace(s.scanner.Text()), nil
+		}
+		return "", fmt.Errorf("no answer")
+	})
 	if err != nil {
-		return fmt.Errorf("update check failed: %w", err)
+		return err
 	}
-	if info == nil {
-		fmt.Println("\033[32mYou are up to date!\033[0m")
-		return nil
+	if installed {
+		fmt.Println("\033[32mUpdate installed. Restart the shell to run the new version.\033[0m")
 	}
-	s.updateUC.PrintUpdateInfo(info)
 	return nil
 }
 
