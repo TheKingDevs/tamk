@@ -141,6 +141,12 @@ func (s *shellState) exec(input string) error {
 		return s.showVersion()
 	case "create":
 		return s.doCreate()
+	case "templates":
+		if len(args) > 0 {
+			return fmt.Errorf("unknown argument %q: templates takes no arguments", args[0])
+		}
+		fmt.Print(renderTemplateList(termWidth()))
+		return nil
 	case "build":
 		return s.doBuild(args)
 	case "dev":
@@ -166,6 +172,7 @@ func (s *shellState) showHelp() error {
 	entries := []entry{
 		{"help", "Show this help message"},
 		{"create", "Create a new project via interactive wizard"},
+		{"templates", "List the named project templates (simple, counter, webLab)"},
 		{"build [-p <project>]", "Build APK (asks for the keystore password; -p selects the project folder)"},
 		{"dev [-p <project>]", "Start development mode with HMR"},
 		{"run <code>", "Execute Kotlin/Java snippet"},

@@ -57,7 +57,7 @@ func TestRenderSuccessScreenFitsTerminal(t *testing.T) {
 
 	for _, tc := range cases {
 		for _, width := range []int{44, 80} {
-			screen := renderSuccessScreen("MyApp", tc.projType, tc.framework,
+			screen := renderSuccessScreen("MyApp", "", tc.projType, tc.framework,
 				projPath, "com.developer.myapp", "", width)
 			if !strings.HasPrefix(screen, "\n") || !strings.HasSuffix(screen, "\n\n") {
 				t.Errorf("%s width %d: screen lacks air before/after: %q", tc.projType, width, screen)
@@ -99,7 +99,7 @@ func TestRenderSuccessScreenRelativeFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	screen := renderSuccessScreen("MyApp", "ui_apk", "compose",
+	screen := renderSuccessScreen("MyApp", "", "ui_apk", "compose",
 		filepath.Join(cwd, "MyApp"), "com.developer.myapp", "", 44)
 	if !strings.Contains(screen, "Folder    ./MyApp") {
 		t.Errorf("folder not relative:\n%s", screen)
@@ -113,7 +113,7 @@ func TestRenderSuccessScreenRelativeFolder(t *testing.T) {
 // pushing a line past the edge of the phone screen.
 func TestRenderSuccessScreenLongValuesWrap(t *testing.T) {
 	name := "MyVeryLongApplicationNameForTesting"
-	screen := renderSuccessScreen(name, "ui_apk", "compose",
+	screen := renderSuccessScreen(name, "", "ui_apk", "compose",
 		"/data/data/com.termux/files/home/projects/golang/"+name,
 		"com.verylongcompanyname.myverylongapplicationnamefortesting", "", 44)
 	for _, line := range strings.Split(screen, "\n") {
@@ -148,7 +148,7 @@ func TestClearEnabled(t *testing.T) {
 // The icon outcome rides the success screen so a favicon fallback is
 // still visible after the stage clears, and it fits a phone width.
 func TestRenderSuccessScreenIconLabel(t *testing.T) {
-	screen := renderSuccessScreen("MyApp", "webapp", "",
+	screen := renderSuccessScreen("MyApp", "", "webapp", "",
 		"/tmp/MyApp", "com.developer.myapp",
 		"Default (site icon unavailable)", 44)
 	if !strings.Contains(screen, "Icon") ||
