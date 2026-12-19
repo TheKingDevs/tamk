@@ -140,7 +140,7 @@ func TestAppLogSource(t *testing.T) {
 		"object TamkLog",
 		`private const val TAG: String = "tamk"`,
 		"getExternalFilesDir(\"logs\")",
-		"tamk.log",
+		"app.log",
 		"setDefaultUncaughtExceptionHandler",
 		"log capture ready",
 		"fun console(",

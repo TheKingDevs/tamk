@@ -29,7 +29,7 @@ import (
 //     the TamkLog ready line), so the stream follows restarts and
 //     keeps the AndroidRuntime crash block, whose pid is already
 //     dead when the stack prints.
-//   - The app's own log file (logs/tamk.log in its external files
+//   - The app's own log file (logs/app.log in its external files
 //     directory, written by the generated TamkLog): read through
 //     adb, or directly when the platform lets this process read it.
 //   - Same phone, Termux, no adb: Android isolates logcat by uid
@@ -329,21 +329,34 @@ func NewLogsUseCase(cfg *config.Config) *LogsUseCase {
 	return &LogsUseCase{cfg: cfg}
 }
 
-// appLogFileDevicePath is where TamkLog writes on the device.
+// appLogFileDevicePath is where the generated logger writes on the
+// device. The file name is neutral: the distribution package and
+// the app's external files directory must not label the tool.
 func appLogFileDevicePath(packageName string) string {
+	return "/sdcard/Android/data/" + packageName + "/files/logs/app.log"
+}
+
+// legacyAppLogFileDevicePath is the pre-rename log file location,
+// still read so logs from an installed older build stay reachable.
+func legacyAppLogFileDevicePath(packageName string) string {
 	return "/sdcard/Android/data/" + packageName + "/files/logs/tamk.log"
 }
 
 // appLogFileLocalPaths are the same file seen from a process on the
 // phone itself (Termux), when scoped storage lets it be read.
 func appLogFileLocalPaths(packageName string) []string {
-	rel := filepath.Join("Android", "data", packageName, "files", "logs", "tamk.log")
-	paths := []string{filepath.Join("/storage/emulated/0", rel)}
-	if ext := os.Getenv("EXTERNAL_STORAGE"); ext != "" {
-		paths = append(paths, filepath.Join(ext, rel))
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, "storage", "shared", rel))
+	var paths []string
+	// Current name first, legacy name after: an installed older
+	// build's log file stays readable until the app is rebuilt.
+	for _, name := range []string{"app.log", "tamk.log"} {
+		rel := filepath.Join("Android", "data", packageName, "files", "logs", name)
+		paths = append(paths, filepath.Join("/storage/emulated/0", rel))
+		if ext := os.Getenv("EXTERNAL_STORAGE"); ext != "" {
+			paths = append(paths, filepath.Join(ext, rel))
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			paths = append(paths, filepath.Join(home, "storage", "shared", rel))
+		}
 	}
 	return paths
 }
@@ -665,8 +678,13 @@ func (uc *LogsUseCase) runDeviceFile(ctx context.Context, opts LogsOptions, adb,
 			return nil
 		}
 	}
-	if out, err := uc.adbOutput(ctx, adb, serial, "shell", "ls", path); err != nil || !strings.Contains(out, "tamk.log") {
-		return fmt.Errorf("no app log file at %s on %s: open the app once (built with the current tamk) so it creates the file, then retry; 'tamk logs' without --source file reads logcat instead", path, serial)
+	if out, err := uc.adbOutput(ctx, adb, serial, "shell", "ls", path); err != nil || !strings.Contains(out, "app.log") {
+		legacy := legacyAppLogFileDevicePath(opts.Package)
+		if out, err := uc.adbOutput(ctx, adb, serial, "shell", "ls", legacy); err == nil && strings.Contains(out, "tamk.log") {
+			path = legacy
+		} else {
+			return fmt.Errorf("no app log file at %s on %s: open the app once (built with the current tamk) so it creates the file, then retry; 'tamk logs' without --source file reads logcat instead", path, serial)
+		}
 	}
 	printLine := func(line string) {
 		entry, ok := ParseLogFileLine(line)

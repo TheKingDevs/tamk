@@ -2,10 +2,13 @@ package usecase
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -40,7 +43,7 @@ import (
 // hardeningVersion is part of the build cache key: bumping it forces a
 // rebuild when the generated rules, manifest or guard change, so an
 // APK built by an older, weaker pipeline is never reused silently.
-const hardeningVersion = "9"
+const hardeningVersion = "10"
 
 const (
 	attrTrue  = "true"
@@ -66,8 +69,9 @@ const (
 //  2. Application.attachBaseContext: when the project declares no
 //     custom Application, the generated guard Application verifies
 //     with a real Context before providers, Application.onCreate and
-//     any component. A custom Application is kept as declared
-//     (replacing it would break casts to it, and Kotlin classes are
+//     any component. A custom Application class is kept (declared
+//     under its illegible renamed name; replacing it would break
+//     casts to it, and Kotlin classes are
 //     final by default, so it cannot be subclassed either); on
 //     API 28+ the factory layer still runs before its constructor,
 //     and below that its constructor, static initializers and
@@ -85,20 +89,130 @@ const (
 // None of this is DRM: whoever edits the APK can also delete these
 // declarations. The layers make sure that code merely added to a
 // re-signed copy does not get to run before the check notices.
+// The generated guard classes ship with illegible names in the same
+// flat package R8 repackages everything else into, drawn from the
+// same look-alike alphabet as the obfuscation dictionary. A readable
+// name in the manifest or the DEX (the old TamkGuardFactory and
+// friends, next to a package full of dictionary names) is a signpost
+// straight to the signature check: it tells whoever decompiles the
+// APK exactly which three classes to delete. Illegible names remove
+// the signpost; they do not make the check unfindable for someone
+// who reads the obfuscated code and follows the startup path.
+//
+// Names are derived deterministically from the application package,
+// one per role, so builds are reproducible, every app gets different
+// names, and the manifest, the generated source and the keep rules
+// always agree without a shared state file.
+const guardPackage = "o"
+
+type guardNames struct {
+	verifier    string // simple name of the verification object
+	factory     string // fully qualified
+	application string // fully qualified
+	provider    string // fully qualified
+	authority   string // provider authority suffix token
+	metaData    string // meta-data name recording the wrapped factory
+}
+
+func guardNamesFor(packageName string) guardNames {
+	// Roles derive independently, so resolve the rare hash
+	// collision deterministically instead of generating two
+	// classes with the same name for an unlucky package.
+	used := map[string]bool{}
+	unique := func(role string) string {
+		for attempt := 0; ; attempt++ {
+			candidate := role
+			if attempt > 0 {
+				candidate += ":" + strconv.Itoa(attempt)
+			}
+			name := illegibleName(packageName, candidate)
+			if !used[name] {
+				used[name] = true
+				return name
+			}
+		}
+	}
+	authority := illegibleToken(packageName, "authority")
+	metaToken := illegibleToken(packageName, "metadata")
+	for attempt := 1; metaToken == authority; attempt++ {
+		metaToken = illegibleToken(packageName, "metadata:"+strconv.Itoa(attempt))
+	}
+	return guardNames{
+		verifier:    unique("verifier"),
+		factory:     guardPackage + "." + unique("factory"),
+		application: guardPackage + "." + unique("application"),
+		provider:    guardPackage + "." + unique("provider"),
+		authority:   authority,
+		metaData:    packageName + "." + metaToken,
+	}
+}
+
+// illegibleName is a six-character class name over the dictionary
+// alphabet (l, I, 1, O, 0), never starting with a digit.
+func illegibleName(packageName, role string) string {
+	sum := sha256.Sum256([]byte("guard-name\x00" + packageName + "\x00" + role))
+	const first = "lIO"
+	const rest = "lI1O0"
+	name := make([]byte, 6)
+	name[0] = first[int(sum[0])%len(first)]
+	for i := 1; i < len(name); i++ {
+		name[i] = rest[int(sum[i])%len(rest)]
+	}
+	return string(name)
+}
+
+// illegibleToken is the lowercase form for names that must stay
+// lowercase by platform convention (provider authorities, meta-data
+// names): ten characters over l, i, 1, o, 0.
+func illegibleToken(packageName, role string) string {
+	sum := sha256.Sum256([]byte("guard-token\x00" + packageName + "\x00" + role))
+	const alphabet = "li1o0"
+	token := make([]byte, 10)
+	token[0] = 'l'
+	for i := 1; i < len(token); i++ {
+		token[i] = alphabet[int(sum[i])%len(alphabet)]
+	}
+	return string(token)
+}
+
 func guardProviderClass(packageName string) string {
-	return packageName + ".TamkGuardProvider"
+	return guardNamesFor(packageName).provider
 }
 
 func guardApplicationClass(packageName string) string {
-	return packageName + ".TamkGuardApplication"
+	return guardNamesFor(packageName).application
 }
 
 func guardFactoryClass(packageName string) string {
-	return packageName + ".TamkGuardFactory"
+	return guardNamesFor(packageName).factory
 }
 
 func guardAuthorities(packageName string) string {
-	return packageName + ".tamk.guard"
+	return packageName + "." + guardNamesFor(packageName).authority
+}
+
+// Readable guard names from before the illegible rename. A manifest
+// staged by an older build can still carry them; hardening must
+// recognize and replace them instead of treating them as a custom
+// Application/factory/provider the project declared.
+func legacyGuardProviderClass(packageName string) string {
+	return packageName + ".TamkGuardProvider"
+}
+
+func legacyGuardApplicationClass(packageName string) string {
+	return packageName + ".TamkGuardApplication"
+}
+
+func legacyGuardFactoryClass(packageName string) string {
+	return packageName + ".TamkGuardFactory"
+}
+
+func isGuardClass(packageName, className string) bool {
+	names := guardNamesFor(packageName)
+	return className == names.provider || className == names.application ||
+		className == names.factory || className == legacyGuardProviderClass(packageName) ||
+		className == legacyGuardApplicationClass(packageName) ||
+		className == legacyGuardFactoryClass(packageName)
 }
 
 // guardPlan is what hardenManifest decided the generated guard source
@@ -108,6 +222,11 @@ func guardAuthorities(packageName string) string {
 type guardPlan struct {
 	declaredFactory   string
 	customApplication bool
+	// componentRenames maps every application-package class the
+	// manifest names to the illegible name the shipped manifest
+	// declares it under. R8 is forced to the same names with
+	// -applymapping, so manifest and DEX agree.
+	componentRenames map[string]string
 }
 
 // mappingDir is where R8 mapping/seeds/usage land: inside the project,
@@ -121,24 +240,38 @@ func mappingDir(projectPath string) string {
 
 // releaseKeepRules is the base rule set for every release build.
 // Entry points Android instantiates by name from the manifest keep
-// their class name and constructor only; everything else (methods,
-// fields, library and app classes) is renamed. Layout onClick
-// handlers, custom views and manifest components get their keep rules
-// from aapt2 (--proguard) and library consumer rules (proguard.txt in
-// AARs) are appended by the caller, followed by the project's own
+// their constructor but not their name. R8 alone never renames a
+// class the manifest names (its resource shrinker pins it), so
+// hardenManifest rewrites the manifest to illegible derived names
+// first and the caller forces R8 to the same names with
+// -applymapping; explicit intents and class references in code are
+// rewritten by R8 to match, and the mapping is verified after the
+// pass. Code that looks a component up by its original name string
+// (Class.forName("...MainActivity")) breaks under this renaming,
+// and a keep rule pinning the name fails the build instead of
+// shipping a manifest/DEX mismatch. Everything else (methods,
+// fields, library and app classes) is renamed too. Layout onClick
+// handlers and custom views get their keep rules from aapt2
+// (--proguard), whose manifest-component rules the caller
+// neutralizes; library consumer rules (proguard.txt in AARs) are
+// appended by the caller, followed by the project's own
 // proguard-rules.pro when present.
 func releaseKeepRules(packageName, dictionaryPath, seedsPath, usagePath string) string {
 	var b strings.Builder
 	b.WriteString(`# Generated by tamk for the distribution (release) build.
 # R8 full mode: shrinking, optimization and obfuscation are all on.
 
-# Components Android instantiates by name from the manifest: keep the
-# class name and constructor, rename everything else.
--keep class * extends android.app.Activity { <init>(); }
--keep class * extends android.app.Application { <init>(); }
--keep class * extends android.app.Service { <init>(); }
--keep class * extends android.content.BroadcastReceiver { <init>(); }
--keep class * extends android.content.ContentProvider { <init>(); }
+# Components Android instantiates by name from the manifest: keep
+# the class and its constructor from shrinking, but let R8 rename
+# them. The manifest already declares application-package
+# components under illegible names and -applymapping forces the
+# same names here, so no readable component name ships.
+-keep,allowobfuscation class * extends android.app.Activity { <init>(); }
+-keep,allowobfuscation class * extends android.app.Application { <init>(); }
+-keep,allowobfuscation class * extends android.app.Service { <init>(); }
+-keep,allowobfuscation class * extends android.content.BroadcastReceiver { <init>(); }
+-keep,allowobfuscation class * extends android.content.ContentProvider { <init>(); }
+-keep,allowobfuscation class * extends android.app.backup.BackupAgent { <init>(); }
 
 # WebView JavaScript bridges are looked up by name at runtime.
 -keepclassmembers class * {
@@ -190,16 +323,184 @@ func releaseKeepRules(packageName, dictionaryPath, seedsPath, usagePath string) 
 -dontwarn androidx.**
 -dontwarn org.jspecify.**
 `)
-	// The guard classes are named in the manifest; keep their names
-	// and members. They are three small generated classes, and the
-	// factory/Application entry points Android calls by reflection
-	// must survive renaming exactly as declared.
+	// The guard classes are named in the manifest under illegible
+	// names derived from the package; keep those exact names (the
+	// manifest is written before R8 runs, so renaming them here
+	// would desynchronize it) and the framework entry points Android
+	// calls by reflection. Private members still rename.
 	for _, class := range []string{
 		guardProviderClass(packageName),
 		guardApplicationClass(packageName),
 		guardFactoryClass(packageName),
 	} {
-		fmt.Fprintf(&b, "-keep class %s { <init>(); *; }\n", class)
+		fmt.Fprintf(&b, "-keep class %s { <init>(); public *; protected *; }\n", class)
+	}
+	return b.String()
+}
+
+// aaptManifestKeepRe matches one aapt2-generated keep rule for a
+// class the manifest names: "-keep class com.example.MainActivity
+// { <init>(); }". aapt2 precedes each rule with a "# Referenced at
+// <file>:<line>" comment naming where the class was referenced.
+var aaptManifestKeepRe = regexp.MustCompile(`^-keep class (\S+) \{ <init>\(\); \}$`)
+
+// neutralizeAaptKeepRules rewrites the aapt2 keep rules for classes
+// referenced from the manifest so R8 may rename them (rewriting the
+// manifest references to match) instead of shipping readable
+// component names. Rules referenced from layouts (custom views,
+// whose constructors the layout inflater calls by the class name
+// written in the layout) and android:onClick member keeps are left
+// exactly as aapt2 wrote them: the layout is not rewritten for
+// those, so renaming would break inflation and click handling.
+// The generated guard classes keep their exact illegible names,
+// and keeps for components the manifest already declares under an
+// illegible renamed name are dropped (see below).
+func neutralizeAaptKeepRules(rules, packageName string, renamedTargets map[string]bool) string {
+	lines := strings.Split(rules, "\n")
+	manifestRef := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "# Referenced at ") {
+			manifestRef = strings.Contains(trimmed, "AndroidManifest.xml")
+			continue
+		}
+		if !manifestRef {
+			continue
+		}
+		if m := aaptManifestKeepRe.FindStringSubmatch(trimmed); m != nil &&
+			!isGuardClass(packageName, m[1]) {
+			if renamedTargets[m[1]] {
+				// The manifest already declares this component
+				// under its illegible name; a keep rule for that
+				// name matches no original class. The base
+				// supertype rules keep the class and constructor,
+				// and -applymapping forces the name.
+				lines[i] = ""
+			} else {
+				lines[i] = "-keep,allowobfuscation class " + m[1] + " { <init>(); }"
+			}
+		}
+		manifestRef = false
+	}
+	return strings.Join(lines, "\n")
+}
+
+// readableGeneratedNames are the readable names generated code used
+// to ship under. None of them may appear in a distribution package:
+// the guard, the logger and the WebApp runtime are generated by the
+// build, so a readable name for any of them in the DEX or the
+// manifest is either a regression in the pipeline or a keep rule
+// that pinned it, and the build fails instead of shipping the
+// signpost. Patterns are class-descriptor shaped ("/TamkLog;") so a
+// user string literal that merely mentions a name does not trip it.
+var readableGeneratedNames = []string{
+	"/TamkGuard", ".TamkGuard", "tamk.guard",
+	"/TamkLog;", "/TamkLog$",
+	"/TamkWebRuntime;", "/TamkWebRuntime$",
+}
+
+// assertNoReadableGeneratedNames scans the DEX files and the shrunk
+// proto manifest for readable generated names after R8.
+func assertNoReadableGeneratedNames(dexDir, protoPackagePath string) error {
+	scan := func(name string, data []byte) error {
+		for _, banned := range readableGeneratedNames {
+			if bytes.Contains(data, []byte(banned)) {
+				return fmt.Errorf("refusing to ship a distribution build with the readable generated name %q in %s: generated classes must stay illegible (a keep rule in proguard-rules.pro may be pinning the name)", strings.Trim(banned, "/;$"), name)
+			}
+		}
+		return nil
+	}
+	entries, err := os.ReadDir(dexDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".dex") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dexDir, entry.Name())) // #nosec G304 -- build scratch output of this build
+		if err != nil {
+			return err
+		}
+		if err := scan(entry.Name(), data); err != nil {
+			return err
+		}
+	}
+	if protoPackagePath == "" {
+		return nil
+	}
+	reader, err := zip.OpenReader(protoPackagePath)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	for _, f := range reader.File {
+		if f.Name != "AndroidManifest.xml" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(rc)
+		_ = rc.Close() // read-only zip entry, nothing to flush
+		if err != nil {
+			return err
+		}
+		return scan("AndroidManifest.xml", data)
+	}
+	return nil
+}
+
+// verifyComponentRenames checks the R8 mapping against the renames
+// the shipped manifest already declares. If a keep rule (the
+// project's own proguard-rules.pro) pinned a component's readable
+// name, the manifest and the DEX would disagree and the app would
+// not start; failing the build here, naming the component, is the
+// honest outcome. Pinning a manifest component name is incompatible
+// with renaming it: reflection by original name must move to the
+// mapping file or to a keepclassmembers rule that allows renaming.
+func verifyComponentRenames(mappingPath string, renames map[string]string) error {
+	if len(renames) == 0 {
+		return nil
+	}
+	data, err := os.ReadFile(mappingPath) // #nosec G304 -- mapping path generated by this build
+	if err != nil {
+		return err
+	}
+	mapped := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" || line[0] == ' ' || line[0] == '#' {
+			continue
+		}
+		if orig, obfuscated, found := strings.Cut(strings.TrimSuffix(line, ":"), " -> "); found {
+			mapped[orig] = obfuscated
+		}
+	}
+	var originals []string
+	for orig := range renames {
+		originals = append(originals, orig)
+	}
+	sort.Strings(originals)
+	for _, orig := range originals {
+		if got := mapped[orig]; got != renames[orig] {
+			return fmt.Errorf("refusing to ship: %s was renamed to %s in the manifest but the code kept the name %q (a keep rule in proguard-rules.pro is pinning it); remove that keep so the component can be renamed, or keep only the members reflection needs with -keepclassmembers,allowobfuscation", orig, renames[orig], got)
+		}
+	}
+	return nil
+}
+
+// applyMappingRules renders the -applymapping file forcing R8 to
+// the illegible component names the manifest declares.
+func applyMappingRules(renames map[string]string) string {
+	var originals []string
+	for orig := range renames {
+		originals = append(originals, orig)
+	}
+	sort.Strings(originals)
+	var b strings.Builder
+	for _, orig := range originals {
+		fmt.Fprintf(&b, "%s -> %s:\n", orig, renames[orig])
 	}
 	return b.String()
 }
@@ -233,13 +534,16 @@ func obfuscationDictionary() string {
 	return strings.Join(names, "\n") + "\n"
 }
 
-// Injected hardening resources. Names are prefixed so they cannot
-// collide with project resources; the overlay is linked at the lowest
-// priority, so a project resource with the same name still wins.
+// Injected hardening resources. Names are opaque so the shipped
+// resource table (an AAB carries resource names in proto form) does
+// not label which resource is the network/backup policy, and long
+// enough not to collide with project resources; the overlay is
+// linked at the lowest priority, so a project resource with the
+// same name still wins.
 const (
-	networkSecurityConfigName = "tamk_network_security_config"
-	backupRulesName           = "tamk_backup_rules"
-	dataExtractionRulesName   = "tamk_data_extraction_rules"
+	networkSecurityConfigName = "o1l0i1o0l1i0"
+	backupRulesName           = "o1l0i1o0l1i1"
+	dataExtractionRulesName   = "o1l0i1o0l1i2"
 )
 
 var injectedResources = map[string]string{
@@ -369,20 +673,21 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 	// check in front of it. The wrapped class is recorded in
 	// meta-data so hardening an already hardened manifest (tests,
 	// rebuilds of a staged tree) keeps the same plan.
-	plan.declaredFactory = guardMetaData(app, guardFactoryMetaData)
+	plan.declaredFactory = guardMetaData(app, packageName)
 	declaredFactory := expandClassName(packageName, app.attr("android:appComponentFactory"))
 	switch {
 	case declaredFactory == "":
 		// No factory declared: the generated one extends the
 		// platform factory.
-	case declaredFactory == guardFactoryClass(packageName):
+	case declaredFactory == guardFactoryClass(packageName) ||
+		declaredFactory == legacyGuardFactoryClass(packageName):
 		// Already hardened; plan.declaredFactory came from meta-data.
 	default:
 		plan.declaredFactory = declaredFactory
 	}
 	app.setAttr("android:appComponentFactory", guardFactoryClass(packageName))
 	if plan.declaredFactory != "" {
-		setGuardMetaData(app, guardFactoryMetaData, plan.declaredFactory)
+		setGuardMetaData(app, packageName, plan.declaredFactory)
 	}
 
 	// Layer 2: Application. Only when the project declares none:
@@ -392,8 +697,10 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 	switch appName := expandClassName(packageName, app.attr("android:name")); {
 	case appName == "":
 		app.setAttr("android:name", guardApplicationClass(packageName))
-	case appName == guardApplicationClass(packageName):
-		// Already hardened.
+	case appName == guardApplicationClass(packageName) ||
+		appName == legacyGuardApplicationClass(packageName):
+		// Already hardened; refresh a legacy readable name.
+		app.setAttr("android:name", guardApplicationClass(packageName))
 	default:
 		plan.customApplication = true
 		warnings = append(warnings, "AndroidManifest.xml declares a custom Application class ("+appName+"); it is kept as declared, so on Android below API 28 its constructor and attachBaseContext run before the signature check (the component factory covers API 28 and newer, and the guard provider still runs before onCreate and every component)")
@@ -404,8 +711,12 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 	// library (or injected) provider run first depending on sort
 	// stability, which is exactly the window this closes.
 	isGuard := func(child *manifestNode) bool {
-		return child.Name == "provider" &&
-			expandClassName(packageName, child.attr("android:name")) == guardProviderClass(packageName)
+		if child.Name != "provider" {
+			return false
+		}
+		name := expandClassName(packageName, child.attr("android:name"))
+		return name == guardProviderClass(packageName) ||
+			name == legacyGuardProviderClass(packageName)
 	}
 	for _, child := range app.Children {
 		if child.Name != "provider" || isGuard(child) {
@@ -454,7 +765,66 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 	if len(guards) > 0 {
 		app.Children = append(guards, app.Children...)
 	}
+
+	// No readable component names ship. R8 does not rename classes
+	// the manifest names (its resource shrinker pins them), so the
+	// manifest is rewritten here to illegible derived names and R8
+	// is forced to the same names with -applymapping; explicit
+	// intents and class references in code are rewritten by R8 to
+	// match. Only application-package classes are renamed: library
+	// components keep the names their consumer rules choose.
+	plan.componentRenames = renameManifestComponents(app, packageName)
 	return inject, warnings, plan
+}
+
+// renameManifestComponents rewrites every application-package class
+// the manifest names (components, a custom Application, backup
+// agent, manage-space activity, alias targets) to an illegible
+// derived name in the flat obfuscated package, and returns the
+// original -> illegible map for -applymapping. The guard classes
+// are already illegible and library classes are left alone.
+func renameManifestComponents(app *manifestNode, packageName string) map[string]string {
+	renames := map[string]string{}
+	names := guardNamesFor(packageName)
+	used := map[string]bool{
+		names.factory: true, names.application: true,
+		names.provider: true, guardPackage + "." + names.verifier: true,
+	}
+	rename := func(node *manifestNode, attr string) {
+		expanded := expandClassName(packageName, node.attr(attr))
+		if expanded == "" || !strings.HasPrefix(expanded, packageName+".") ||
+			isGuardClass(packageName, expanded) {
+			return
+		}
+		target, ok := renames[expanded]
+		if !ok {
+			for attempt := 0; ; attempt++ {
+				role := "component:" + expanded
+				if attempt > 0 {
+					role += ":" + strconv.Itoa(attempt)
+				}
+				target = guardPackage + "." + illegibleName(packageName, role)
+				if !used[target] {
+					break
+				}
+			}
+			used[target] = true
+			renames[expanded] = target
+		}
+		node.setAttr(attr, target)
+	}
+	rename(app, "android:name")
+	rename(app, "android:backupAgent")
+	rename(app, "android:manageSpaceActivity")
+	for _, child := range app.Children {
+		switch child.Name {
+		case "activity", "service", "receiver", "provider":
+			rename(child, "android:name")
+		case "activity-alias":
+			rename(child, "android:targetActivity")
+		}
+	}
+	return renames
 }
 
 // guardInitOrder is the maximum provider initOrder: Android installs
@@ -462,9 +832,13 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 // every other provider in the process.
 const guardInitOrder = 2147483647
 
-// guardFactoryMetaData records the factory the generated guard
-// factory wraps, so re-hardening a manifest keeps the same plan.
-const guardFactoryMetaData = "tamk.guard.declaredFactory"
+// The meta-data entry recording the factory the generated guard
+// factory wraps (so re-hardening a manifest keeps the same plan)
+// ships under an illegible derived name with an encoded value: the
+// shipped manifest must not label the entry or name the wrapped
+// class in plain text. The legacy readable name/value from older
+// builds is still recognized on read and rewritten.
+const legacyGuardFactoryMetaData = "tamk.guard.declaredFactory"
 
 // expandClassName resolves a manifest class name the way Android
 // does: ".Foo" and "Foo" are relative to the package, a fully
@@ -544,26 +918,53 @@ func removeAttr(n *manifestNode, name string) {
 	n.Attrs = attrs
 }
 
-func guardMetaData(app *manifestNode, name string) string {
+func guardMetaData(app *manifestNode, packageName string) string {
+	name := guardNamesFor(packageName).metaData
 	for _, child := range app.Children {
-		if child.Name == "meta-data" && child.attr("android:name") == name {
+		if child.Name != "meta-data" {
+			continue
+		}
+		switch child.attr("android:name") {
+		case name:
+			return decodeMetaDataValue(child.attr("android:value"))
+		case legacyGuardFactoryMetaData:
 			return child.attr("android:value")
 		}
 	}
 	return ""
 }
 
-func setGuardMetaData(app *manifestNode, name, value string) {
+func setGuardMetaData(app *manifestNode, packageName, value string) {
+	name := guardNamesFor(packageName).metaData
+	encoded := encodeMetaDataValue(value)
 	for _, child := range app.Children {
-		if child.Name == "meta-data" && child.attr("android:name") == name {
-			child.setAttr("android:value", value)
+		if child.Name == "meta-data" &&
+			(child.attr("android:name") == name ||
+				child.attr("android:name") == legacyGuardFactoryMetaData) {
+			child.setAttr("android:name", name)
+			child.setAttr("android:value", encoded)
 			return
 		}
 	}
 	meta := &manifestNode{Name: "meta-data"}
 	meta.setAttr("android:name", name)
-	meta.setAttr("android:value", value)
+	meta.setAttr("android:value", encoded)
 	app.Children = append(app.Children, meta)
+}
+
+// encodeMetaDataValue is plain base64url: enough that the wrapped
+// factory class name is not readable in the shipped manifest, not a
+// secret (the class is right there in the DEX, renamed).
+func encodeMetaDataValue(value string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(value))
+}
+
+func decodeMetaDataValue(value string) string {
+	decoded, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return ""
+	}
+	return string(decoded)
 }
 
 // writeInjectedResources materializes the hardening resources into a
@@ -707,8 +1108,13 @@ func guardSource(packageName string, fingerprints []string, plan guardPlan) (str
 	if baseFactory == "" {
 		baseFactory = "android.app.AppComponentFactory"
 	}
+	names := guardNamesFor(packageName)
 	replacer := strings.NewReplacer(
 		"__PACKAGE__", packageName,
+		"__VERIFIER__", names.verifier,
+		"__FACTORY__", strings.TrimPrefix(names.factory, guardPackage+"."),
+		"__APPLICATION__", strings.TrimPrefix(names.application, guardPackage+"."),
+		"__PROVIDER__", strings.TrimPrefix(names.provider, guardPackage+"."),
 		"__BASE_FACTORY__", baseFactory,
 		"__EXPECTED__", strings.Join(arrays, ", "),
 	)
@@ -721,7 +1127,9 @@ func guardSource(packageName string, fingerprints []string, plan guardPlan) (str
 // Keep it compiling against the platform jar from minSdk 24: the
 // factory class references AppComponentFactory (API 28), which is
 // only loaded when the manifest attribute is honored, API 28+.
-const guardKotlin = `package __PACKAGE__
+const guardKotlin = `package o
+
+import __PACKAGE__.TamkLog
 
 import android.app.Activity
 import android.app.ActivityManager
@@ -754,7 +1162,7 @@ import java.util.Arrays
 // in every process (before onCreate and every component). A
 // modified copy re-signed with another key fails the check and the
 // process stops with a generic message, without running app code.
-object TamkGuard {
+object __VERIFIER__ {
 
     const val UNKNOWN: Int = 0
     const val OK: Int = 1
@@ -937,7 +1345,7 @@ object TamkGuard {
         }
         if (!candidates.isEmpty()) return candidates[0]
         try {
-            val description = TamkGuard.javaClass.classLoader?.toString() ?: ""
+            val description = __VERIFIER__.javaClass.classLoader?.toString() ?: ""
             val marker = "zip file \""
             var from = description.indexOf(marker)
             while (from >= 0) {
@@ -1120,32 +1528,32 @@ object TamkGuard {
 // with a Context in attachBaseContext. Component instantiation
 // after a mismatch is a backstop stop: attachBaseContext has
 // already stopped the process by then.
-class TamkGuardFactory : __BASE_FACTORY__() {
+class __FACTORY__ : __BASE_FACTORY__() {
 
-    private val verdict: Int = TamkGuard.verifyOwnApk()
+    private val verdict: Int = __VERIFIER__.verifyOwnApk()
 
     override fun instantiateApplication(cl: ClassLoader, className: String): Application {
-        if (verdict == TamkGuard.MISMATCH) return TamkGuardApplication()
+        if (verdict == __VERIFIER__.MISMATCH) return __APPLICATION__()
         return super.instantiateApplication(cl, className)
     }
 
     override fun instantiateActivity(cl: ClassLoader, className: String, intent: Intent?): Activity {
-        if (verdict == TamkGuard.MISMATCH) TamkGuard.stop(null)
+        if (verdict == __VERIFIER__.MISMATCH) __VERIFIER__.stop(null)
         return super.instantiateActivity(cl, className, intent)
     }
 
     override fun instantiateService(cl: ClassLoader, className: String, intent: Intent?): Service {
-        if (verdict == TamkGuard.MISMATCH) TamkGuard.stop(null)
+        if (verdict == __VERIFIER__.MISMATCH) __VERIFIER__.stop(null)
         return super.instantiateService(cl, className, intent)
     }
 
     override fun instantiateReceiver(cl: ClassLoader, className: String, intent: Intent?): BroadcastReceiver {
-        if (verdict == TamkGuard.MISMATCH) TamkGuard.stop(null)
+        if (verdict == __VERIFIER__.MISMATCH) __VERIFIER__.stop(null)
         return super.instantiateReceiver(cl, className, intent)
     }
 
     override fun instantiateProvider(cl: ClassLoader, className: String): ContentProvider {
-        if (verdict == TamkGuard.MISMATCH) TamkGuard.stop(null)
+        if (verdict == __VERIFIER__.MISMATCH) __VERIFIER__.stop(null)
         return super.instantiateProvider(cl, className)
     }
 }
@@ -1154,11 +1562,11 @@ class TamkGuardFactory : __BASE_FACTORY__() {
 // Application (and substituted by the factory on mismatch).
 // attachBaseContext is the first point with a Context, before
 // providers, Application.onCreate and any component.
-class TamkGuardApplication : Application() {
+class __APPLICATION__ : Application() {
 
     override fun attachBaseContext(base: Context) {
-        if (!TamkGuard.verifyContext(base)) {
-            TamkGuard.stop(base)
+        if (!__VERIFIER__.verifyContext(base)) {
+            __VERIFIER__.stop(base)
         }
         super.attachBaseContext(base)
         TamkLog.init(this)
@@ -1168,12 +1576,12 @@ class TamkGuardApplication : Application() {
 // Provider layer, declared in every process the manifest uses at
 // the maximum initOrder: installed before Application.onCreate and
 // before the component that started the process.
-class TamkGuardProvider : ContentProvider() {
+class __PROVIDER__ : ContentProvider() {
 
     override fun onCreate(): Boolean {
         val ctx = context ?: return true
-        if (!TamkGuard.verifyContext(ctx)) {
-            TamkGuard.stop(ctx)
+        if (!__VERIFIER__.verifyContext(ctx)) {
+            __VERIFIER__.stop(ctx)
         }
         TamkLog.init(ctx)
         return true
@@ -1197,11 +1605,11 @@ func writeGuardSource(scratch, packageName string, fingerprints []string, plan g
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(scratch, "guard-src", filepath.FromSlash(strings.ReplaceAll(packageName, ".", "/")))
+	dir := filepath.Join(scratch, "guard-src", guardPackage)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "TamkGuard.kt")
+	path := filepath.Join(dir, guardNamesFor(packageName).verifier+".kt")
 	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
 		return "", err
 	}

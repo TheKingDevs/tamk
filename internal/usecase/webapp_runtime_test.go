@@ -26,7 +26,7 @@ func TestOpenInCustomTabDecision(t *testing.T) {
 		{"https://accounts.google.com.evil.example/signin", false},
 		{"https://notaccounts.google.com/signin", false},
 		{"https://www.google.com/search?q=x", false},
-		{"https://appassets.tamk.local/index.html", false},
+		{"https://appassets.invalid/index.html", false},
 		{"file:///android_asset/index.html", false},
 		{"intent://scan/#Intent;scheme=zxing;end", false},
 		{"not a url", false},
@@ -77,7 +77,7 @@ func TestEffectiveWebURL(t *testing.T) {
 		t.Fatal("empty external web_url must fail the build")
 	}
 	internal := &entity.Project{WebMode: entity.WebContentInternal, WebURL: "file:///android_asset/pages/home.html"}
-	if got, err := effectiveWebURL(internal); err != nil || got != "https://appassets.tamk.local/pages/home.html" {
+	if got, err := effectiveWebURL(internal); err != nil || got != "https://appassets.invalid/pages/home.html" {
 		t.Fatalf("internal = %q, %v", got, err)
 	}
 	internal.WebURL = "file:///android_asset/../secret.html"
@@ -202,7 +202,7 @@ func TestEncryptWebAssetsRoundTripAndOpacity(t *testing.T) {
 		t.Fatalf("packaged = %v, want 4 blobs + manifest", packaged)
 	}
 	// The manifest decrypts with the key and every blob round-trips.
-	manifestSealed, err := os.ReadFile(filepath.Join(dest, "tamk-web", "manifest.bin"))
+	manifestSealed, err := os.ReadFile(filepath.Join(dest, encryptedAssetDir, "manifest.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestEncryptWebAssetsRoundTripAndOpacity(t *testing.T) {
 			continue
 		}
 		blob := webAssetBlobName(key, rel)
-		sealed, err := os.ReadFile(filepath.Join(dest, "tamk-web", blob))
+		sealed, err := os.ReadFile(filepath.Join(dest, encryptedAssetDir, blob))
 		if err != nil {
 			t.Fatalf("%s: %v", rel, err)
 		}
