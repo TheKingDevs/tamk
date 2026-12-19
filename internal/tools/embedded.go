@@ -85,7 +85,7 @@ func (m *embeddedToolManager) Setup() error {
 	}
 
 	// Extract kotlinc.zip
-	if err := m.extractZip(kotlinZip, "kotlinc"); err != nil {
+	if err := m.extractZip(kotlinZip, toolKotlinc); err != nil {
 		return fmt.Errorf("extract kotlinc: %w", err)
 	}
 
@@ -197,7 +197,7 @@ func downloadFile(label, url string) ([]byte, error) {
 }
 
 func (m *embeddedToolManager) Bundletool(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("bundletool"); ok {
+	if p, ok := m.cache.Get(toolBundletool); ok {
 		return p, nil
 	}
 
@@ -220,7 +220,7 @@ func (m *embeddedToolManager) Bundletool(_ context.Context) (string, error) {
 	}
 
 	p := fmt.Sprintf("%s -jar %s", javaPath, jarPath)
-	m.cache.Set("bundletool", p)
+	m.cache.Set(toolBundletool, p)
 	return p, nil
 }
 
@@ -374,7 +374,7 @@ func (m *embeddedToolManager) Zipalign(_ context.Context) (string, error) {
 }
 
 func (m *embeddedToolManager) D8(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("d8"); ok {
+	if p, ok := m.cache.Get(toolD8); ok {
 		return p, nil
 	}
 
@@ -395,12 +395,12 @@ func (m *embeddedToolManager) D8(_ context.Context) (string, error) {
 	}
 
 	p := fmt.Sprintf("%s -jar %s", javaPath, jarPath)
-	m.cache.Set("d8", p)
+	m.cache.Set(toolD8, p)
 	return p, nil
 }
 
 func (m *embeddedToolManager) R8(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("r8"); ok {
+	if p, ok := m.cache.Get(toolR8); ok {
 		return p, nil
 	}
 
@@ -423,12 +423,12 @@ func (m *embeddedToolManager) R8(_ context.Context) (string, error) {
 		return "", fmt.Errorf("d8.jar not found for R8: %w", err)
 	}
 	p := fmt.Sprintf("%s -cp %s com.android.tools.r8.R8", javaPath, d8JarPath)
-	m.cache.Set("r8", p)
+	m.cache.Set(toolR8, p)
 	return p, nil
 }
 
 func (m *embeddedToolManager) KotlinCompiler(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("kotlinc"); ok {
+	if p, ok := m.cache.Get(toolKotlinc); ok {
 		return p, nil
 	}
 
@@ -439,13 +439,13 @@ func (m *embeddedToolManager) KotlinCompiler(_ context.Context) (string, error) 
 	}
 
 	candidates := []string{
-		filepath.Join(m.toolsDir, "kotlinc", "bin", "kotlinc.bat"),
-		filepath.Join(m.toolsDir, "kotlinc", "bin", "kotlinc.exe"),
+		filepath.Join(m.toolsDir, toolKotlinc, "bin", "kotlinc.bat"),
+		filepath.Join(m.toolsDir, toolKotlinc, "bin", "kotlinc.exe"),
 	}
 
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
-			m.cache.Set("kotlinc", c)
+			m.cache.Set(toolKotlinc, c)
 			return c, nil
 		}
 	}

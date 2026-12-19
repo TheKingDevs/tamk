@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheKingDevs/tamk/internal/config"
@@ -84,7 +85,7 @@ var buildToolsFiles = map[string]bool{
 	toolAAPT2:            true,
 	toolZipalign:         true,
 	toolApkSigner:        true,
-	"d8":                 true,
+	toolD8:               true,
 	"dexdump":            true,
 	"lib/apksigner.jar":  true,
 	"lib/d8.jar":         true,
@@ -106,7 +107,7 @@ var buildToolsJarFiles = map[string]bool{
 }
 
 // allDownloadableTools is every tool Setup tries to provide.
-var allDownloadableTools = []string{toolAAPT2, toolZipalign, "kotlinc", toolApkSigner, "d8", "r8", "bundletool"}
+var allDownloadableTools = []string{toolAAPT2, toolZipalign, toolKotlinc, toolApkSigner, toolD8, toolR8, toolBundletool}
 
 // DownloadMissingTools downloads the named tools that tamk can fetch
 // on this platform into the managed tools directory, with measured
@@ -123,10 +124,11 @@ func (m *systemToolManager) DownloadMissingTools(ctx context.Context, names []st
 // download does not hide the others, and reports all of them. A nil
 // names list means every downloadable tool (the `tamk setup`
 // path): setup also provisions the pinned copy of a tool whose
-// resolved version is older than the supported minimum, while a
-// tool at or above the minimum is left alone — no download without
-// need, and the build preflight (explicit names) never probes or
-// downloads over a present tool.
+// resolved copy is older than the supported minimum, does not run
+// at all, or is a managed copy reporting a version other than the
+// pin, while a tool at or above the minimum is left alone — no
+// download without need, and the build preflight (explicit names)
+// never probes or downloads over a present tool.
 func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []string) error {
 	provisioning := names == nil
 	if provisioning {
@@ -137,7 +139,7 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 		want[name] = true
 	}
 	if provisioning {
-		for _, name := range m.outdatedDownloadableTools(ctx, names) {
+		for _, name := range m.toolsNeedingProvision(ctx, names) {
 			want[name] = true
 		}
 	}
@@ -154,7 +156,7 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 	// Termux, full subset on desktop); aapt2/zipalign only where
 	// the archive's native binaries actually run.
 	_, jarsOnly, planErr := buildToolsPlan(runtime.GOOS, runtime.GOARCH, config.IsTermuxEnv())
-	needsBuildTools := want[toolApkSigner] || want["d8"] || want["r8"] ||
+	needsBuildTools := want[toolApkSigner] || want[toolD8] || want[toolR8] ||
 		(!jarsOnly && (want[toolAAPT2] || want[toolZipalign]))
 	if needsBuildTools {
 		if planErr != nil {
@@ -163,12 +165,12 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 			failures = append(failures, err.Error())
 		}
 	}
-	if want["kotlinc"] {
+	if want[toolKotlinc] {
 		if err := m.downloadKotlinCompiler(ctx); err != nil {
 			failures = append(failures, err.Error())
 		}
 	}
-	if want["bundletool"] {
+	if want[toolBundletool] {
 		if err := m.downloadBundletool(ctx); err != nil {
 			failures = append(failures, err.Error())
 		}
@@ -180,29 +182,46 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 	return nil
 }
 
-// outdatedDownloadableTools probes the resolved copy of each named
-// downloadable tool and returns the ones older than the supported
-// minimum. Probing happens only here, on the explicit setup path:
-// resolution and builds never pay for it, an unknown version is not
-// outdated, and a tool already resolved from the managed directory
-// at the pinned version needs nothing.
-func (m *systemToolManager) outdatedDownloadableTools(ctx context.Context, names []string) []string {
+// toolsNeedingProvision probes the resolved copy of each named
+// downloadable tool and returns the ones setup must (re)provision
+// with the pinned copy: older than the supported minimum, not
+// running at all (version unknown — a present-but-broken copy is
+// exactly what re-running setup must heal, not leave in place),
+// or a managed copy reporting a version other than the pin. The
+// one exception is zipalign, whose unknown version is benign (see
+// versions.go) and never triggers a download on its own. Probing
+// happens only here, on the explicit setup path: resolution and
+// builds never pay for it.
+func (m *systemToolManager) toolsNeedingProvision(ctx context.Context, names []string) []string {
 	downloadable := make(map[string]bool)
 	for _, name := range downloadableNames(catalogToolsOf(names), runtime.GOOS, runtime.GOARCH, config.IsTermuxEnv()) {
 		downloadable[name] = true
 	}
-	var outdated []string
-	for _, name := range names {
+	probes := m.probeAllTools(ctx, names)
+	var needing []string
+	for i, name := range names {
 		if !downloadable[name] {
 			continue
 		}
-		version := m.resolvedToolVersion(ctx, name)
-		if BelowMinimum(name, version) {
-			logger.Debug(fmt.Sprintf("%s %s is below the supported minimum; setup will download the pinned copy", name, version))
-			outdated = append(outdated, name)
+		version, managed, resolved := probes[i].version, probes[i].managed, probes[i].resolved
+		if !resolved {
+			continue // missing: CheckMissing already wants it
+		}
+		reason := ""
+		switch {
+		case version == unknownVersion && name != toolZipalign:
+			reason = "does not run"
+		case BelowMinimum(name, version):
+			reason = version + " is below the supported minimum"
+		case managed && pinMismatch(name, version):
+			reason = version + " is not the pinned version"
+		}
+		if reason != "" {
+			logger.Debug(fmt.Sprintf("%s %s; setup will download the pinned copy", name, reason))
+			needing = append(needing, name)
 		}
 	}
-	return outdated
+	return needing
 }
 
 func catalogToolsOf(names []string) []MissingTool {
@@ -215,41 +234,62 @@ func catalogToolsOf(names []string) []MissingTool {
 }
 
 // resolvedToolVersion probes the version of the copy of name that
-// resolution would run, or "unknown" when it cannot be resolved or
-// probed. Jar-form references ("<java> -jar <jar>",
-// "<java> -cp <jar> <class>") are split on their separators so
-// paths with spaces survive.
+// resolution would run, or unknownVersion when it cannot be resolved or
+// probed.
 func (m *systemToolManager) resolvedToolVersion(ctx context.Context, name string) string {
-	resolvers := map[string]func(context.Context) (string, error){
-		toolAAPT2:     m.AAPT2,
-		toolZipalign:  m.Zipalign,
-		"kotlinc":     m.KotlinCompiler,
-		toolApkSigner: m.ApkSigner,
-		"d8":          m.D8,
-		"r8":          m.R8,
-		"bundletool":  m.Bundletool,
-	}
-	resolve, ok := resolvers[name]
-	if !ok {
-		return "unknown"
-	}
-	tool, err := resolve(ctx)
+	version, _, _ := m.probeResolvedTool(ctx, name)
+	return version
+}
+
+// probeResolvedTool is resolvedToolVersion plus where the copy
+// came from and whether it resolved at all. Jar-form references
+// ("<java> -jar <jar>", "<java> -cp <jar> <class>") are split on
+// their separators so paths with spaces survive, and the probe
+// runs with the environment a build would give the tool.
+func (m *systemToolManager) probeResolvedTool(ctx context.Context, name string) (version string, managed, resolved bool) {
+	tool, err := m.resolveNamedTool(ctx, name)
 	if err != nil {
-		return "unknown"
+		return unknownVersion, false, false
 	}
+	managed = m.isManagedReference(tool)
 	if name == toolZipalign {
-		return ZipalignVersion(tool)
+		return ZipalignVersion(tool), managed, true
 	}
 	argv := toolReferenceArgv(tool)
 	switch name {
-	case toolAAPT2, toolApkSigner, "bundletool":
+	case toolAAPT2, toolApkSigner, toolBundletool:
 		argv = append(argv, "version")
-	case "kotlinc":
+	case toolKotlinc:
 		argv = append(argv, "-version")
 	default: // d8, r8
 		argv = append(argv, "--version")
 	}
-	return ProbeVersion(ctx, argv)
+	return probeVersion(ctx, argv, m.toolsDir), managed, true
+}
+
+// toolProbe is one probeResolvedTool result.
+type toolProbe struct {
+	version  string
+	managed  bool
+	resolved bool
+}
+
+// probeAllTools probes every named tool in parallel: each probe
+// can be a JVM start, and setup must not pay for them in series on
+// a phone. Results align with names.
+func (m *systemToolManager) probeAllTools(ctx context.Context, names []string) []toolProbe {
+	probes := make([]toolProbe, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			version, managed, resolved := m.probeResolvedTool(ctx, name)
+			probes[i] = toolProbe{version, managed, resolved}
+		}(i, name)
+	}
+	wg.Wait()
+	return probes
 }
 
 func toolReferenceArgv(tool string) []string {
@@ -418,6 +458,14 @@ func extractZip(zipPath, destDir string, stripFirst bool, allow func(rel string)
 		if total > 2<<30 {
 			return fmt.Errorf("extracted archive exceeds size limit")
 		}
+	}
+
+	// Scripts are repaired for this device before they land in
+	// place (Termux only; see script_repair.go), so a freshly
+	// downloaded launcher execs from the first build, not only
+	// after a later setup repair pass.
+	if _, err := repairManagedScripts(tmpDir); err != nil {
+		return err
 	}
 
 	// Merge the extracted tree into destDir (destDir may already hold

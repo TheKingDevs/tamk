@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
 // systemToolManager uses system-installed tools with embedded fallback.
@@ -17,6 +19,11 @@ type systemToolManager struct {
 	cfg      Config
 	cache    *cachedTool
 	toolsDir string
+	// warnedFallback remembers the managed copies already
+	// reported as not running, so the plain-language fallback
+	// warning is said once per tool, not once per resolution.
+	warnMu         sync.Mutex
+	warnedFallback map[string]bool
 }
 
 func newSystemManager(cfg Config) *systemToolManager {
@@ -30,21 +37,164 @@ func newSystemManager(cfg Config) *systemToolManager {
 // Setup extracts android.jar and downloads every build tool that is not
 // already available, so a clean machine can build after `tamk setup`
 // without hunting down aapt2/kotlinc/d8/apksigner/zipalign/bundletool.
+//
+// Setup is also the repair path for an installation that is present
+// but broken: a managed script Termux cannot exec is fixed in
+// place before anything is probed or downloaded, so re-running
+// setup heals it without deleting the tools directory or fetching
+// the archive again. And setup is only complete when every tool
+// actually runs: after provisioning, each downloadable tool is
+// probed with the environment a build would give it, and a copy
+// that reports no version (or a managed copy reporting a version
+// other than the pin) makes setup incomplete with guidance,
+// instead of ending in a false "ready" that the next build
+// contradicts. On Termux the native tools come from pkg, so a
+// setup that downloaded the jars but still lacks aapt2/zipalign
+// must say exactly that too.
 func (m *systemToolManager) Setup() error {
 	if err := m.ensureAndroidJar(); err != nil {
 		return err
 	}
-	if err := m.downloadMissingTools(context.Background(), nil); err != nil {
+	ctx := context.Background()
+	if err := m.repairManagedTools(); err != nil {
 		return err
 	}
-	// Setup is only complete when every tool actually resolves.
-	// On Termux the native tools come from pkg, so a setup that
-	// downloaded the jars but still lacks aapt2/zipalign must say
-	// exactly that instead of ending in a false "ready".
-	if missing := CheckMissing(context.Background(), m, allDownloadableTools); len(missing) > 0 {
+	if err := m.downloadMissingTools(ctx, nil); err != nil {
+		return err
+	}
+	// Extraction already repairs what it writes; a second pass
+	// covers anything provisioning merged in beside it.
+	if err := m.repairManagedTools(); err != nil {
+		return err
+	}
+	if missing := CheckMissing(ctx, m, allDownloadableTools); len(missing) > 0 {
 		return fmt.Errorf("%s", MissingGuidance(missing))
 	}
-	return nil
+	return m.validateDownloadableTools(ctx)
+}
+
+// repairManagedTools fixes managed scripts this device cannot exec
+// (see script_repair.go) and says so in plain language when it had
+// to: the user re-running setup on a broken installation should
+// see that something was actually repaired.
+func (m *systemToolManager) repairManagedTools() error {
+	repaired, err := repairManagedScripts(m.toolsDir)
+	if len(repaired) > 0 {
+		logger.Info("Repaired the downloaded build tools for this device")
+		logger.Debug("Repaired managed scripts: " + strings.Join(repaired, ", "))
+		m.cache.Clear()
+	}
+	return err
+}
+
+// validateDownloadableTools probes every downloadable tool the way
+// a build would run it and reports the ones that do not run: no
+// version at all, below the supported minimum, or a managed copy
+// reporting a version other than the pin. The one exception is a
+// PATH zipalign, whose unknown version is benign (no version flag,
+// no source.properties in the Termux package). Resolution alone
+// never proves a tool runs — a script pointing at an interpreter
+// this device does not have resolves fine and fails every build —
+// so this probe is what setup's "ready" stands on.
+func (m *systemToolManager) validateDownloadableTools(ctx context.Context) error {
+	probes := m.probeAllTools(ctx, allDownloadableTools)
+	var broken, brokenNames []string
+	for i, name := range allDownloadableTools {
+		if !probes[i].resolved {
+			continue // CheckMissing already reported it
+		}
+		version, managed := probes[i].version, probes[i].managed
+		switch {
+		case version == unknownVersion && name == toolZipalign && !managed:
+			// Benign: see the version policy in versions.go.
+		case version == unknownVersion:
+			broken = append(broken, name+" (does not run)")
+			brokenNames = append(brokenNames, name)
+		case BelowMinimum(name, version):
+			broken = append(broken, fmt.Sprintf("%s %s (older than supported)", name, version))
+			brokenNames = append(brokenNames, name)
+		case managed && pinMismatch(name, version):
+			pin, _ := pinnedToolVersion(name)
+			broken = append(broken, fmt.Sprintf("%s %s (expected %s)", name, version, pin))
+			brokenNames = append(brokenNames, name)
+		}
+		logger.Debug(fmt.Sprintf("Setup probe: %s %s (%s)", name, version, originLabel(managed)))
+	}
+	if len(broken) == 0 {
+		return nil
+	}
+	var guidance strings.Builder
+	fmt.Fprintf(&guidance, "some build tools do not run on this device: %s", strings.Join(broken, ", "))
+	guidance.WriteString("\n  run 'tamk setup' again to repair or re-download them")
+	if config.IsTermuxEnv() {
+		var native []MissingTool
+		for _, name := range brokenNames {
+			if tool, ok := CatalogTool(name); ok && tool.TermuxPackage != "" {
+				native = append(native, MissingTool{BuildTool: tool})
+			}
+		}
+		if packages := TermuxPackages(native); len(packages) > 0 {
+			fmt.Fprintf(&guidance, "\n  reinstall the native tools with: pkg install -y %s", strings.Join(packages, " "))
+		}
+	}
+	// The jar and script tools run on the JDK; a missing or old
+	// JDK is the usual reason they report no version at all.
+	fmt.Fprintf(&guidance, "\n  if it persists, %s", JDKInstallGuidance())
+	return fmt.Errorf("%s", guidance.String())
+}
+
+func originLabel(managed bool) string {
+	if managed {
+		return "managed"
+	}
+	return "PATH"
+}
+
+// pinMismatch reports whether a managed copy's version differs
+// from the exact pin, for the tools whose version scheme is the
+// pin (see pinnedToolVersion).
+func pinMismatch(name, version string) bool {
+	pin, ok := pinnedToolVersion(name)
+	if !ok {
+		return false
+	}
+	cmp, known := CompareVersions(version, pin)
+	return known && cmp != 0
+}
+
+// isManagedReference reports whether a resolved tool reference (a
+// plain path, or the "<java> -jar <jar>" / "<java> -cp <jar>
+// <class>" forms) points inside the managed tools directory.
+func (m *systemToolManager) isManagedReference(tool string) bool {
+	path := tool
+	if argv := toolReferenceArgv(tool); len(argv) > 1 {
+		path = argv[2]
+	}
+	rel, err := filepath.Rel(m.toolsDir, path)
+	return err == nil && rel != ".." &&
+		!strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// resolveNamedTool resolves one catalog tool by name through the
+// same entry points the build uses.
+func (m *systemToolManager) resolveNamedTool(ctx context.Context, name string) (string, error) {
+	switch name {
+	case toolAAPT2:
+		return m.AAPT2(ctx)
+	case toolZipalign:
+		return m.Zipalign(ctx)
+	case toolKotlinc:
+		return m.KotlinCompiler(ctx)
+	case toolApkSigner:
+		return m.ApkSigner(ctx)
+	case toolD8:
+		return m.D8(ctx)
+	case toolR8:
+		return m.R8(ctx)
+	case toolBundletool:
+		return m.Bundletool(ctx)
+	}
+	return "", fmt.Errorf("unknown tool %s", name)
 }
 
 // ensureAndroidJar extracts the embedded android.jar when the version
@@ -77,6 +227,13 @@ func (m *systemToolManager) ensureAndroidJar() error {
 // the managed archive there holds jars only, and a native binary
 // left in the directory could not run under bionic, so it must
 // never shadow the pkg copy.
+//
+// A managed script this device cannot exec is repaired in place
+// here, at resolution time, not only in setup: a build must not be
+// held hostage by an installation downloaded before the repair
+// existed, and the repair is a first-line rewrite, not a download.
+// The sibling layout resolution depends on (the standard library
+// and plugins next to the launcher) is untouched.
 func (m *systemToolManager) managedTool(name string) string {
 	if (name == toolAAPT2 || name == toolZipalign) && config.IsTermuxEnv() {
 		return ""
@@ -86,10 +243,13 @@ func (m *systemToolManager) managedTool(name string) string {
 		filepath.Join(m.toolsDir, "bin", name),
 		filepath.Join(m.toolsDir, "build-tools", name),
 		filepath.Join(m.toolsDir, "build-tools", "lib", name),
-		filepath.Join(m.toolsDir, "kotlinc", "bin", name),
+		filepath.Join(m.toolsDir, toolKotlinc, "bin", name),
 	}
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			if _, err := repairManagedScript(c); err != nil {
+				logger.Debug(fmt.Sprintf("Could not repair managed %s at %s: %v", name, c, err))
+			}
 			return c
 		}
 	}
@@ -103,14 +263,26 @@ func (m *systemToolManager) managedTool(name string) string {
 // the Termux package locations. It never probes versions and never
 // downloads: a machine with only PATH tools keeps building offline
 // (see versions.go for the policy and the minimum versions).
+//
+// The one exception to managed-first: a managed script that still
+// cannot exec after the in-place repair (see managedTool) must not
+// shadow a working copy installed on the device. Resolution then
+// falls back to the system copy with a plain-language warning; with
+// no system copy the managed path is returned anyway, so the build
+// stage fails with the real cause instead of a misleading
+// "not found".
 func (m *systemToolManager) resolveTool(name string) (string, error) {
 	if IsJDKTool(name) {
 		return ResolveJDKTool(name, m.toolsDir)
 	}
-	if p := m.managedTool(name); p != "" {
-		return p, nil
+	managed := m.managedTool(name)
+	if managed != "" && scriptRuns(managed) {
+		return managed, nil
 	}
-	if p, err := findTool(name); err == nil {
+	if p, err := findTool(name); err == nil && p != managed {
+		if managed != "" {
+			m.warnManagedFallback(name, managed, p)
+		}
 		return p, nil
 	}
 	// Termux package locations, for a scrubbed PATH: kotlin under
@@ -123,12 +295,36 @@ func (m *systemToolManager) resolveTool(name string) (string, error) {
 			filepath.Join(prefix, "share", "java", name),
 			filepath.Join(prefix, "bin", name),
 		} {
-			if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() && c != managed {
+				if managed != "" {
+					m.warnManagedFallback(name, managed, c)
+				}
 				return c, nil
 			}
 		}
 	}
+	if managed != "" {
+		return managed, nil
+	}
 	return "", fmt.Errorf("%s not found (run 'tamk setup' to download it)", name)
+}
+
+// warnManagedFallback says once, in plain language, that the
+// downloaded copy of a tool could not run and the copy installed
+// on the device is being used instead; the paths are verbose-only
+// detail.
+func (m *systemToolManager) warnManagedFallback(name, managed, system string) {
+	m.warnMu.Lock()
+	if m.warnedFallback == nil {
+		m.warnedFallback = make(map[string]bool)
+	}
+	already := m.warnedFallback[name]
+	m.warnedFallback[name] = true
+	m.warnMu.Unlock()
+	logger.Debug(fmt.Sprintf("Managed %s at %s does not run; using %s instead", name, managed, system))
+	if !already {
+		logger.Warn("A build tool copy downloaded by tamk could not run on this device, so the copy installed on the device will be used instead. Run 'tamk setup' to repair the downloaded copy.")
+	}
 }
 
 // termuxJar returns the jar a Termux package installed in
@@ -205,7 +401,7 @@ func (m *systemToolManager) ToolsDir() string {
 }
 
 func (m *systemToolManager) Bundletool(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("bundletool"); ok {
+	if p, ok := m.cache.Get(toolBundletool); ok {
 		return p, nil
 	}
 
@@ -216,12 +412,12 @@ func (m *systemToolManager) Bundletool(_ context.Context) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("bundletool not available: %w", err)
 		}
-		m.cache.Set("bundletool", p)
+		m.cache.Set(toolBundletool, p)
 		return p, nil
 	}
-	p, err := m.resolveTool("bundletool")
+	p, err := m.resolveTool(toolBundletool)
 	if err == nil && !strings.HasSuffix(p, ".jar") {
-		m.cache.Set("bundletool", p)
+		m.cache.Set(toolBundletool, p)
 		return p, nil
 	}
 
@@ -229,7 +425,7 @@ func (m *systemToolManager) Bundletool(_ context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("bundletool not available: %w", err)
 	}
-	m.cache.Set("bundletool", p)
+	m.cache.Set(toolBundletool, p)
 	return p, nil
 }
 
@@ -298,7 +494,7 @@ func (m *systemToolManager) Zipalign(_ context.Context) (string, error) {
 }
 
 func (m *systemToolManager) D8(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("d8"); ok {
+	if p, ok := m.cache.Get(toolD8); ok {
 		return p, nil
 	}
 
@@ -311,10 +507,10 @@ func (m *systemToolManager) D8(_ context.Context) (string, error) {
 			return "", fmt.Errorf("d8 not available: d8.jar found but java is not available: %w", err)
 		}
 		p := fmt.Sprintf("%s -cp %s com.android.tools.r8.D8", java, jar)
-		m.cache.Set("d8", p)
+		m.cache.Set(toolD8, p)
 		return p, nil
 	}
-	p, err := m.resolveTool("d8")
+	p, err := m.resolveTool(toolD8)
 	if err != nil {
 		p, err = m.javaTool("d8.jar")
 		if err != nil {
@@ -329,12 +525,12 @@ func (m *systemToolManager) D8(_ context.Context) (string, error) {
 		p = fmt.Sprintf("%s -cp %s com.android.tools.r8.D8", java, jar)
 	}
 
-	m.cache.Set("d8", p)
+	m.cache.Set(toolD8, p)
 	return p, nil
 }
 
 func (m *systemToolManager) R8(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("r8"); ok {
+	if p, ok := m.cache.Get(toolR8); ok {
 		return p, nil
 	}
 
@@ -347,10 +543,10 @@ func (m *systemToolManager) R8(_ context.Context) (string, error) {
 			return "", fmt.Errorf("r8 not available: d8.jar found but java is not available: %w", err)
 		}
 		p := fmt.Sprintf("%s -cp %s com.android.tools.r8.R8", java, jar)
-		m.cache.Set("r8", p)
+		m.cache.Set(toolR8, p)
 		return p, nil
 	}
-	p, err := m.resolveTool("r8")
+	p, err := m.resolveTool(toolR8)
 	if err != nil {
 		p, err = m.javaTool("r8.jar")
 	}
@@ -359,7 +555,7 @@ func (m *systemToolManager) R8(_ context.Context) (string, error) {
 		// is launched by class name through -cp.
 		jar, jarErr := m.resolveTool("d8.jar")
 		if jarErr != nil {
-			if d8, d8Err := m.resolveTool("d8"); d8Err == nil {
+			if d8, d8Err := m.resolveTool(toolD8); d8Err == nil {
 				sibling := filepath.Join(filepath.Dir(d8), "lib", "d8.jar")
 				if _, statErr := os.Stat(sibling); statErr == nil {
 					jar, jarErr = sibling, nil
@@ -376,21 +572,21 @@ func (m *systemToolManager) R8(_ context.Context) (string, error) {
 		p = fmt.Sprintf("%s -cp %s com.android.tools.r8.R8", java, jar)
 	}
 
-	m.cache.Set("r8", p)
+	m.cache.Set(toolR8, p)
 	return p, nil
 }
 
 func (m *systemToolManager) KotlinCompiler(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("kotlinc"); ok {
+	if p, ok := m.cache.Get(toolKotlinc); ok {
 		return p, nil
 	}
 
-	p, err := m.resolveTool("kotlinc")
+	p, err := m.resolveTool(toolKotlinc)
 	if err != nil {
 		return "", fmt.Errorf("kotlinc not available: %w", err)
 	}
 
-	m.cache.Set("kotlinc", p)
+	m.cache.Set(toolKotlinc, p)
 	return p, nil
 }
 
