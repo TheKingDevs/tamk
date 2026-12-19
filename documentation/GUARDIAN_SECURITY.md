@@ -21,7 +21,7 @@
 
 ## Overview
 
-The T.A.M.K Guardian Security System provides **multi-layered APK protection** without requiring NDK/native code compilation. It uses pure Kotlin security checks combined with Go-side asset encryption to create a comprehensive defense-in-depth strategy.
+The T.A.M.K Guardian Security System provides **multi-layered APK protection** without requiring NDK/native code compilation. It uses pure Kotlin security checks combined with the build hardening to create a comprehensive defense-in-depth strategy.
 
 ### Key Features
 
@@ -29,7 +29,7 @@ The T.A.M.K Guardian Security System provides **multi-layered APK protection** w
 - **Anti-Root**: Identifies rooted devices and root management apps
 - **Anti-Frida**: Detects Frida hooking framework and similar tools
 - **Anti-Emulator**: Identifies virtual/emulated environments
-- **Asset Encryption**: AES-256-GCM encryption for sensitive files
+- **Asset Encryption**: WebApp local assets in distribution builds (staged copy, runtime decryption); not applied to ui_apk/console assets
 - **RASP**: Runtime Application Self-Protection with periodic checks
 
 ### Architecture Decision
@@ -38,7 +38,7 @@ T.A.M.K uses **direct kotlinc compilation** (no Gradle), which means:
 - ✅ R8 full-mode obfuscation, shrinking and runtime signature check on every distribution build (see SECURITY_HARDENING.md)
 - ❌ NDK/native code compilation not supported
 - ✅ Pure Kotlin security checks (reversible but layered)
-- ✅ Go-side asset encryption (strong protection)
+- ✅ WebApp asset encryption in distribution builds
 - ✅ Template-based injection (automatic at build time)
 
 ---
@@ -247,43 +247,20 @@ grep -r "api_key\|secret\|password" decompiled/
 
 ## Asset Encryption
 
-### Encryption Details
+Guardian does **not** encrypt `src/main/assets/**` for ui_apk/console
+projects. An earlier version overwrote those source files in place
+with AES-256-GCM ciphertext, and no runtime in the shipped app could
+decrypt them back: the sources were destroyed and the packaged
+assets unreadable. Encrypting only a staging copy would still ship
+assets nothing can read, so the feature stays off until a runtime
+decryptor exists for these project types; a `--guardian` build with
+assets says so in the log instead of claiming protection it does
+not provide.
 
-| Property | Value |
-|----------|-------|
-| Algorithm | AES-256-GCM |
-| Key Derivation | SHA-256 (password + salt) |
-| Salt Size | 16 bytes |
-| IV Size | 12 bytes |
-| Magic Header | `TAMK_ENC_1` |
-
-### Encrypted File Format
-
-```
-┌────────────────┬────────┬────────┬──────────────────┐
-│ Magic Header   │ Salt   │ IV     │ Ciphertext       │
-│ (10 bytes)     │ (16 B) │ (12 B) │ (variable)       │
-└────────────────┴────────┴────────┴──────────────────┘
-```
-
-### Files Encrypted
-
-- `index.html` → `index.html.enc`
-- `css/styles.css` → `css/styles.css.enc`
-- `js/app.js` → `js/app.js.enc`
-
-### Decryption at Runtime
-
-The Kotlin code decrypts assets using the same password:
-
-```kotlin
-fun decryptAsset(encryptedData: ByteArray, password: String): ByteArray {
-    // Extract salt, IV, ciphertext from TAMK_ENC_1 format
-    // Derive key from password + salt
-    // Decrypt with AES-256-GCM
-    // Return plaintext
-}
-```
+The one asset encryption that does ship is WebApp local assets in a
+distribution build: the release pipeline encrypts a staged copy
+(AES-256-GCM, opaque names) and the WebApp runtime decrypts it.
+Project sources are never modified.
 
 ---
 
@@ -524,7 +501,6 @@ internal/
 │   └── security.go                 # SecurityConfig entity
 ├── usecase/
 │   ├── project_build.go           # Guardian build integration
-│   └── asset_encryptor.go         # AES-256-GCM encryption
 └── repository/filesystem/
     └── project_repository.go       # Security config persistence
 ```

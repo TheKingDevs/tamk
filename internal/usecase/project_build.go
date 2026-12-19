@@ -477,7 +477,7 @@ type BuildInput struct {
 	ProjectPath string
 	Password    string
 	Targets     []entity.BuildTarget
-	Guardian    bool // Enable Guardian security protection (asset encryption)
+	Guardian    bool // Enable Guardian security protection (security templates; never rewrites project assets)
 	// Debug builds a debuggable, unobfuscated APK for the developer's
 	// own device. It is never the default: without it, every build is
 	// a hardened distribution (release) build.
@@ -624,22 +624,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 
 	// Apply Guardian security if enabled
 	if input.Guardian {
-		project.Security = entity.SecurityConfigForLevel(entity.SecurityLevelStandard)
-		logger.Step("Applying extra protection...")
-
-		// WebApp local assets are encrypted by the release
-		// pipeline itself (see webapp_runtime.go), with runtime
-		// decryption; the Guardian in-place encryption would
-		// destroy the project sources and the app could not read
-		// them back, so it no longer applies to WebApps.
-		if project.Type == entity.ProjectTypeWebApp {
-			logger.Debug("WebApp local assets are encrypted by the distribution build; Guardian asset encryption skipped")
-		} else {
-			encryptor := &AssetEncryptor{}
-			if err := encryptor.EncryptAssets(input.ProjectPath, input.Password); err != nil {
-				logger.Warn(fmt.Sprintf("Could not protect the app files: %v", err))
-			}
-		}
+		applyGuardian(project, input.ProjectPath)
 	}
 
 	// Governor: the heavy stage (kotlinc/R8/aapt2) is what freezes
@@ -662,6 +647,31 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	}
 
 	return result, nil
+}
+
+// applyGuardian turns on the Guardian security configuration for
+// one build. It never writes to the project tree.
+func applyGuardian(project *entity.Project, projectPath string) {
+	project.Security = entity.SecurityConfigForLevel(entity.SecurityLevelStandard)
+	logger.Step("Applying extra protection...")
+
+	// Guardian does not encrypt project assets. The previous
+	// implementation overwrote src/main/assets/** in place
+	// with ciphertext and nothing in the shipped app could
+	// decrypt it back: the user's sources were destroyed and
+	// the packaged assets were unreadable. Encrypting only a
+	// staging copy would fix the source loss but still ship
+	// assets no runtime can read, so asset encryption stays
+	// off until a runtime decryptor exists for these project
+	// types. WebApp local assets are the exception: the
+	// release pipeline encrypts a staged copy and the WebApp
+	// runtime decrypts it (see webapp_runtime.go); project
+	// sources are never written either way.
+	if project.Type == entity.ProjectTypeWebApp {
+		logger.Debug("WebApp local assets are encrypted by the distribution build from a staged copy; project sources are never modified")
+	} else if dirHasFiles(filepath.Join(projectPath, "src", "main", "assets")) {
+		logger.Warn("Guardian: app files are packaged as-is; asset encryption is not applied to this project type because the app has no runtime decryption for them yet")
+	}
 }
 
 // AssetsOnlyBuild repackages the current local web assets into a
