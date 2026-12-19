@@ -33,15 +33,31 @@ type DevModeUseCase struct {
 	hmrSrv   *http.Server
 	hmrPort  int
 
-	password      string
-	projectPath   string
-	assetsDir     string
-	project       *entity.Project
-	mu            sync.Mutex
-	buildCooldown atomic.Int64
+	password string
+	// passwordPrompt, when set by the CLI on an interactive
+	// terminal, asks for the keystore password once at session
+	// start. The answer is kept in memory for the session only:
+	// never in argv, never logged, cleared on Stop.
+	passwordPrompt func() string
+	projectPath    string
+	assetsDir      string
+	project        *entity.Project
+	mu             sync.Mutex
+	buildCooldown  atomic.Int64
 
 	devBridgeInjected bool
 	backupPath        string
+}
+
+// SetPasswordPrompt installs the interactive prompt used to ask
+// for the keystore password once when a dev session starts. The
+// CLI sets it only on a real terminal; without it (pipe, CI) the
+// session serves the preview and explains how to enable dev APK
+// rebuilds instead of failing on the first asset edit.
+func (uc *DevModeUseCase) SetPasswordPrompt(prompt func() string) {
+	uc.mu.Lock()
+	uc.passwordPrompt = prompt
+	uc.mu.Unlock()
 }
 
 func NewDevModeUseCase(
@@ -71,6 +87,17 @@ func NewDevModeUseCase(
 //     the new URL up on the next tamk build.
 //   - UI APK / console: HMR has nothing to reload, so Start fails
 //     with the command that does work instead of a generic error.
+//
+// The dev APK rebuild re-signs with the project keystore: the
+// installed app only accepts updates from its own signer, and a
+// distribution base carries a signature check for that signer, so
+// a throwaway dev key would produce an APK that neither installs
+// over the app nor starts. Instead the password is asked once at
+// session start (interactive terminal) and kept in memory; asset
+// edits then rebuild without prompting again. Without a terminal
+// or a --password, the preview and HMR still work and the rebuild
+// step explains itself instead of failing with a bare
+// "keystore password required".
 func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password string) error {
 	uc.mu.Lock()
 	uc.projectPath = projectPath
@@ -106,6 +133,10 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 	uc.project = project
 	uc.assetsDir = assetsDir
 	uc.mu.Unlock()
+
+	if !external {
+		uc.ensureDevPassword(ctx, project)
+	}
 
 	// Bind before injecting the bridge so the injected script carries
 	// the port that actually listened. Port 8765 is preferred, but a
@@ -291,6 +322,9 @@ func (uc *DevModeUseCase) Stop(ctx context.Context) {
 		uc.hmr = nil
 	}
 	uc.restoreBackup()
+	uc.mu.Lock()
+	uc.password = ""
+	uc.mu.Unlock()
 	logger.Info("Dev mode stopped")
 }
 
@@ -357,11 +391,26 @@ func (uc *DevModeUseCase) quickAssetsBuild(ctx context.Context) {
 	pass := uc.password
 	uc.mu.Unlock()
 
+	if pass == "" {
+		// No password this session (non-interactive start, or the
+		// prompt was skipped): the preview above already serves the
+		// edited page; only the dev APK cannot be re-signed.
+		logger.Error("Dev APK not rebuilt: no keystore password this session. The preview already serves the edited page; restart 'tamk dev' in an interactive terminal to enter the password once, or pass --password")
+		return
+	}
+
 	result, err := uc.buildUC.AssetsOnlyBuild(ctx, BuildInput{
 		ProjectPath: projPath,
 		Password:    pass,
 	})
 	if err != nil {
+		if err == errors.ErrKeystoreInvalidPass {
+			uc.mu.Lock()
+			uc.password = ""
+			uc.mu.Unlock()
+			logger.Error("Rebuild failed: wrong keystore password. Restart 'tamk dev' and enter the password again")
+			return
+		}
 		logger.Error(fmt.Sprintf("Rebuild failed: %v", err))
 		return
 	}
@@ -369,6 +418,77 @@ func (uc *DevModeUseCase) quickAssetsBuild(ctx context.Context) {
 	if result.Success {
 		logger.Success(fmt.Sprintf("Assets rebuilt: %s", config.DisplayPath(result.APKPath)))
 	}
+}
+
+// ensureDevPassword settles the session keystore password before
+// the first asset edit can trigger a rebuild: a password given up
+// front (--password) is validated, an interactive session is asked
+// once, and a non-interactive one is told up front that dev APK
+// rebuilds are off while the preview keeps working. It only runs
+// when a base APK exists to rebuild from; without one there is
+// nothing to sign yet and asking would be wasted.
+func (uc *DevModeUseCase) ensureDevPassword(ctx context.Context, project *entity.Project) {
+	uc.mu.Lock()
+	projPath, pass, prompt := uc.projectPath, uc.password, uc.passwordPrompt
+	uc.mu.Unlock()
+
+	if !devBaseAPKExists(projPath, project) {
+		return
+	}
+
+	if pass != "" {
+		if err := uc.buildUC.validateProjectPassword(ctx, projPath, pass); err != nil {
+			if err == errors.ErrKeystoreInvalidPass {
+				logger.Warn("The given keystore password is wrong; dev APK rebuilds need the right one")
+				pass = ""
+			} else {
+				// Keytool/keystore trouble is reported by the
+				// rebuild itself; keep the password for it.
+				logger.Debug(fmt.Sprintf("Dev password validation deferred: %v", err))
+				return
+			}
+		} else {
+			return
+		}
+	}
+
+	if prompt != nil {
+		for attempt := 0; attempt < 3 && pass == ""; attempt++ {
+			entered := prompt()
+			if entered == "" {
+				break // skipped: preview-only session
+			}
+			if err := uc.buildUC.validateProjectPassword(ctx, projPath, entered); err != nil {
+				if err == errors.ErrKeystoreInvalidPass {
+					logger.Warn("Wrong keystore password, try again")
+					continue
+				}
+				logger.Debug(fmt.Sprintf("Dev password validation deferred: %v", err))
+				pass = entered
+				break
+			}
+			pass = entered
+		}
+	}
+
+	uc.mu.Lock()
+	uc.password = pass
+	uc.mu.Unlock()
+
+	if pass == "" {
+		logger.Warn("No keystore password this session: the preview and HMR work, but asset edits will not rebuild the dev APK. Restart 'tamk dev' in an interactive terminal to enter the password once, or pass --password")
+	}
+}
+
+// devBaseAPKExists reports whether an earlier build left an APK the
+// assets-only dev rebuild can repackage.
+func devBaseAPKExists(projectPath string, project *entity.Project) bool {
+	for _, env := range []string{"release", "debug", "dev"} {
+		if _, err := os.Stat(filepath.Join(projectPath, apkFilename(project, env))); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 //lint:ignore U1000 kept for a future auto-install toggle; removal needs owner approval

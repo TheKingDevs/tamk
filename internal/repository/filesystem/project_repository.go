@@ -32,6 +32,8 @@ type projectConfig struct {
 	WebURL        string                 `json:"web_url,omitempty"`
 	WebMode       string                 `json:"web_mode,omitempty"`
 	AuthReturnURL string                 `json:"auth_return_url,omitempty"`
+	IconSource    string                 `json:"icon_source,omitempty"`
+	IconSourceURL string                 `json:"icon_source_url,omitempty"`
 	UIFramework   string                 `json:"ui_framework,omitempty"`
 	MinSDK        int                    `json:"min_sdk,omitempty"`
 	TargetSDK     int                    `json:"target_sdk,omitempty"`
@@ -50,6 +52,8 @@ func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, p
 		WebURL:        project.WebURL,
 		WebMode:       string(project.WebMode),
 		AuthReturnURL: project.AuthReturnURL,
+		IconSource:    project.IconSource,
+		IconSourceURL: project.IconSourceURL,
 		UIFramework:   string(project.UIFramework),
 		MinSDK:        project.MinSDK,
 		TargetSDK:     project.TargetSDK,
@@ -109,6 +113,8 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 		WebURL:        cfg.WebURL,
 		WebMode:       entity.WebContentMode(cfg.WebMode),
 		AuthReturnURL: cfg.AuthReturnURL,
+		IconSource:    cfg.IconSource,
+		IconSourceURL: cfg.IconSourceURL,
 		UIFramework:   entity.UIFramework(cfg.UIFramework),
 		MinSDK:        cfg.MinSDK,
 		TargetSDK:     cfg.TargetSDK,

@@ -253,3 +253,87 @@ func TestStageDevAssetsEncrypted(t *testing.T) {
 		t.Fatalf("missing key error = %v", err)
 	}
 }
+
+// The reported bug: an asset edit in tamk dev failed the rebuild
+// with "keystore password required" because the session never asked
+// for it. An interactive session must ask once at start, keep the
+// password in memory for every rebuild, and clear it on Stop.
+func TestDevAsksPasswordOnceAtStart(t *testing.T) {
+	dir := writeDevProject(t, &entity.Project{
+		Name: "WebLocal", Type: entity.ProjectTypeWebApp, Version: "1.0.0",
+		Company: "acme", PackageName: "com.acme.weblocal",
+		WebMode: entity.WebContentInternal, WebURL: "file:///android_asset/index.html",
+		MinSDK: 24, TargetSDK: 36,
+	}, true)
+	// A base APK from an earlier build is what makes the session
+	// need the password at all.
+	base := filepath.Join(dir, apkFilename(&entity.Project{Name: "WebLocal", Version: "1.0.0"}, "release"))
+	if err := os.WriteFile(base, []byte("base"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "secret"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := createTestKeystore(filepath.Join(dir, "secret", "project.keystore"), "devpass123"); err != nil {
+		t.Skipf("keytool not available: %v", err)
+	}
+
+	uc := devUseCase(t)
+	prompts := 0
+	answers := []string{"wrongpass", "devpass123"}
+	uc.SetPasswordPrompt(func() string {
+		prompts++
+		if prompts <= len(answers) {
+			return answers[prompts-1]
+		}
+		return ""
+	})
+	if err := uc.Start(context.Background(), dir, ""); err != nil {
+		t.Fatalf("dev start: %v", err)
+	}
+	// One wrong try, then the right password: asked at start only,
+	// and the validated password is what the session keeps.
+	if prompts != 2 {
+		t.Errorf("prompts at start = %d, want 2 (wrong, then right)", prompts)
+	}
+	uc.mu.Lock()
+	kept := uc.password
+	uc.mu.Unlock()
+	if kept != "devpass123" {
+		t.Errorf("session password = %q, want the validated one kept in memory", kept)
+	}
+	uc.Stop(context.Background())
+	uc.mu.Lock()
+	kept = uc.password
+	uc.mu.Unlock()
+	if kept != "" {
+		t.Error("password must be cleared on Stop")
+	}
+}
+
+// Without a terminal (no prompt) the session still serves the
+// preview; it just has no password for dev APK rebuilds, and the
+// rebuild step says so instead of the bare old failure. A session
+// with no base APK never prompts at all.
+func TestDevWithoutPromptServesPreviewOnly(t *testing.T) {
+	dir := writeDevProject(t, &entity.Project{
+		Name: "WebLocal", Type: entity.ProjectTypeWebApp, Version: "1.0.0",
+		Company: "acme", PackageName: "com.acme.weblocal",
+		WebMode: entity.WebContentInternal, WebURL: "file:///android_asset/index.html",
+		MinSDK: 24, TargetSDK: 36,
+	}, true)
+	uc := devUseCase(t)
+	prompts := 0
+	uc.SetPasswordPrompt(func() string { prompts++; return "devpass123" })
+	if err := uc.Start(context.Background(), dir, ""); err != nil {
+		t.Fatalf("dev start: %v", err)
+	}
+	defer uc.Stop(context.Background())
+	if prompts != 0 {
+		t.Errorf("prompts without a base APK = %d, want 0", prompts)
+	}
+	code, body := getDev(t, uc, "/")
+	if code != http.StatusOK || !strings.Contains(body, "dev-preview-marker") {
+		t.Fatalf("preview = %d %q", code, body)
+	}
+}

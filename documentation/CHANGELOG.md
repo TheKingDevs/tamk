@@ -138,6 +138,27 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **`tamk dev` asset rebuilds no longer fail with "keystore
+  password required"**: the dev APK is re-signed with the project
+  keystore (the installed app only accepts updates from its own
+  signer, and a distribution base checks that signer), so an
+  interactive dev session now asks the password once at start,
+  validates it, and keeps it in memory for every rebuild — never
+  in argv, never logged, cleared when the session stops. Without
+  a terminal (or with an empty answer) the preview and HMR still
+  work and the session says up front that dev APK rebuilds are
+  off, instead of failing on the first asset edit.
+
+- **A site icon follows `web_url` edits**: an external WebApp
+  created with the site icon records `icon_source` /
+  `icon_source_url` in `tamk.config`; editing `web_url` and
+  rebuilding fetches the new site's icon (same guarded fetch as
+  creation) and records the new origin so later builds do not
+  fetch again. If the new site has no usable icon, the launcher
+  falls back to the default artwork instead of keeping the old
+  site's branding. Local and default icons — and projects created
+  before the origin was recorded — are never overwritten.
+
 - **XML apps crash-looped on launch on Android 15/16**: the XML
   template read `window.insetsController` in `onCreate` before
   `setContentView`. `Window.getInsetsController()` dereferences the

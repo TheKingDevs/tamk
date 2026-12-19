@@ -32,8 +32,9 @@ func TestProjectConfigFieldsPerType(t *testing.T) {
 			Type: entity.ProjectTypeWebApp, Name: "MyWeb", Version: "1.0.0",
 			Company: "Dev", PackageName: "com.dev.myweb",
 			WebURL: "https://example.com", WebMode: entity.WebContentExternal,
+			IconSource: entity.IconSourceSite, IconSourceURL: "https://example.com",
 			UIFramework: entity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
-		}, []string{`"ui_framework"`}, []string{`"web_url": "https://example.com"`, `"web_mode": "external"`}},
+		}, []string{`"ui_framework"`}, []string{`"web_url": "https://example.com"`, `"web_mode": "external"`, `"icon_source": "site"`, `"icon_source_url": "https://example.com"`}},
 		{"console", &entity.Project{
 			Type: entity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
 			Company: "Dev", PackageName: "com.dev.mycli",
@@ -67,6 +68,27 @@ func TestProjectConfigFieldsPerType(t *testing.T) {
 		if tc.name != "webapp" && (loaded.WebURL != "" || loaded.WebMode != "") {
 			t.Errorf("%s loaded web fields %q/%q, want empty", tc.name, loaded.WebURL, loaded.WebMode)
 		}
+	}
+
+	// An internal WebApp never carries the icon origin: only an
+	// external one's icon can follow a site.
+	dirInternal := t.TempDir()
+	internal := &entity.Project{
+		Type: entity.ProjectTypeWebApp, Name: "MyWeb", Version: "1.0.0",
+		Company: "Dev", PackageName: "com.dev.myweb",
+		WebMode:    entity.WebContentInternal,
+		IconSource: entity.IconSourceSite, IconSourceURL: "https://example.com",
+		MinSDK: 24, TargetSDK: 36,
+	}
+	if err := repo.Save(context.Background(), internal, dirInternal); err != nil {
+		t.Fatal(err)
+	}
+	dataInternal, err := os.ReadFile(filepath.Join(dirInternal, "tamk.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(dataInternal), `"icon_source"`) {
+		t.Errorf("internal webapp config carries icon origin:\n%s", dataInternal)
 	}
 
 	// Legacy config with the leaked field loads cleaned.

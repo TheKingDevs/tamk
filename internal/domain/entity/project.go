@@ -37,6 +37,15 @@ type Project struct {
 	// in a Custom Tab, so control returns to this app instead of
 	// staying in the browser tab. External WebApp only.
 	AuthReturnURL string
+	// IconSource records where an external WebApp's launcher icon
+	// came from: "site" (the site's favicon), "local" (a file the
+	// user chose) or "default" (the bundled artwork). Empty means a
+	// project created before the origin was recorded; its icon is
+	// never touched automatically. Only a "site" icon follows
+	// web_url edits: when IconSourceURL no longer matches WebURL,
+	// the next build fetches the new site's icon.
+	IconSource    string
+	IconSourceURL string
 	UIFramework   UIFramework
 	KeystorePath  string
 
@@ -49,14 +58,22 @@ type Project struct {
 	UpdatedAt string
 }
 
+// Launcher icon origins recorded in tamk.config (external WebApp
+// only; see Project.IconSource).
+const (
+	IconSourceSite    = "site"
+	IconSourceLocal   = "local"
+	IconSourceDefault = "default"
+)
+
 // NormalizeTypeFields drops fields that do not belong to the project
 // type, so a tamk.config never carries another engine's settings:
 // web_url/web_mode/auth_return_url exist only on WebApp (the return
-// link only on external ones), ui_framework only on ui_apk,
-// and console projects carry no Android SDK levels. It runs on save
-// and on load, so a config written by an older version (which leaked
-// web_url into every project) is cleaned in memory instead of
-// breaking the build.
+// link and the icon origin only on external ones), ui_framework only
+// on ui_apk, and console projects carry no Android SDK levels. It
+// runs on save and on load, so a config written by an older version
+// (which leaked web_url into every project) is cleaned in memory
+// instead of breaking the build.
 func (p *Project) NormalizeTypeFields() {
 	switch p.Type {
 	case ProjectTypeWebApp:
@@ -64,6 +81,8 @@ func (p *Project) NormalizeTypeFields() {
 		if p.WebMode != WebContentExternal {
 			p.WebMode = WebContentInternal
 			p.AuthReturnURL = ""
+			p.IconSource = ""
+			p.IconSourceURL = ""
 			if p.WebURL == "" {
 				p.WebURL = "file:///android_asset/index.html"
 			}
@@ -72,6 +91,8 @@ func (p *Project) NormalizeTypeFields() {
 		p.WebURL = ""
 		p.WebMode = ""
 		p.AuthReturnURL = ""
+		p.IconSource = ""
+		p.IconSourceURL = ""
 		if p.UIFramework != UIFrameworkCompose {
 			p.UIFramework = UIFrameworkXML
 		}
@@ -79,6 +100,8 @@ func (p *Project) NormalizeTypeFields() {
 		p.WebURL = ""
 		p.WebMode = ""
 		p.AuthReturnURL = ""
+		p.IconSource = ""
+		p.IconSourceURL = ""
 		p.UIFramework = ""
 		p.MinSDK = 0
 		p.TargetSDK = 0
