@@ -9,8 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	"github.com/TheKingDevs/tamk/pkg/errors"
@@ -28,32 +31,55 @@ type cacheEntry struct {
 }
 
 func (r *BuildRepository) CalculateProjectHash(ctx context.Context, projectPath string) (string, error) {
-	hasher := sha256.New()
 	sourceFiles := r.collectSourceFiles(projectPath)
 
-	for _, file := range sourceFiles {
+	// Hash files on a bounded pool (TAMK_JOBS overrides, 1 =
+	// serial), then combine in sorted order: the fingerprint is
+	// deterministic regardless of completion order.
+	workers := runtime.NumCPU()
+	if jobs, err := strconv.Atoi(os.Getenv("TAMK_JOBS")); err == nil && jobs > 0 {
+		workers = jobs
+	}
+	workers = max(1, min(workers, 8))
+	sums := make([]string, len(sourceFiles))
+	errs := make([]error, len(sourceFiles))
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for i, file := range sourceFiles {
+		wg.Add(1)
+		go func(i int, file string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			f, err := os.Open(file) // #nosec G304 -- path from walking the project's own sources
+			if err != nil {
+				sums[i] = "missing"
+				return
+			}
+			defer f.Close()
+			hasher := sha256.New()
+			if _, err := io.Copy(hasher, f); err != nil {
+				errs[i] = err
+				return
+			}
+			sums[i] = hex.EncodeToString(hasher.Sum(nil))
+		}(i, file)
+	}
+	wg.Wait()
+	hasher := sha256.New()
+	for i, file := range sourceFiles {
+		if errs[i] != nil {
+			return "", errs[i]
+		}
 		relPath, err := filepath.Rel(projectPath, file)
 		if err != nil {
 			return "", err
 		}
 		hasher.Write([]byte(relPath))
 		hasher.Write([]byte{0})
-
-		f, err := os.Open(file)
-		if err != nil {
-			continue
-		}
-		if _, err := io.Copy(hasher, f); err != nil {
-			f.Close()
-			return "", err
-		}
-		if err := f.Close(); err != nil {
-			return "", err
-		}
-
+		hasher.Write([]byte(sums[i]))
 		hasher.Write([]byte{0})
 	}
-
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 

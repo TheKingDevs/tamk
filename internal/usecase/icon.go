@@ -123,26 +123,35 @@ func GenerateIconFiles(img image.Image) (map[string][]byte, error) {
 	background := iconBackground(img)
 	foreground := iconForeground(img)
 
-	files := map[string][]byte{}
-	for _, dpi := range iconDensities {
+	// Each density renders independently on the io pool; the
+	// foreground/background are read-only while scaling.
+	type rendered struct{ fg, square, round []byte }
+	sets := make([]rendered, len(iconDensities))
+	if err := parallelFor(len(iconDensities), currentBuildLimits().io, func(i int) error {
+		dpi := iconDensities[i]
 		fg, err := encodePNG(scaleImage(foreground, dpi.foreground, dpi.foreground))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		files["res/drawable-"+dpi.name+"/ic_launcher_foreground.png"] = fg
-
 		view := iconFallbackView(foreground, background)
 		square, err := encodePNG(scaleImage(view, dpi.fallback, dpi.fallback))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		files["res/mipmap-"+dpi.name+"/ic_launcher.png"] = square
-
 		round, err := encodePNG(roundMask(scaleImage(view, dpi.fallback, dpi.fallback)))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		files["res/mipmap-"+dpi.name+"/ic_launcher_round.png"] = round
+		sets[i] = rendered{fg, square, round}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	for i, dpi := range iconDensities {
+		files["res/drawable-"+dpi.name+"/ic_launcher_foreground.png"] = sets[i].fg
+		files["res/mipmap-"+dpi.name+"/ic_launcher.png"] = sets[i].square
+		files["res/mipmap-"+dpi.name+"/ic_launcher_round.png"] = sets[i].round
 	}
 	files["res/drawable/ic_launcher_background.xml"] = []byte(iconBackgroundXML(background))
 	adaptive := []byte(adaptiveIconXML)

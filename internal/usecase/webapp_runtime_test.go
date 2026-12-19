@@ -290,7 +290,7 @@ func TestWebRuntimeSourceCarriesConfigAndKeyShares(t *testing.T) {
 	for i := range key {
 		key[i] = byte(200 - i)
 	}
-	src := webRuntimeSource("com.acme.myapp", "https://example.com/?a=$b", true, true, key)
+	src := webRuntimeSource("com.acme.myapp", "https://example.com/?a=$b", "myapp://auth/callback", true, true, key)
 	for _, want := range []string{
 		"package com.acme.myapp",
 		`const val WEB_URL: String = "https://example.com/?a=\$b"`,
@@ -298,6 +298,8 @@ func TestWebRuntimeSourceCarriesConfigAndKeyShares(t *testing.T) {
 		"CustomTabsIntent",
 		"wrapWithInsets",
 		"fun intercept",
+		`const val AUTH_RETURN_URL: String = "myapp://auth/callback"`,
+		"fun handleReturnIntent",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("runtime source missing %q", want)

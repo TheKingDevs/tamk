@@ -182,11 +182,22 @@ func extractAARFresh(aarPath, destDir string) error {
 	if err := os.WriteFile(filepath.Join(tmpDir, ".tamk-complete"), []byte("ok\n"), 0o644); err != nil {
 		return err
 	}
-	// Replace any partial previous extraction.
+	// Another build may have completed this extraction while we
+	// worked (parallel builds share the cache): keep theirs, drop
+	// ours. Only a partial previous extraction is replaced.
+	if _, err := os.Stat(filepath.Join(destDir, ".tamk-complete")); err == nil {
+		return nil
+	}
 	if err := os.RemoveAll(destDir); err != nil {
 		return err
 	}
-	return os.Rename(tmpDir, destDir)
+	if err := os.Rename(tmpDir, destDir); err != nil {
+		if _, statErr := os.Stat(filepath.Join(destDir, ".tamk-complete")); statErr == nil {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func parseAARMetadataMinCompileSDK(data string) int {

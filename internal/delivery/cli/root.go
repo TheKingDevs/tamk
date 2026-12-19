@@ -28,6 +28,7 @@ var (
 	guardian bool
 	optimize bool
 	debug    bool
+	parallel bool
 )
 
 func NewRootCmd() *cobra.Command {
@@ -69,6 +70,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVarP(&password, "password", "p", "", "Keystore password")
 	cmd.PersistentFlags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
 	cmd.PersistentFlags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and obfuscated with R8")
+	cmd.PersistentFlags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
 	cmd.PersistentFlags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
 
 	cmd.AddCommand(newCreateCmd(createUC))
@@ -87,15 +89,16 @@ func NewRootCmd() *cobra.Command {
 
 func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	var (
-		name      string
-		projType  string
-		version   string
-		company   string
-		webURL    string
-		webMode   string
-		framework string
-		icon      string
-		iconFile  string
+		name       string
+		projType   string
+		version    string
+		company    string
+		webURL     string
+		webMode    string
+		framework  string
+		icon       string
+		iconFile   string
+		authReturn string
 	)
 
 	cmd := &cobra.Command{
@@ -104,7 +107,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 		Long:  `Create a new T.A.M.K project. Run without flags for interactive wizard.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if name != "" && projType != "" && version != "" && company != "" {
-				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, company, webURL, webMode, framework, icon, iconFile)
+				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, company, webURL, webMode, framework, icon, iconFile, authReturn)
 			}
 			return createProjectInteractive(cmd.Context(), uc)
 		},
@@ -122,6 +125,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose")
 	cmd.Flags().StringVar(&icon, "icon", "default", "External WebApp icon: default, site (favicon) or local")
 	cmd.Flags().StringVar(&iconFile, "icon-file", "", "Local icon image for --icon local (PNG, JPEG, WebP or ICO)")
+	cmd.Flags().StringVar(&authReturn, "auth-return-url", "", "External WebApp sign-in return link: deep link (myapp://auth/callback) or https app link the site redirects to after Custom Tab sign-in")
 
 	return cmd
 }
@@ -173,6 +177,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 				Guardian:    guardian,
 				Optimize:    optimize,
 				Debug:       debug,
+				Parallel:    parallel,
 			})
 			if err != nil {
 				return err

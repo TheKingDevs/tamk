@@ -83,17 +83,32 @@ func (uc *BuildProjectUseCase) prepareBuildEnvironment(ctx context.Context, proj
 			return nil, fmt.Errorf("prepare %s libraries (first build of this kind downloads them once, later builds reuse the cache): %w", rootsLabel, err)
 		}
 		env.artifacts = artifacts
-		for _, artifact := range artifacts {
+		// Extraction is independent per artifact (atomic rename
+		// into its cache dir), so it runs on the io pool; assembly
+		// below stays in artifact order.
+		extracted := make([]*aarLibrary, len(artifacts))
+		if err := parallelFor(len(artifacts), currentBuildLimits().io, func(i int) error {
+			artifact := artifacts[i]
+			if !artifact.isAAR() {
+				return nil
+			}
+			lib, err := extractAAR(artifactCachePath(uc.cfg, artifact),
+				aarExtractDir(uc.cfg, artifact), artifact.Coordinate.String())
+			if err != nil {
+				return err
+			}
+			lib.Depth = artifact.Depth
+			extracted[i] = lib
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		for i, artifact := range artifacts {
 			path := artifactCachePath(uc.cfg, artifact)
 			env.allFiles = append(env.allFiles, path)
 			graphFiles[artifact.File] = true
-			if artifact.isAAR() {
-				lib, err := extractAAR(path, aarExtractDir(uc.cfg, artifact), artifact.Coordinate.String())
-				if err != nil {
-					return nil, err
-				}
-				lib.Depth = artifact.Depth
-				env.aarLibs = append(env.aarLibs, lib)
+			if extracted[i] != nil {
+				env.aarLibs = append(env.aarLibs, extracted[i])
 			} else {
 				env.jarFiles = append(env.jarFiles, path)
 			}
@@ -108,23 +123,34 @@ func (uc *BuildProjectUseCase) prepareBuildEnvironment(ctx context.Context, proj
 		env.jarFiles = append(env.jarFiles, jar)
 		env.allFiles = append(env.allFiles, jar)
 	}
+	var installedAARs []string
 	for _, aarPath := range libMgr.AARPaths() {
-		if graphFiles[filepath.Base(aarPath)] {
-			continue
+		if !graphFiles[filepath.Base(aarPath)] {
+			installedAARs = append(installedAARs, aarPath)
 		}
+	}
+	installedLibs := make([]*aarLibrary, len(installedAARs))
+	if err := parallelFor(len(installedAARs), currentBuildLimits().io, func(i int) error {
+		aarPath := installedAARs[i]
 		// Extraction cache keyed by content so replacing the installed
 		// AAR cannot serve a stale extraction.
 		sum, err := fileSHA256(aarPath)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		dest := filepath.Join(cacheDir(uc.cfg), "aar-installed", sum[:16])
 		lib, err := extractAAR(aarPath, dest, filepath.Base(aarPath))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		lib.Depth = 1
-		env.aarLibs = append(env.aarLibs, lib)
+		installedLibs[i] = lib
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for i, aarPath := range installedAARs {
+		env.aarLibs = append(env.aarLibs, installedLibs[i])
 		env.allFiles = append(env.allFiles, aarPath)
 	}
 
@@ -193,29 +219,49 @@ func (env *buildEnvironment) mergedManifestTree(projectPath string) (*manifestNo
 // directory. Results are cached inside the extraction directory: AAR
 // contents are immutable per version, so the compiled form is too.
 func (env *buildEnvironment) compileLibraryResources(ctx context.Context, aapt2Path string, run func(*exec.Cmd) ([]byte, error)) ([]string, error) {
-	var zips []string
 	// Deepest libraries first: aapt2 overlay semantics give the last
 	// conflicting resource precedence, and the app overlay is appended
 	// after all libraries by the caller, so app > direct > transitive.
+	// The compiles themselves are independent (one aapt2 per library,
+	// cached in its extraction dir), so they run on the bounded
+	// heavy pool; the returned order is the overlay order above,
+	// never completion order.
+	type job struct {
+		lib      *aarLibrary
+		compiled string
+	}
+	var jobs []job
 	for i := len(env.aarLibs) - 1; i >= 0; i-- {
 		lib := env.aarLibs[i]
 		if lib.ResDir == "" || !dirHasFiles(lib.ResDir) {
 			continue
 		}
-		compiled := filepath.Join(lib.Dir, "compiled-res.zip")
-		if !fileExists(compiled) {
-			tmp := compiled + ".tmp"
-			_ = os.Remove(tmp)
-			cmd := exec.CommandContext(ctx, aapt2Path, "compile", "--dir", lib.ResDir, "-o", tmp)
-			if out, err := run(cmd); err != nil {
-				_ = os.Remove(tmp)
-				return nil, fmt.Errorf("compile resources of %s: %s", lib.Label, strings.TrimSpace(string(out)))
-			}
-			if err := os.Rename(tmp, compiled); err != nil {
-				return nil, err
-			}
+		jobs = append(jobs, job{lib, filepath.Join(lib.Dir, "compiled-res.zip")})
+	}
+	err := parallelFor(len(jobs), currentBuildLimits().heavy, func(i int) error {
+		j := jobs[i]
+		if fileExists(j.compiled) {
+			return nil
 		}
-		zips = append(zips, compiled)
+		// Unique tmp per process+job: another build compiling the
+		// same cached library must not share the staging file.
+		tmp := fmt.Sprintf("%s.tmp-%d-%d", j.compiled, os.Getpid(), i)
+		defer os.Remove(tmp)
+		cmd := exec.CommandContext(ctx, aapt2Path, "compile", "--dir", j.lib.ResDir, "-o", tmp)
+		if out, err := run(cmd); err != nil {
+			return fmt.Errorf("compile resources of %s: %s", j.lib.Label, strings.TrimSpace(string(out)))
+		}
+		if err := os.Rename(tmp, j.compiled); err != nil && !fileExists(j.compiled) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	zips := make([]string, len(jobs))
+	for i, j := range jobs {
+		zips[i] = j.compiled
 	}
 	return zips, nil
 }

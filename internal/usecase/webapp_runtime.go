@@ -161,7 +161,8 @@ func openInCustomTab(rawURL string) bool {
 // configFingerprint hashes every tamk.config field that changes the
 // produced package, so editing any of them invalidates the build
 // cache even when no source file changed: type, name, version,
-// company, package, web_url, web_mode, framework and SDK levels. The
+// company, package, web_url, web_mode, auth_return_url, framework
+// and SDK levels. The
 // launcher icon lives under res/, which the project hash already
 // covers. The fields are length-prefixed so values cannot collide
 // across field boundaries.
@@ -174,6 +175,7 @@ func configFingerprint(project *entity.Project) string {
 		project.PackageName,
 		project.WebURL,
 		string(project.WebMode),
+		project.AuthReturnURL,
 		string(project.UIFramework),
 		strconv.Itoa(project.MinSDK),
 		strconv.Itoa(project.TargetSDK),
@@ -225,6 +227,10 @@ func stageWebApp(project *entity.Project, projectPath, scratch string, debug boo
 	webURL, err := effectiveWebURL(project)
 	if err != nil {
 		return nil, err
+	}
+	authReturnURL, err := ValidateAuthReturnURL(project.AuthReturnURL)
+	if err != nil {
+		return nil, fmt.Errorf("%w (edit auth_return_url in tamk.config and rebuild)", err)
 	}
 
 	kotlinSrc := filepath.Join(projectPath, "src", "main", "kotlin")
@@ -293,7 +299,7 @@ func stageWebApp(project *entity.Project, projectPath, scratch string, debug boo
 		}
 	}
 
-	runtime := webRuntimeSource(project.PackageName, webURL, project.WebMode == entity.WebContentExternal, encrypted, key)
+	runtime := webRuntimeSource(project.PackageName, webURL, authReturnURL, project.WebMode == entity.WebContentExternal, encrypted, key)
 	if err := os.WriteFile(filepath.Join(stagedKotlin, "TamkWebRuntime.kt"), []byte(runtime), 0o644); err != nil {
 		return nil, err
 	}
@@ -345,6 +351,7 @@ func wireMainActivity(source, webURL string) (string, bool) {
 		// runtime, which this build regenerated from tamk.config.
 		patched = webURLLiteralRe.ReplaceAllLiteralString(patched,
 			`val webUrl = "`+kotlinStringEscap.Replace(webURL)+`"`)
+		patched = wireAuthReturn(patched)
 		return patched, true
 	}
 	// Older template: every anchor must be present, otherwise the
@@ -390,7 +397,40 @@ func wireMainActivity(source, webURL string) (string, bool) {
 		"TamkWebRuntime.applyPageTheme(webView)\n                    injectDevBridge()", 1)
 	// The dev refresh fetch now goes to the virtual asset origin.
 	patched = assetFetchPathRe.ReplaceAllLiteralString(patched, `val assetPath = "/$path"`)
+	patched = wireAuthReturn(patched)
 	return patched, true
+}
+
+// wireAuthReturn adds the sign-in return handling to a
+// template-shaped MainActivity that predates it: the initial intent
+// and onNewIntent route through TamkWebRuntime.handleReturnIntent,
+// and onResume refreshes once after a Custom Tab sign-in. Each
+// patch is anchored and idempotent; an anchor that is missing (a
+// customized activity) simply leaves that piece for the warning
+// path to name, never a half-broken file.
+func wireAuthReturn(source string) string {
+	patched := source
+	if !strings.Contains(patched, "handleReturnIntent") {
+		patched = strings.Replace(patched,
+			"if (!TamkWebRuntime.handleNavigation(this, webView, Uri.parse(webUrl))) {",
+			"if (!TamkWebRuntime.handleReturnIntent(this, webView, intent) &&\n            !TamkWebRuntime.handleNavigation(this, webView, Uri.parse(webUrl))) {", 1)
+		if strings.Contains(patched, "override fun onResume()") {
+			patched = strings.Replace(patched, "    override fun onResume() {",
+				"    override fun onNewIntent(intent: android.content.Intent) {\n"+
+					"        super.onNewIntent(intent)\n"+
+					"        setIntent(intent)\n"+
+					"        TamkWebRuntime.handleReturnIntent(this, webView, intent)\n"+
+					"    }\n\n"+
+					"    override fun onResume() {", 1)
+		}
+	}
+	if !strings.Contains(patched, "TamkWebRuntime.onResume") &&
+		strings.Contains(patched, "override fun onResume()") {
+		patched = strings.Replace(patched,
+			"    override fun onResume() {\n        super.onResume()",
+			"    override fun onResume() {\n        super.onResume()\n        TamkWebRuntime.onResume(webView)", 1)
+	}
+	return patched
 }
 
 // webAssetKeyPath is where the per-project asset key lives: secret/,
@@ -485,13 +525,17 @@ func encryptWebAssets(srcDir, destDir string, key []byte) error {
 		return err
 	}
 	sort.Strings(files)
-	for _, path := range files {
-		rel, err := filepath.Rel(srcDir, path)
+	// Each file seals independently on the io pool; the manifest
+	// is assembled afterwards in sorted order.
+	entries := make([]webAssetEntry, len(files))
+	rels := make([]string, len(files))
+	if err := parallelFor(len(files), currentBuildLimits().io, func(i int) error {
+		rel, err := filepath.Rel(srcDir, files[i])
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		plain, err := os.ReadFile(path) // #nosec G304 -- path from walking the project's own assets
+		plain, err := os.ReadFile(files[i]) // #nosec G304 -- path from walking the project's own assets
 		if err != nil {
 			return err
 		}
@@ -503,7 +547,14 @@ func encryptWebAssets(srcDir, destDir string, key []byte) error {
 		if err := os.WriteFile(filepath.Join(blobDir, blobName), sealed, 0o644); err != nil {
 			return err
 		}
-		manifest[rel] = webAssetEntry{Blob: blobName, MIME: webAssetMIME(rel)}
+		rels[i] = rel
+		entries[i] = webAssetEntry{Blob: blobName, MIME: webAssetMIME(rel)}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for i := range files {
+		manifest[rels[i]] = entries[i]
 	}
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
@@ -663,6 +714,9 @@ func syncManifestConfig(root *manifestNode, project *entity.Project) error {
 	}
 	if project.Type == entity.ProjectTypeWebApp {
 		ensureCustomTabQueries(root)
+		if err := ensureAuthReturnFilter(root, project.AuthReturnURL); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -123,9 +123,12 @@ func extractZipFile(src, destDir string) error {
 }
 
 // copyDirTree copies src into dest recursively, skipping symlinks.
-// It replaces the external `cp -r` dependency.
+// It replaces the external `cp -r` dependency. Files copy on the
+// bounded io pool; directories are created first, in walk order.
 func copyDirTree(src, dest string) error {
-	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+	type fileCopy struct{ from, to string }
+	var files []fileCopy
+	err := filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -140,11 +143,18 @@ func copyDirTree(src, dest string) error {
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
-		in, err := os.Open(path)
+		files = append(files, fileCopy{path, target})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return parallelFor(len(files), currentBuildLimits().io, func(i int) error {
+		in, err := os.Open(files[i].from) // #nosec G304 -- paths from walking the project's own tree
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		out, err := os.OpenFile(files[i].to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
 			in.Close()
 			return err

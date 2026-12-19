@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/TheKingDevs/tamk/pkg/download"
 )
@@ -117,8 +116,9 @@ type metaResult struct {
 func (r *mavenResolver) prefetch(ctx context.Context, queue []resolveRequest) {
 	seen := map[string]bool{}
 	var batch []mavenCoordinate
+	limit := currentBuildLimits().download * 4
 	for _, req := range queue {
-		if len(batch) >= 32 {
+		if len(batch) >= limit {
 			break
 		}
 		key := req.coord.String()
@@ -134,16 +134,11 @@ func (r *mavenResolver) prefetch(ctx context.Context, queue []resolveRequest) {
 		return
 	}
 	results := make([]metaResult, len(batch))
-	var wg sync.WaitGroup
-	for i, coord := range batch {
-		wg.Add(1)
-		go func(i int, coord mavenCoordinate) {
-			defer wg.Done()
-			meta, err := r.fetchMetadata(ctx, coord)
-			results[i] = metaResult{meta: meta, err: err}
-		}(i, coord)
-	}
-	wg.Wait()
+	_ = parallelFor(len(batch), currentBuildLimits().download, func(i int) error {
+		meta, err := r.fetchMetadata(ctx, batch[i])
+		results[i] = metaResult{meta: meta, err: err}
+		return nil
+	})
 	for i, coord := range batch {
 		r.metaCache[coord.String()] = results[i]
 	}

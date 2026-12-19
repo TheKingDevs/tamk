@@ -8,6 +8,38 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **Bounded parallelism and a build governor**: independent build
+  stages now run on pools sized from the device's CPU and RAM —
+  Maven metadata and artifact downloads, AAR extraction, library
+  resource compiles (aapt2), project/library hashing, file copies,
+  web asset encryption and icon rendering — instead of fixed counts
+  (32 metadata fetches, 8 downloads) or fully serial loops. App
+  resources, library resources and WebApp staging also overlap.
+  Heavy Java tools stay one at a time per build with their heap
+  sized from RAM (including the SDK `-classpath` R8/D8 form, which
+  previously missed the heap cap). Across processes, a governor
+  admits only as many simultaneous heavy builds as the device can
+  feed (one on a phone) and queues the rest fairly under
+  `TAMK_HOME/build-locks`, with a clear waiting message, real
+  elapsed time, stale-slot reclaim after a crash, and an explicit
+  opt-out: `--parallel` or `TAMK_FORCE_PARALLEL=1`.
+  `TAMK_BUILD_SLOTS` and `TAMK_JOBS` tune the limits.
+
+- **Sign-in return link for external WebApps** (`auth_return_url`):
+  after a Google sign-in that ran in a Custom Tab, the site can now
+  redirect back into the app through a configured deep link
+  (`myapp://auth/callback`) or verified https app link. The build
+  declares the manifest intent-filter (`singleTop`, `autoVerify`
+  for https) and the generated runtime lands the WebView on the
+  same-origin page the site names with `?url=` — the one-time code
+  exchange that creates the session inside the WebView, since the
+  Custom Tab cookie belongs to the browser. The OAuth URL itself is
+  opened exactly as the site built it; `redirect_uri` is never
+  rewritten. Returning to the app without a return link reloads the
+  page once instead of leaving a stale login screen. Set it in the
+  wizard, with `--auth-return-url`, or later in `tamk.config`. See
+  `documentation/WEBAPP_TEMPLATES.md`.
+
 - **WebApp system bars, Google sign-in and protected local assets**:
   WebApps (and the XML/Compose templates) now handle edge-to-edge
   properly — real window insets keep content clear of the status and

@@ -40,14 +40,17 @@ func NewCreateProjectUseCase(
 }
 
 type CreateProjectInput struct {
-	Name        string
-	Type        entity.ProjectType
-	Version     string
-	Company     string
-	Password    string
-	WebURL      string
-	WebMode     entity.WebContentMode
-	UIFramework entity.UIFramework
+	Name     string
+	Type     entity.ProjectType
+	Version  string
+	Company  string
+	Password string
+	WebURL   string
+	WebMode  entity.WebContentMode
+	// AuthReturnURL is the sign-in return deep/app link for an
+	// external WebApp (see auth_return.go). Empty means none.
+	AuthReturnURL string
+	UIFramework   entity.UIFramework
 	// IconImage, when set, replaces the template launcher artwork
 	// with a generated adaptive icon set (local file or site
 	// favicon). Console projects have no launcher and reject it.
@@ -94,6 +97,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	case entity.ProjectTypeUIAPK, entity.ProjectTypeConsole:
 		input.WebURL = ""
 		input.WebMode = ""
+		input.AuthReturnURL = ""
 		if input.Type == entity.ProjectTypeConsole {
 			input.UIFramework = ""
 		}
@@ -116,6 +120,16 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	}
 	if len(input.Company) > 100 || strings.ContainsFunc(input.Company, unicode.IsControl) {
 		return nil, fmt.Errorf("invalid company: at most 100 characters, no control characters")
+	}
+	if input.AuthReturnURL != "" {
+		if input.Type != entity.ProjectTypeWebApp || input.WebMode != entity.WebContentExternal {
+			return nil, fmt.Errorf("auth_return_url is only available for external webapp projects (--type webapp --web-mode external)")
+		}
+		normalized, err := ValidateAuthReturnURL(input.AuthReturnURL)
+		if err != nil {
+			return nil, err
+		}
+		input.AuthReturnURL = normalized
 	}
 	if input.WebURL != "" && !strings.HasPrefix(input.WebURL, "file://") {
 		u, err := url.Parse(input.WebURL)
@@ -170,16 +184,17 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	}
 
 	project := &entity.Project{
-		Name:        input.Name,
-		Type:        input.Type,
-		Version:     input.Version,
-		Company:     input.Company,
-		PackageName: packageName,
-		WebURL:      input.WebURL,
-		WebMode:     input.WebMode,
-		UIFramework: input.UIFramework,
-		MinSDK:      config.DefaultMinSDK,
-		TargetSDK:   config.DefaultTargetSDK,
+		Name:          input.Name,
+		Type:          input.Type,
+		Version:       input.Version,
+		Company:       input.Company,
+		PackageName:   packageName,
+		WebURL:        input.WebURL,
+		WebMode:       input.WebMode,
+		AuthReturnURL: input.AuthReturnURL,
+		UIFramework:   input.UIFramework,
+		MinSDK:        config.DefaultMinSDK,
+		TargetSDK:     config.DefaultTargetSDK,
 	}
 	// Every Android template starts at the same SDK levels
 	// (minSdk 24 / targetSdk 36): the pinned Compose/AndroidX

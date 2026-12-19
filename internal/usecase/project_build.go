@@ -59,6 +59,11 @@ func aabFilename(project *entity.Project, env string) string {
 // launched by class name). Splitting on the separators (instead of
 // whitespace) keeps paths containing spaces intact.
 func toolArgv(tool string) []string {
+	if java, rest, ok := strings.Cut(tool, " -classpath "); ok {
+		if i := strings.LastIndex(rest, " "); i >= 0 {
+			return []string{java, javaHeapArg(), "-classpath", rest[:i], rest[i+1:]}
+		}
+	}
 	if java, rest, ok := strings.Cut(tool, " -cp "); ok {
 		// The class name is the final token and never contains spaces;
 		// the jar path before it may.
@@ -204,18 +209,27 @@ func dexInputJars(installed []string, kotlincPath string) ([]string, error) {
 func jarsFingerprint(jars []string) string {
 	sorted := append([]string(nil), jars...)
 	sort.Strings(sorted)
+	// Hash each jar on the io pool (a Compose graph is ~60 jars),
+	// then combine in sorted order: same input, same fingerprint,
+	// regardless of completion order.
+	sums := make([]string, len(sorted))
+	_ = parallelFor(len(sorted), currentBuildLimits().io, func(i int) error {
+		f, err := os.Open(sorted[i]) // #nosec G304 -- jar paths come from the installed-libs directory listing
+		if err != nil {
+			sums[i] = "missing"
+			return nil
+		}
+		defer f.Close()
+		hasher := sha256.New()
+		_, _ = io.Copy(hasher, f)
+		sums[i] = hex.EncodeToString(hasher.Sum(nil))
+		return nil
+	})
 	hasher := sha256.New()
-	for _, jar := range sorted {
+	for i, jar := range sorted {
 		hasher.Write([]byte(filepath.Base(jar)))
 		hasher.Write([]byte{0})
-		f, err := os.Open(jar) // #nosec G304 -- jar paths come from the installed-libs directory listing
-		if err != nil {
-			hasher.Write([]byte("missing"))
-			hasher.Write([]byte{0})
-			continue
-		}
-		_, _ = io.Copy(hasher, f)
-		_ = f.Close()
+		hasher.Write([]byte(sums[i]))
 		hasher.Write([]byte{0})
 	}
 	return hex.EncodeToString(hasher.Sum(nil))
@@ -452,6 +466,10 @@ type BuildInput struct {
 	// Optimize is kept for CLI compatibility. Release builds are
 	// always optimized and obfuscated now, so the flag is a no-op.
 	Optimize bool
+	// Parallel skips the build governor: this build runs even when
+	// other builds are already running on the device. The default
+	// queues heavy builds so several at once do not freeze it.
+	Parallel bool
 }
 
 // buildEnvName is the artifact suffix for the build mode.
@@ -599,6 +617,18 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		}
 	}
 
+	// Governor: the heavy stage (kotlinc/R8/aapt2) is what freezes
+	// a device when several builds run at once, so it is admitted
+	// by slot and queued fairly; hashing, downloads and cache hits
+	// above never wait. --parallel / TAMK_FORCE_PARALLEL=1 opts out.
+	if !input.Parallel && !forceParallelBuilds() {
+		governor := newBuildGovernor(uc.cfg.TAMKHome, currentBuildLimits())
+		lease, err := governor.acquire(ctx, project.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer lease.release()
+	}
 	result := uc.executeBuild(ctx, project, input, env, fingerprints)
 	if result.Success {
 		if err := uc.buildRepo.SaveCache(ctx, input.ProjectPath, &entity.BuildCache{Hash: currentHash}); err != nil {
@@ -878,24 +908,43 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		return failedResult(entity.BuildPhaseAAPT2Compile, err.Error())
 	}
 
-	// Shared: compile resources
-	logger.Step("Compiling resources (AAPT2)...")
-	if out, err := uc.executeOutput(exec.CommandContext(ctx, aapt2Path, "compile", "--dir",
-		stagedRes, "-o", resZip)); err != nil {
-		return failedResult(entity.BuildPhaseAAPT2Compile, string(out))
-	}
-
 	assetsDir := filepath.Join(projPath, "src", "main", "assets")
 	kotlinDir := filepath.Join(projPath, "src", "main", "kotlin")
 
-	// WebApps compile staged sources with a runtime generated from
-	// the current tamk.config (start URL, insets, Custom Tab
-	// sign-in) and package staged assets (encrypted in release).
-	if project.Type == entity.ProjectTypeWebApp {
-		staged, err := stageWebApp(project, projPath, scratch, input.Debug)
-		if err != nil {
-			return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+	// Three independent preparations run together: app resources
+	// (aapt2), library resources (aapt2 pool) and, for WebApps,
+	// staging sources/assets with the runtime generated from the
+	// current tamk.config (start URL, insets, Custom Tab sign-in,
+	// encrypted local assets in release). None reads another's
+	// output; linking below is the first join point. Errors keep
+	// the serial precedence: app resources, staging, libraries.
+	logger.Step("Compiling resources (AAPT2)...")
+	var staged *stagedWebApp
+	var libResZips []string
+	stageErrs := make([]error, 3)
+	_ = parallelFor(3, 3, func(i int) error {
+		switch i {
+		case 0:
+			if out, err := uc.executeOutput(exec.CommandContext(ctx, aapt2Path, "compile", "--dir",
+				stagedRes, "-o", resZip)); err != nil {
+				stageErrs[0] = fmt.Errorf("%s", string(out))
+			}
+		case 1:
+			if project.Type == entity.ProjectTypeWebApp {
+				staged, stageErrs[1] = stageWebApp(project, projPath, scratch, input.Debug)
+			}
+		case 2:
+			libResZips, stageErrs[2] = env.compileLibraryResources(ctx, aapt2Path, uc.executeOutput)
 		}
+		return nil
+	})
+	if stageErrs[0] != nil {
+		return failedResult(entity.BuildPhaseAAPT2Compile, stageErrs[0].Error())
+	}
+	if stageErrs[1] != nil {
+		return failedResult(entity.BuildPhaseKotlinCompile, stageErrs[1].Error())
+	}
+	if staged != nil {
 		kotlinDir = staged.kotlinDir
 		assetsDir = staged.assetsDir
 		if staged.encrypted {
@@ -915,9 +964,8 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	// Library resources and the merged, hardened manifest are shared
 	// by APK/AAB. The manifest the user wrote is never edited: the
 	// hardened copy lives in the scratch directory.
-	libResZips, err := env.compileLibraryResources(ctx, aapt2Path, uc.executeOutput)
-	if err != nil {
-		return failedResult(entity.BuildPhaseAAPT2Compile, err.Error())
+	if stageErrs[2] != nil {
+		return failedResult(entity.BuildPhaseAAPT2Compile, stageErrs[2].Error())
 	}
 	plan := &buildPlan{debug: input.Debug, scratch: scratch, dexDir: filepath.Join(scratch, "dex"), fingerprints: fingerprints}
 	manifestTree, err := env.mergedManifestTree(projPath)
