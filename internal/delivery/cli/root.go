@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -64,9 +65,9 @@ func NewRootCmd() *cobra.Command {
 
 	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "V", false, "Debug-level logging")
 	// No -p shorthand for the password: -p means --project on the
-	// commands that operate on a project. The hidden prompt is the
+	// commands that operate on a project. The password prompt is the
 	// normal way in; --password stays for scripts.
-	cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the hidden prompt; a flag value is visible in shell history and process lists)")
+	cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the password prompt; a flag value is visible in shell history and process lists)")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return flagErrorWithMigration(err)
 	})
@@ -161,7 +162,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 		Short: "Build APK or AAB (hardened distribution build by default; --debug for a debuggable build)",
 		Long: `Build the project in the current folder, or the one -p/--project
 points at from anywhere: tamk build -p MyApp. The keystore password
-is asked at a hidden prompt (or passed with --password).`,
+is asked at a password prompt that shows one asterisk per character (or passed with --password).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
@@ -199,6 +200,9 @@ is asked at a hidden prompt (or passed with --password).`,
 				var err error
 				pwd, err = askSecret("Keystore password:")
 				if err != nil {
+					if errors.Is(err, errPromptCanceled) {
+						return fmt.Errorf("build canceled")
+					}
 					return fmt.Errorf("keystore password required: enter it at the prompt, or pass --password")
 				}
 			}

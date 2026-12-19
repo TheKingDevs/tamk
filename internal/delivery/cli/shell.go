@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -304,6 +305,9 @@ func (s *shellState) doBuild(args []string) error {
 		var err error
 		pwd, err = askSecret("Keystore password:")
 		if err != nil {
+			if errors.Is(err, errPromptCanceled) {
+				return fmt.Errorf("build canceled")
+			}
 			return fmt.Errorf("keystore password required: enter it at the prompt, or pass --password")
 		}
 	}
