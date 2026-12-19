@@ -94,7 +94,7 @@ tamk version
 | `tamk templates` | Lista os templates nomeados (nome, app padrao, tipo, descricao) |
 | `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
-| `tamk setup` | Download SDK + geracao debug keystore |
+| `tamk setup` | Baixa as ferramentas de build e a plataforma Android e cria a chave de assinatura de debug |
 | `tamk install [porta] [-p projeto]` | Servidor HTTP + QR code para instalar APK |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
@@ -105,8 +105,8 @@ tamk version
 | Flag | Descricao |
 | :--- | :--- |
 | `-p, --project PASTA` | Pasta do projeto em `build`/`dev`/`install` (nome ou caminho) |
-| `--password SENHA` | Senha da keystore (prefira o prompt; a flag aparece no historico e na lista de processos) |
-| `-V, --verbose` | Logs detalhados (DEBUG) |
+| `--password SENHA` | Senha da keystore (prefira o prompt, que mostra um asterisco por caractere; a flag aparece no historico e na lista de processos) |
+| `-V, --verbose` | Logs detalhados, com nomes e versoes das ferramentas (o log normal mostra so as etapas limpas do build) |
 
 ---
 

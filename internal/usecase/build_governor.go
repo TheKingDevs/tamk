@@ -107,9 +107,9 @@ func (g *buildGovernor) acquire(ctx context.Context, label string) (*governorLea
 		if position < g.slots {
 			if lease, ok := g.tryClaim(token); ok {
 				if spinner != nil {
-					spinner.DoneMsg("Build slot acquired")
+					spinner.DoneMsg("Starting your build")
 				} else if waited {
-					logger.Info("Build slot acquired")
+					logger.Info("Starting your build")
 				}
 				lease.startHeartbeat()
 				return lease, nil
@@ -118,14 +118,14 @@ func (g *buildGovernor) acquire(ctx context.Context, label string) (*governorLea
 		if spinner == nil {
 			waited = true
 			spinner = progress.Start(os.Stderr,
-				"Waiting for another build to finish (device limit: "+
+				"Waiting for another build to finish (this device runs "+
 					strconv.Itoa(g.slots)+" at a time; --parallel forces)")
 			defer spinner.Stop()
 		}
 		spinner.SetDetail(fmt.Sprintf("queue position %d", position+1))
 		select {
 		case <-ctx.Done():
-			spinner.FailMsg("Stopped waiting for a build slot")
+			spinner.FailMsg("Stopped waiting to build")
 			return nil, ctx.Err()
 		case <-heartbeat.C:
 			now := time.Now()

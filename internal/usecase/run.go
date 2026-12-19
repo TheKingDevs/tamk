@@ -38,7 +38,7 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		return nil, err
 	}
 
-	logger.Step(fmt.Sprintf("Compiling %s", filePath))
+	logger.Step(fmt.Sprintf("Compiling %s...", filePath))
 
 	isJava := strings.HasSuffix(filePath, ".java")
 	kotlincPath := ""
@@ -46,7 +46,7 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		var err error
 		kotlincPath, err = uc.tools.KotlinCompiler(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("kotlinc not found: %w", err)
+			return nil, fmt.Errorf("the Kotlin compiler was not found, run 'tamk setup': %w", err)
 		}
 	}
 
@@ -64,7 +64,8 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 	// Get SDK jar path for classpath
 	sdkPath, err := uc.tools.SDKJar()
 	if err != nil {
-		logger.Warn(fmt.Sprintf("SDK jar not found, compiling without classpath: %v", err))
+		logger.Warn("Android platform not found, compiling without it; run 'tamk setup' to download it")
+		logger.Debug(fmt.Sprintf("SDK jar not found: %v", err))
 		sdkPath = ""
 	}
 
@@ -75,7 +76,7 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 	if isJava {
 		javacPath := findJavac()
 		if javacPath == "" {
-			return nil, fmt.Errorf("javac not found: a JDK 21 is required to run Java files; install it and set JAVA_HOME or put javac on the PATH")
+			return nil, fmt.Errorf("a JDK 21 is required to run Java files; install it and set JAVA_HOME or put it on the PATH")
 		}
 		compileArgs := []string{"-d", tmpDir}
 		if sdkPath != "" {
@@ -98,7 +99,7 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		return nil, fmt.Errorf("compilation failed: %s\n%s", err.Error(), string(output))
 	}
 
-	logger.Success("Compilation successful")
+	logger.Success("Compiled")
 
 	// Find the main class
 	mainClass, err := uc.findMainClass(tmpDir, filePath)
@@ -106,7 +107,8 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		return nil, err
 	}
 
-	logger.Step(fmt.Sprintf("Running %s", mainClass))
+	logger.Step("Running your program...")
+	logger.Debug(fmt.Sprintf("Running %s", mainClass))
 
 	// Execute the compiled class: plain java for Java sources, the
 	// kotlin launcher (with the stdlib on the classpath) for Kotlin.

@@ -198,3 +198,12 @@ func (c *cachedTool) Set(name, path string) {
 	defer c.mu.Unlock()
 	c.paths[name] = path
 }
+
+// Clear drops every cached resolution, so tools downloaded during
+// this process (setup, the build preflight offer) are re-resolved
+// and the managed pinned copy wins over a PATH copy cached earlier.
+func (c *cachedTool) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.paths = make(map[string]string)
+}

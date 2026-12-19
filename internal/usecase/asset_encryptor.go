@@ -41,7 +41,7 @@ func (e *AssetEncryptor) EncryptAssets(projectPath, password string) error {
 		// Never encrypt through a symlink: that would overwrite the
 		// link target outside the project with ciphertext.
 		if info.Mode()&os.ModeSymlink != 0 {
-			logger.Warn(fmt.Sprintf("Skipping symlinked asset %s", path))
+			logger.Warn(fmt.Sprintf("Skipping the linked file %s (links are not protected)", path))
 			return nil
 		}
 
@@ -56,7 +56,7 @@ func (e *AssetEncryptor) EncryptAssets(projectPath, password string) error {
 		}
 
 		if err := e.encryptFile(path, key, salt); err != nil {
-			logger.Warn(fmt.Sprintf("Failed to encrypt asset %s: %v", path, err))
+			logger.Warn(fmt.Sprintf("Could not protect %s: %v", path, err))
 			return nil // Non-fatal
 		}
 
@@ -69,7 +69,7 @@ func (e *AssetEncryptor) EncryptAssets(projectPath, password string) error {
 	}
 
 	if encryptedCount > 0 {
-		logger.Info(fmt.Sprintf("Encrypted assets: %d", encryptedCount))
+		logger.Debug(fmt.Sprintf("Encrypted assets: %d", encryptedCount))
 	}
 
 	return nil

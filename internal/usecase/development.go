@@ -148,7 +148,7 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 	if err != nil {
 		listener, err = net.Listen("tcp", "127.0.0.1:0")
 		if err == nil {
-			logger.Warn("HMR port 8765 busy, using an ephemeral port")
+			logger.Warn("The preview port is busy, using another port")
 		}
 	}
 	if err != nil {
@@ -192,7 +192,7 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				logger.Error(fmt.Sprintf("HMR server panicked: %v", r))
+				logger.Error(fmt.Sprintf("The preview server stopped unexpectedly: %v", r))
 			}
 		}()
 		if err := uc.hmrSrv.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -200,12 +200,13 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 		}
 	}()
 
-	logger.Success(fmt.Sprintf("Dev server: http://127.0.0.1:%d/", uc.hmrPort))
+	logger.Success(fmt.Sprintf("Preview: http://127.0.0.1:%d/", uc.hmrPort))
 	if external {
-		logger.Info(fmt.Sprintf("External WebApp: %s (from tamk.config web_url)", project.WebURL))
-		logger.Info("Watching tamk.config: edit web_url and connected pages reload; run 'tamk build' to put the new URL in the app")
+		logger.Info(fmt.Sprintf("Showing the site from tamk.config: %s", project.WebURL))
+		logger.Info("Edit web_url in tamk.config and connected pages reload; run 'tamk build' to put the new URL in the app")
 	} else {
-		logger.Info(fmt.Sprintf("Watching for changes in %s", assetsDir))
+		logger.Info("Watching your files for changes")
+		logger.Debug(fmt.Sprintf("Watching for changes in %s", assetsDir))
 	}
 	logger.Info("Press Ctrl+C to stop")
 	return nil
@@ -359,15 +360,16 @@ func (uc *DevModeUseCase) onFileChanged(path string) {
 
 	if uc.hmr != nil && uc.hmr.ClientCount() > 0 {
 		uc.hmr.OnFileChanged(path)
-		logger.Info(fmt.Sprintf("%s changed, HMR push sent to %d clients", ext, uc.hmr.ClientCount()))
+		logger.Info(fmt.Sprintf("%s changed, preview updated on %d connected pages", ext, uc.hmr.ClientCount()))
 		return
 	}
 
 	switch ext {
 	case ".css", ".js":
-		logger.Info(fmt.Sprintf("%s changed (no HMR clients, connect browser)", ext))
+		logger.Info(fmt.Sprintf("%s changed (no page connected to the preview yet)", ext))
 	default:
-		logger.Info(fmt.Sprintf("File changed, triggering rebuild: %s", path))
+		logger.Info("A file changed, updating the preview app")
+		logger.Debug(fmt.Sprintf("File changed: %s", path))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		uc.quickAssetsBuild(ctx)
@@ -384,7 +386,7 @@ func (uc *DevModeUseCase) quickAssetsBuild(ctx context.Context) {
 		return
 	}
 
-	logger.Step("Rebuilding assets...")
+	logger.Step("Updating the preview app...")
 
 	uc.mu.Lock()
 	projPath := uc.projectPath
@@ -416,7 +418,7 @@ func (uc *DevModeUseCase) quickAssetsBuild(ctx context.Context) {
 	}
 
 	if result.Success {
-		logger.Success(fmt.Sprintf("Assets rebuilt: %s", config.DisplayPath(result.APKPath)))
+		logger.Success(fmt.Sprintf("Preview app updated: %s", config.DisplayPath(result.APKPath)))
 	}
 }
 
@@ -476,7 +478,7 @@ func (uc *DevModeUseCase) ensureDevPassword(ctx context.Context, project *entity
 	uc.mu.Unlock()
 
 	if pass == "" {
-		logger.Warn("No keystore password this session: the preview and HMR work, but asset edits will not rebuild the dev APK. Restart 'tamk dev' in an interactive terminal to enter the password once, or pass --password")
+		logger.Warn("No keystore password this session: the preview works, but file edits will not rebuild the dev app. Restart 'tamk dev' in an interactive terminal to enter the password once, or pass --password")
 	}
 }
 
@@ -499,7 +501,7 @@ func (uc *DevModeUseCase) installAPK() {
 
 	apkPath := uc.findAPK(p)
 	if apkPath == "" {
-		logger.Error("No APK found to install")
+		logger.Error("No app found to install")
 		return
 	}
 
@@ -507,7 +509,7 @@ func (uc *DevModeUseCase) installAPK() {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		logger.Error(fmt.Sprintf("Install failed: %s", string(out)))
 	} else {
-		logger.Success("APK installed")
+		logger.Success("App installed")
 	}
 }
 
@@ -607,7 +609,7 @@ func (uc *DevModeUseCase) restoreBackup() {
 		uc.mu.Lock()
 		uc.devBridgeInjected = false
 		uc.mu.Unlock()
-		logger.Info("Index.html restored from backup")
+		logger.Debug("Index.html restored from backup")
 	}
 }
 

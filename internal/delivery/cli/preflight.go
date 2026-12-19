@@ -196,12 +196,11 @@ func ensureKeytool(ctx context.Context, uc *usecase.CreateProjectUseCase, intera
 
 	offer := installOffer{
 		title: "JDK 21 not found",
-		explanation: "Android and WebApp projects need a JDK 21 to generate the " +
-			"signing keystore. keytool comes with the JDK — the android-tools " +
-			"package does not include it.",
+		explanation: "Android and WebApp projects need a JDK 21 to create " +
+			"the signing key for your app.",
 		command:  "pkg install -y " + tools.TermuxJDKPackage,
 		question: "Install it now?",
-		loading:  "Installing " + tools.TermuxJDKPackage,
+		loading:  "Installing JDK 21",
 	}
 	fmt.Print(renderInstallOffer(offer, termWidth()))
 	if _, err := exec.LookPath("pkg"); err != nil {
@@ -213,7 +212,7 @@ func ensureKeytool(ctx context.Context, uc *usecase.CreateProjectUseCase, intera
 	case "y", "yes", "s", "sim":
 	default:
 		_, resolveErr := uc.PreflightKeystore()
-		return fmt.Errorf("keystore cannot be generated without a JDK 21; no project was created: %w", resolveErr)
+		return fmt.Errorf("the signing key cannot be created without a JDK 21; no project was created: %w", resolveErr)
 	}
 
 	if installErr := installTermuxPackages(ctx, []string{tools.TermuxJDKPackage}, offer.loading, tools.TermuxJDKPackage); installErr != nil {
@@ -228,12 +227,12 @@ func ensureKeytool(ctx context.Context, uc *usecase.CreateProjectUseCase, intera
 		return fmt.Errorf("installing %s failed (%v); no project was created: %w", tools.TermuxJDKPackage, installErr, resolveErr)
 	}
 	if _, err := uc.PreflightKeystore(); err != nil {
-		fmt.Println("  " + tools.TermuxJDKPackage + " installed, but keytool is still not resolvable")
+		fmt.Println("  JDK 21 was installed, but tamk still cannot find it")
 		fmt.Println("  Full install log: " + installLogPath())
 		fmt.Println()
-		return fmt.Errorf("%s was installed but keytool is still not resolvable; no project was created: %w", tools.TermuxJDKPackage, err)
+		return fmt.Errorf("JDK 21 was installed but tamk still cannot find it; no project was created: %w", err)
 	}
-	fmt.Println("  ✓ JDK 21 ready (keytool found)")
+	fmt.Println("  ✓ JDK 21 ready")
 	fmt.Println()
 	return nil
 }

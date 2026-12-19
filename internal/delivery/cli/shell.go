@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -174,10 +175,10 @@ func (s *shellState) showHelp() error {
 		{"create", "Create a new project via interactive wizard"},
 		{"templates", "List the named project templates (simple, counter, webLab)"},
 		{"build [-p <project>]", "Build APK (asks for the keystore password; -p selects the project folder)"},
-		{"dev [-p <project>]", "Start development mode with HMR"},
+		{"dev [-p <project>]", "Start development mode with live preview"},
 		{"run <code>", "Execute Kotlin/Java snippet"},
 		{"install [-p <project>]", "Serve APK download via local HTTP server"},
-		{"setup", "Download SDK and generate debug keystore"},
+		{"setup", "Download build tools and create the debug signing key"},
 		{"update", "Check for T.A.M.K updates"},
 		{"version", "Show version and environment info"},
 		{"cd <dir>", "Change working directory"},
@@ -311,6 +312,9 @@ func (s *shellState) doBuild(args []string) error {
 		var err error
 		pwd, err = askSecret("Keystore password:")
 		if err != nil {
+			if errors.Is(err, errPromptCanceled) {
+				return fmt.Errorf("build canceled")
+			}
 			return fmt.Errorf("keystore password required: enter it at the prompt, or pass --password")
 		}
 	}

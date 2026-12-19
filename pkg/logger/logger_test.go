@@ -56,3 +56,23 @@ func TestColorEnabled(t *testing.T) {
 		}
 	}
 }
+
+func TestVerboseReflectsInit(t *testing.T) {
+	defer Init(false)
+	Init(false)
+	if Verbose() {
+		t.Error("Verbose() = true after Init(false)")
+	}
+	Init(true)
+	if !Verbose() {
+		t.Error("Verbose() = false after Init(true)")
+	}
+	SetLevel("INFO")
+	if Verbose() {
+		t.Error("Verbose() = true after SetLevel(INFO)")
+	}
+	SetLevel("DEBUG")
+	if !Verbose() {
+		t.Error("Verbose() = false after SetLevel(DEBUG)")
+	}
+}

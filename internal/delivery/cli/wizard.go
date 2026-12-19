@@ -105,33 +105,6 @@ func askOrDefault(question, defaultVal string) string {
 	return answer
 }
 
-func askSecret(question string) (string, error) {
-	if !logger.ColorEnabled() {
-		_, _ = os.Stdout.WriteString("  " + question + " ❯ ")
-	} else {
-		prompt := logger.AnsiYellow + logger.AnsiBold + question + logger.AnsiReset +
-			" " + logger.AnsiYellow + "❯" + logger.AnsiReset + " "
-		_, _ = os.Stdout.WriteString(clr + "  " + prompt)
-	}
-
-	// ReadPassword disables echo on the real terminal. The previous
-	// stty subprocess had no stdin attached, failed silently, and the
-	// password echoed on screen.
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		secret, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Println()
-		if err == nil {
-			return strings.TrimSpace(string(secret)), nil
-		}
-		return "", errInputClosed
-	}
-	input, err := readLine()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(input), nil
-}
-
 func showBanner() {
 	clearStage()
 	if !clearEnabled(term.IsTerminal(int(os.Stdout.Fd())), os.Getenv("TERM")) {
@@ -280,7 +253,7 @@ func projectTypeLabel(projType, framework string) string {
 // nextStepHint returns the command that actually works for the
 // project type: console projects run, they do not build an APK. The
 // build hint carries no password flag: tamk build asks for the
-// keystore password with a hidden prompt, and suggesting it in argv
+// keystore password with a password prompt, and suggesting it in argv
 // would put the secret in shell history and the process list.
 func nextStepHint(name, projType string) string {
 	if projType == string(entity.ProjectTypeConsole) {
@@ -918,7 +891,7 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 	pwd := password
 	if pwd == "" && (projType == entity.ProjectTypeWebApp || projType == entity.ProjectTypeUIAPK) {
 		pwd = "test123"
-		logger.Warn("No password given: keystore created with the well-known default password \"test123\". Create the project interactively (tamk create) to choose a strong password at the hidden prompt for anything you publish.")
+		logger.Warn("No password given: keystore created with the well-known default password \"test123\". Create the project interactively (tamk create) to choose a strong password at the password prompt for anything you publish.")
 	}
 
 	output, err := uc.Execute(ctx, usecase.CreateProjectInput{

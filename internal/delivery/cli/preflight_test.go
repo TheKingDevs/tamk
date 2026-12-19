@@ -149,12 +149,11 @@ func TestWizardPreflightStopsEarlyNoPartialProject(t *testing.T) {
 func TestRenderInstallOfferSpacingAndWrap(t *testing.T) {
 	offer := installOffer{
 		title: "JDK 21 not found",
-		explanation: "Android and WebApp projects need a JDK 21 to generate the " +
-			"signing keystore. keytool comes with the JDK — the android-tools " +
-			"package does not include it.",
+		explanation: "Android and WebApp projects need a JDK 21 to create " +
+			"the signing key for your app.",
 		command:  "pkg install -y openjdk-21",
 		question: "Install it now?",
-		loading:  "Installing openjdk-21",
+		loading:  "Installing JDK 21",
 	}
 	for _, width := range []int{44, 58, 80, 120} {
 		block := renderInstallOffer(offer, width)
@@ -172,8 +171,8 @@ func TestRenderInstallOfferSpacingAndWrap(t *testing.T) {
 				t.Errorf("width %d: line overflows: %q", width, line)
 			}
 		}
-		if !strings.Contains(strings.ReplaceAll(block, "\n", " "), "keystore.") {
-			t.Errorf("width %d: keystore split across lines: %q", width, block)
+		if !strings.Contains(strings.ReplaceAll(block, "\n", " "), "signing") {
+			t.Errorf("width %d: word split across lines: %q", width, block)
 		}
 	}
 }
@@ -199,7 +198,7 @@ func TestEnsureKeytoolInstallFailureShowsLogTail(t *testing.T) {
 	if !strings.Contains(out, "Full install log: ") || !strings.Contains(out, "tamk-install-openjdk-21.log") {
 		t.Errorf("log path not shown:\n%s", out)
 	}
-	if !strings.Contains(out, "✗ Installing openjdk-21 failed") {
+	if !strings.Contains(out, "✗ Installing JDK 21 failed") {
 		t.Errorf("loading failure line missing:\n%s", out)
 	}
 }

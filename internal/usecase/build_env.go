@@ -359,7 +359,7 @@ func (env *buildEnvironment) generateLibraryRClasses(project *entity.Project, ge
 		for _, symbol := range missing {
 			name := symbol[strings.LastIndex(symbol, "/")+1:]
 			if libReferencesField(lib, name) {
-				logger.Warn(fmt.Sprintf("%s: R symbol %s not in final resources but referenced by library bytecode", lib.Label, symbol))
+				logger.Warn(fmt.Sprintf("The library %s uses the resource %s, which is not in the app; it may crash if that code runs", lib.Label, symbol))
 			} else {
 				logger.Debug(fmt.Sprintf("%s: R symbol %s not in final resources (unreferenced)", lib.Label, symbol))
 			}

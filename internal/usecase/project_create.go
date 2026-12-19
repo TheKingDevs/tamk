@@ -535,7 +535,7 @@ func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *e
 	// keystore path (secret/project.keystore, relative to the
 	// project folder), and even that short path pushed this line
 	// past a 44-column phone terminal.
-	logger.Success("Keystore generated")
+	logger.Success("Signing key created")
 	return nil
 }
 

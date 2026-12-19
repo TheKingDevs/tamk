@@ -14,7 +14,7 @@ import (
 //	tamk build --project ../apps/teste02
 //
 // -p used to be the keystore password shorthand. The password now
-// comes from the hidden prompt, or from the long --password flag
+// comes from the password prompt, or from the long --password flag
 // for scripts. Every error below carries that migration note, and
 // none of them echoes the given value: when the value is an old
 // password typed out of habit, printing it back would put the
