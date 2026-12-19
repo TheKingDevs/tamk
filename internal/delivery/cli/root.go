@@ -315,6 +315,7 @@ func parseBuildTargets(s string) ([]entity.BuildTarget, error) {
 
 func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.Command {
 	var projectDir string
+	var noWS bool
 	cmd := &cobra.Command{
 		Use:   "dev",
 		Short: "Start development mode with live preview",
@@ -327,6 +328,7 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 			if err != nil {
 				return err
 			}
+			uc.SetNoWebSocket(noWS)
 
 			// Interactive session: ask the keystore password once
 			// at start so asset rebuilds never prompt (or fail)
@@ -350,6 +352,7 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 		},
 	}
 	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder to run dev mode for (folder name or path; default: current folder)")
+	cmd.Flags().BoolVar(&noWS, "no-ws", false, "Plain HTTP preview without the live-reload websocket (refresh by hand; no bridge is injected)")
 	return cmd
 }
 

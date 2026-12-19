@@ -179,7 +179,7 @@ func (s *shellState) showHelp() error {
 		{"create", "Create a new project via interactive wizard"},
 		{"templates", "List the named project templates (simple, counter, webLab)"},
 		{"build [-p <project>]", "Build APK (asks for the keystore password; -p selects the project folder)"},
-		{"dev [-p <project>]", "Start development mode with live preview"},
+		{"dev [-p <project>] [--no-ws]", "Start development mode with live preview"},
 		{"run <code>", "Execute Kotlin/Java snippet"},
 		{"install [-p <project>]", "Serve APK download via local HTTP server"},
 		{"logs [-p <project>]", "Show the installed app's logs (Ctrl+C stops following)"},
@@ -255,7 +255,7 @@ func (s *shellState) doCreate() error {
 // meaning as the CLI flags: -p selects the project folder, never
 // the password. Unknown arguments are an error instead of being
 // silently ignored.
-func parseShellProjectFlag(args []string, allowPasswordAndDebug bool) (project, pwd string, debugBuild bool, err error) {
+func parseShellProjectFlag(args []string, allowPasswordAndDebug, allowNoWS bool) (project, pwd string, debugOrNoWS bool, err error) {
 	pwd = password
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -284,19 +284,21 @@ func parseShellProjectFlag(args []string, allowPasswordAndDebug bool) (project, 
 		case allowPasswordAndDebug && strings.HasPrefix(arg, "--password="):
 			pwd = strings.TrimPrefix(arg, "--password=")
 		case allowPasswordAndDebug && arg == "--debug":
-			debugBuild = true
+			debugOrNoWS = true
+		case allowNoWS && arg == "--no-ws":
+			debugOrNoWS = true
 		default:
 			return "", "", false, fmt.Errorf("unknown argument %q: use -p/--project <folder>%s", arg, map[bool]string{true: ", --debug, or --password", false: ""}[allowPasswordAndDebug])
 		}
 	}
-	return project, pwd, debugBuild, nil
+	return project, pwd, debugOrNoWS, nil
 }
 
 func (s *shellState) doBuild(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	project, pwd, debugBuild, err := parseShellProjectFlag(args, true)
+	project, pwd, debugBuild, err := parseShellProjectFlag(args, true, false)
 	if err != nil {
 		return err
 	}
@@ -343,7 +345,7 @@ func (s *shellState) doDev(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	project, _, _, err := parseShellProjectFlag(args, false)
+	project, _, noWS, err := parseShellProjectFlag(args, false, true)
 	if err != nil {
 		return err
 	}
@@ -351,6 +353,7 @@ func (s *shellState) doDev(args []string) error {
 	if err != nil {
 		return err
 	}
+	s.devUC.SetNoWebSocket(noWS)
 
 	fmt.Println("\033[33mStarting dev mode (press Ctrl+C to stop and return to shell)...\033[0m")
 
@@ -425,7 +428,7 @@ func (s *shellState) doInstall(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	project, _, _, err := parseShellProjectFlag(args, false)
+	project, _, _, err := parseShellProjectFlag(args, false, false)
 	if err != nil {
 		return err
 	}

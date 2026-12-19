@@ -103,19 +103,19 @@ func TestOldPasswordShorthandGetsMigrationNote(t *testing.T) {
 // keep working for build, and unknown arguments are named.
 func TestParseShellProjectFlag(t *testing.T) {
 	project, pwd, debug, err := parseShellProjectFlag(
-		[]string{"-p", "teste01", "--debug"}, true)
+		[]string{"-p", "teste01", "--debug"}, true, false)
 	if err != nil || project != "teste01" || !debug {
 		t.Errorf("build -p teste01 --debug = %q %q %v %v", project, pwd, debug, err)
 	}
-	project, _, _, err = parseShellProjectFlag([]string{"--project=teste02"}, false)
+	project, _, _, err = parseShellProjectFlag([]string{"--project=teste02"}, false, false)
 	if err != nil || project != "teste02" {
 		t.Errorf("--project=teste02 = %q, %v", project, err)
 	}
-	if _, _, _, err := parseShellProjectFlag([]string{"-p"}, true); err == nil ||
+	if _, _, _, err := parseShellProjectFlag([]string{"-p"}, true, false); err == nil ||
 		!strings.Contains(err.Error(), "needs a project folder") {
 		t.Errorf("bare -p error = %v", err)
 	}
-	if _, _, _, err := parseShellProjectFlag([]string{"--bogus"}, true); err == nil ||
+	if _, _, _, err := parseShellProjectFlag([]string{"--bogus"}, true, false); err == nil ||
 		!strings.Contains(err.Error(), "unknown argument") {
 		t.Errorf("unknown argument error = %v", err)
 	}
@@ -178,5 +178,16 @@ func TestResolveProjectDirBareNameNotFoundSuggestsPath(t *testing.T) {
 	writeProjectFolder(t, filepath.Join(home, "projects", "kotlin"), "notify")
 	if _, err := resolveProjectDir("kotlin/notify", home); err == nil {
 		t.Error("path with separators resolved through the roots search, want literal failure")
+	}
+}
+
+// dev accepts --no-ws in the shell, build does not.
+func TestParseShellDevNoWS(t *testing.T) {
+	_, _, noWS, err := parseShellProjectFlag([]string{"--no-ws"}, false, true)
+	if err != nil || !noWS {
+		t.Errorf("dev --no-ws = %v, %v", noWS, err)
+	}
+	if _, _, _, err := parseShellProjectFlag([]string{"--no-ws"}, true, false); err == nil {
+		t.Error("build --no-ws accepted, want unknown argument")
 	}
 }

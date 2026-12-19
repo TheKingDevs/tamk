@@ -228,3 +228,50 @@ func TestCheckLocalOrigin(t *testing.T) {
 		}
 	}
 }
+
+// An idle client must survive past the read deadline: the server
+// pings, the client pongs, the deadline extends. Before, nothing
+// pinged and HMR died silently after 90s without edits.
+func TestHMRServerPingKeepsIdleClientAlive(t *testing.T) {
+	oldPing, oldTimeout := hmrPingInterval, hmrReadTimeout
+	hmrPingInterval, hmrReadTimeout = 20*time.Millisecond, 100*time.Millisecond
+	defer func() { hmrPingInterval, hmrReadTimeout = oldPing, oldTimeout }()
+
+	srv := NewHMRServer(t.TempDir())
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", srv.HandleWebSocket)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	conn := dialTestWS(t, ts.URL)
+	defer conn.Close()
+	// Idle for several read-timeout windows, answering pings the
+	// way a browser does (gorilla's default ping handler pongs
+	// from inside ReadMessage, so read in the background).
+	msgs := make(chan map[string]any, 1)
+	go func() {
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var m map[string]any
+			if json.Unmarshal(msg, &m) == nil {
+				msgs <- m
+			}
+		}
+	}()
+	time.Sleep(450 * time.Millisecond)
+	if srv.ClientCount() != 1 {
+		t.Fatalf("idle client dropped after %d clients, want 1 (ping keepalive)", srv.ClientCount())
+	}
+	srv.SendReload()
+	select {
+	case m := <-msgs:
+		if m["type"] != "reload" {
+			t.Errorf("message after idle = %v, want reload", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no reload received after idle period")
+	}
+}
