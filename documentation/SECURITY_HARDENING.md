@@ -62,14 +62,70 @@ antigo; o seu `AndroidManifest.xml` não é editado):**
 
 **Verificação de assinatura em tempo de execução:**
 
-Um provedor gerado no build confere, antes de qualquer código do app
-rodar, se o APK continua assinado com o certificado da keystore usada
-naquele build (o hash SHA-256 do certificado vai embutido, codificado).
-Se alguém alterar o APK e reassinar com outra chave, o app para com
-uma mensagem genérica, sem dizer o que falhou. Também para se a flag
-de depurável for ligada ou se o pacote for trocado. Trocar a keystore
-do projeto atualiza o hash esperado automaticamente no próximo build,
-porque ele é lido da keystore que assina.
+Código gerado no build confere, no ponto mais cedo que cada versão do
+Android permite, se o APK continua assinado com o certificado da
+keystore usada naquele build (o hash SHA-256 do certificado vai
+embutido, codificado). Se alguém alterar o APK e reassinar com outra
+chave, o processo para com uma mensagem genérica, sem dizer o que
+falhou e sem abrir janela. Também para se a flag de depurável for
+ligada ou se o pacote for trocado. Trocar a keystore do projeto
+atualiza o hash esperado automaticamente no próximo build, porque ele
+é lido da keystore que assina.
+
+A ordem real de inicialização de um processo Android é esta, e a
+verificação ocupa cada camada dela:
+
+1. **Factory de componentes** (`android:appComponentFactory`, API 28+):
+   o Android instancia a factory antes de carregar a classe
+   `Application`, e cria Activity, Service, Receiver e Provider por
+   ela, em todo processo do app. A factory gerada lê o certificado do
+   bloco de assinatura do próprio APK e confere antes de instanciar
+   qualquer coisa; se não conferir, a `Application` real nem é criada
+   (construtor, inicializadores estáticos e `attachBaseContext` dela
+   não rodam) e uma `Application` de guarda encerra o processo. Se o
+   projeto ou uma biblioteca declara uma factory, a gerada **estende**
+   a declarada em vez de substituí-la — o construtor e os
+   inicializadores estáticos dessa factory declarada são o único
+   código de biblioteca que roda antes da conferência, por desenho da
+   plataforma. Abaixo da API 28 o atributo é ignorado e valem as
+   camadas seguintes.
+2. **`Application.attachBaseContext`**: se o projeto não declara uma
+   `Application` própria, a gerada confere com `Context` real antes
+   dos providers, do `onCreate` e de qualquer componente. Se declara,
+   ela é mantida como está — trocá-la quebraria código que faz cast
+   para ela, e classe Kotlin é final por padrão, então também não dá
+   para herdá-la com segurança. Nesse caso, na API 28+ a factory já
+   conferiu antes do construtor dela; **abaixo da API 28, o
+   construtor, os inicializadores estáticos e o `attachBaseContext`
+   da sua `Application` rodam antes da conferência** (o build avisa).
+   É o limite da plataforma nesse cenário: se ele importa para você,
+   suba o `minSdk` para 28 ou não declare `Application` própria.
+3. **Provider com `initOrder` máximo**, declarado no processo
+   principal e em cada processo secundário que o manifesto usa
+   (componente com `android:process` sobe o processo sem os providers
+   do processo principal). Providers são instalados antes do
+   `Application.onCreate` e antes da Activity/Service/Receiver que
+   iniciou o processo, então essa camada cobre todo ponto de entrada
+   mesmo se as camadas acima forem removidas de um manifesto
+   adulterado. Qualquer outro provider com `initOrder` empatado no
+   máximo é rebaixado para logo abaixo da guarda, para nenhum
+   inicializador de biblioteca (por exemplo o do `androidx.startup`)
+   rodar antes dela por empate de ordenação. A guarda também é
+   `directBootAware`, para conferir quando um componente direct-boot
+   sobe o processo antes do desbloqueio.
+
+`android:zygotePreloadName` é removido no build de distribuição (com
+aviso): código de preload roda no app-zygote antes de qualquer
+conferência ser possível, e preload é dica de desempenho, nunca
+requisito de funcionamento.
+
+O que isso garante, sem exagero: código apenas **adicionado** a uma
+cópia reassinada — provider, receiver, service, activity ou
+`Application` — não executa antes de a conferência perceber a troca
+de chave e encerrar o processo. O que não garante: quem edita o APK
+pode também **remover** essas declarações do manifesto e do código, e
+aí o app adulterado roda. Nenhuma verificação dentro do próprio APK
+muda isso; ela eleva o custo de adulterar, não cria DRM.
 
 ## Assets web locais (WebApp interno)
 
