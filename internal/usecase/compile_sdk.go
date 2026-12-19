@@ -133,7 +133,7 @@ func parsePlatformIndex(data []byte, sdk compileSDK) (platformArchive, error) {
 			}, nil
 		}
 	}
-	return platformArchive{}, fmt.Errorf("Android platform %s not found in the SDK repository index (stable channel)", sdk)
+	return platformArchive{}, fmt.Errorf("android platform %s not found in the SDK repository index (stable channel)", sdk)
 }
 
 // resolvePlatformArchive fetches the official index and resolves the

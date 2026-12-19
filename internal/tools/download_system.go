@@ -22,7 +22,7 @@ import (
 // already on the PATH. All artifacts come from the official distribution
 // points: Google's Android repository and the Kotlin/bundletool releases.
 const (
-	buildToolsVersion = "35.0.1"
+	buildToolsVersion = "37.0.0"
 	kotlinVersion     = "2.5.0"
 	bundletoolVersion = "1.18.3"
 )
@@ -39,6 +39,19 @@ var (
 	buildToolsDownloadURL string
 )
 
+// buildToolsArchiveVersion is the version as it appears in the
+// official archive file name: trailing .0 components are dropped
+// (37.0.0 ships as build-tools_r37_linux.zip, 36.1.0 as r36.1,
+// 35.0.1 as r35.0.1). Constructing the name from the full pin
+// 404s for every .0.0 release.
+func buildToolsArchiveVersion() string {
+	version := buildToolsVersion
+	for strings.HasSuffix(version, ".0") {
+		version = strings.TrimSuffix(version, ".0")
+	}
+	return version
+}
+
 // buildToolsPlan decides what the official build-tools archive can
 // provide on this platform. The archive's native binaries (aapt2,
 // zipalign) are desktop Linux x86_64 / macOS builds: they cannot run
@@ -54,10 +67,10 @@ func buildToolsPlan(goos, goarch string, termux bool) (url string, jarsOnly bool
 	}
 	switch goos {
 	case "linux", "android":
-		url = "https://dl.google.com/android/repository/build-tools_r" + buildToolsVersion + "_linux.zip"
+		url = "https://dl.google.com/android/repository/build-tools_r" + buildToolsArchiveVersion() + "_linux.zip"
 		return url, termux || goarch != "amd64", nil
 	case "darwin":
-		return "https://dl.google.com/android/repository/build-tools_r" + buildToolsVersion + "_macosx.zip", false, nil
+		return "https://dl.google.com/android/repository/build-tools_r" + buildToolsArchiveVersion() + "_macosx.zip", false, nil
 	default:
 		return "", false, fmt.Errorf("automatic tool download is not available on %s: install aapt2, apksigner, zipalign, d8 and kotlinc and put them on the PATH", goos)
 	}

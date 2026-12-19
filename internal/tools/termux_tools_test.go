@@ -43,6 +43,12 @@ func TestBuildToolsPlanJarsOnlyWhereNativeCannotRun(t *testing.T) {
 		if !strings.HasPrefix(url, "https://dl.google.com/android/repository/build-tools_r") {
 			t.Errorf("buildToolsPlan(%s/%s) url = %q, want official Google repository", c.goos, c.goarch, url)
 		}
+		// The archive name drops trailing .0 components: the
+		// 37.0.0 pin ships as build-tools_r37_<os>.zip, and the
+		// full-pin name would 404.
+		if strings.Contains(url, "r37.0.0") || !strings.Contains(url, "build-tools_r37_") {
+			t.Errorf("buildToolsPlan(%s/%s) url = %q, want r37 archive name for the 37.0.0 pin", c.goos, c.goarch, url)
+		}
 	}
 }
 

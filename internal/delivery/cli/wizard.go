@@ -59,7 +59,7 @@ func stripANSI(s string) string {
 // is answered. Prompts must fail with it instead of treating EOF as
 // an empty answer forever: the password loop spun at full CPU on a
 // closed stdin and ignored SIGTERM, because the signal context was
-// cancelled but nothing ever unblocked the read.
+// canceled but nothing ever unblocked the read.
 var errInputClosed = fmt.Errorf("input closed before the question was answered")
 
 func readLine() (string, error) {
@@ -418,7 +418,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	}
 	closed := func() error {
 		if inputErr != nil {
-			return fmt.Errorf("wizard cancelled: %w (run 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
+			return fmt.Errorf("wizard canceled: %w (run 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
 		}
 		return nil
 	}
@@ -566,7 +566,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 			var err error
 			pwd, err = askSecret("Keystore password")
 			if err != nil {
-				return fmt.Errorf("wizard cancelled: %w (no project was created)", err)
+				return fmt.Errorf("wizard canceled: %w (no project was created)", err)
 			}
 			if len(pwd) >= 6 {
 				break

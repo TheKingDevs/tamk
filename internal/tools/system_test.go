@@ -156,3 +156,54 @@ func TestExtractZipSubsetAndSlip(t *testing.T) {
 		t.Error("zip-slip entry was written outside the target directory")
 	}
 }
+
+// The managed build-tools apksigner/d8 scripts exec a bare `java`
+// from the PATH. With a scrubbed PATH (JDK only in JAVA_HOME) they
+// must resolve to the sibling jar run through the resolved java,
+// exactly like the Termux package wrappers.
+func TestManagedApksignerAndD8ResolveViaJar(t *testing.T) {
+	toolsDir := t.TempDir()
+	m := newSystemManager(Config{ToolsDir: toolsDir})
+	t.Setenv("PATH", t.TempDir())
+
+	jdk := t.TempDir()
+	t.Setenv("JAVA_HOME", jdk)
+	if err := os.MkdirAll(filepath.Join(jdk, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	javaPath := filepath.Join(jdk, "bin", "java")
+	if err := os.WriteFile(javaPath, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{
+		filepath.Join("build-tools", "apksigner"),
+		filepath.Join("build-tools", "d8"),
+		filepath.Join("build-tools", "lib", "apksigner.jar"),
+		filepath.Join("build-tools", "lib", "d8.jar"),
+	} {
+		path := filepath.Join(toolsDir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := m.ApkSigner(context.Background())
+	if err != nil {
+		t.Fatalf("ApkSigner() error = %v", err)
+	}
+	want := javaPath + " -jar " + filepath.Join(toolsDir, "build-tools", "lib", "apksigner.jar")
+	if got != want {
+		t.Errorf("ApkSigner() = %q, want %q", got, want)
+	}
+	got, err = m.D8(context.Background())
+	if err != nil {
+		t.Fatalf("D8() error = %v", err)
+	}
+	want = javaPath + " -cp " + filepath.Join(toolsDir, "build-tools", "lib", "d8.jar") + " com.android.tools.r8.D8"
+	if got != want {
+		t.Errorf("D8() = %q, want %q", got, want)
+	}
+}

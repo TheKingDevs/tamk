@@ -132,7 +132,7 @@ func totalRAMMB() int {
 // keep rules, mapping written outside the package, and resource
 // shrinking over the aapt2-linked package. Debug is D8 with debug info
 // and no shrinking or renaming, only when explicitly requested.
-func buildDexArgs(debug bool, sdkPath, outputDir, minAPI, pgConf, mapOutput, resourceIn, resourceOut string, classFiles, libJars []string) []string {
+func buildDexArgs(debug bool, sdkPath, outputDir, minAPI, pgConf, mapOutput, metadataOutput, resourceIn, resourceOut string, classFiles, libJars []string) []string {
 	args := []string{"--lib", sdkPath, "--output", outputDir, "--min-api", minAPI}
 	if debug {
 		args = append(args, "--debug")
@@ -145,6 +145,13 @@ func buildDexArgs(debug bool, sdkPath, outputDir, minAPI, pgConf, mapOutput, res
 		}
 		if mapOutput != "" {
 			args = append(args, "--pg-map-output", mapOutput)
+		}
+		if metadataOutput != "" {
+			// R8 build metadata (r8.json): the optimization stats
+			// Play reads from the bundle. Only requested when the
+			// resolved R8 supports the option (probed with the
+			// version log) and an AAB target will carry it.
+			args = append(args, "--build-metadata-output", metadataOutput)
 		}
 		if resourceIn != "" && resourceOut != "" {
 			args = append(args, "--android-resources", resourceIn, resourceOut)
@@ -756,7 +763,7 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 		}
 	}
 
-	signArgs := toolArgv(apksignerPath)
+	signArgs := apksignerArgv(apksignerPath)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
@@ -821,6 +828,7 @@ type buildTools struct {
 	d8        string
 	r8        string
 	apksigner string
+	zipalign  string
 	sdk       string
 }
 
@@ -840,6 +848,10 @@ type buildPlan struct {
 	injectedResZip string
 	guardSrcDir    string
 	fingerprints   []string
+	// r8MetadataPath is where R8 writes its build metadata
+	// (r8.json) when the resolved R8 supports it and an AAB target
+	// will embed it; empty otherwise.
+	r8MetadataPath string
 }
 
 func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity.Project, input BuildInput, env *buildEnvironment, fingerprints []string) *entity.BuildResult {
@@ -912,12 +924,25 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 			return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 		}
 	}
-	tools := buildTools{aapt2: aapt2Path, kotlinc: kotlincPath, d8: d8Path, r8: r8Path, apksigner: apksignerPath, sdk: sdkPath}
+	zipalignPath := ""
+	if wantAPK {
+		zipalignPath, err = uc.tools.Zipalign(ctx)
+		if err != nil {
+			return failedResult(entity.BuildPhaseZipalign, err.Error())
+		}
+	}
+	tools := buildTools{aapt2: aapt2Path, kotlinc: kotlincPath, d8: d8Path, r8: r8Path, apksigner: apksignerPath, zipalign: zipalignPath, sdk: sdkPath}
 
 	scratch := filepath.Join(projPath, ".tamk-build")
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
+
+	// One line with the resolved tool versions and origins: the
+	// same sources produce different DEX under different R8
+	// versions, and the log must say which tools actually ran.
+	r8MetadataSupported := uc.logToolVersions(ctx, tools, input.Debug,
+		filepath.Join(scratch, "r8-metadata-probe.json"))
 
 	// Resources are staged so the app name follows tamk.config on
 	// every build; the project tree is only read.
@@ -986,6 +1011,13 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		return failedResult(entity.BuildPhaseAAPT2Compile, stageErrs[2].Error())
 	}
 	plan := &buildPlan{debug: input.Debug, scratch: scratch, dexDir: filepath.Join(scratch, "dex"), fingerprints: fingerprints}
+	if wantAAB && !input.Debug {
+		if r8MetadataSupported {
+			plan.r8MetadataPath = filepath.Join(scratch, "r8.json")
+		} else {
+			logger.Warn("The resolved R8 does not support build metadata, so the AAB will not carry r8.json optimization stats; run 'tamk setup' to update the managed build tools")
+		}
+	}
 	manifestTree, err := env.mergedManifestTree(projPath)
 	if err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
@@ -1109,10 +1141,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 	finalPath := filepath.Join(projPath, apkFilename(project, buildEnvName(input.Debug)))
 	objDir := filepath.Join(projPath, "obj")
 
-	zipalignPath, err := uc.tools.Zipalign(ctx)
-	if err != nil {
-		return failedResult(entity.BuildPhaseZipalign, err.Error())
-	}
+	zipalignPath := tools.zipalign
 
 	logger.Step("Linking resources (AAPT2)...")
 	genDir := filepath.Join(projPath, "gen")
@@ -1183,7 +1212,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
 
 	logger.Step("Signing APK...")
-	signArgs := toolArgv(tools.apksigner)
+	signArgs := apksignerArgv(tools.apksigner)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
@@ -1336,11 +1365,19 @@ func (uc *BuildProjectUseCase) buildAAB(
 		return failedResult(entity.BuildPhaseAABBuild, string(out))
 	}
 
+	// Embed only the R8 stats (r8.json: percentages, no names) where
+	// Play reads them. mapping.txt stays outside the package.
+	if plan.r8MetadataPath != "" && fileExists(plan.r8MetadataPath) {
+		if err := addEntriesToZip(aabPath, map[string]string{r8MetadataEntry: plan.r8MetadataPath}); err != nil {
+			return failedResult(entity.BuildPhaseAABBuild, fmt.Sprintf("embed R8 metadata in AAB: %v", err))
+		}
+	}
+
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
 
 	logger.Step("Signing AAB...")
 	minSdk := extractMinSdkVersion(plan.manifestPath)
-	signArgs := toolArgv(tools.apksigner)
+	signArgs := apksignerArgv(tools.apksigner)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
 		"--ks-pass", "env:TAMK_KS_PASS",
@@ -1512,7 +1549,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		_ = os.WriteFile(filepath.Join(mapDir, "r8-rules.pro"), []byte(rules), 0o644)
 		mapOutput = filepath.Join(mapDir, "mapping.txt")
 	}
-	args := buildDexArgs(debug, tools.sdk, plan.dexDir, minSdk, pgConf, mapOutput,
+	args := buildDexArgs(debug, tools.sdk, plan.dexDir, minSdk, pgConf, mapOutput, plan.r8MetadataPath,
 		resourceIn, resourceOut, classFiles, libJars)
 
 	if !debug {
@@ -1539,6 +1576,15 @@ func (uc *BuildProjectUseCase) compileAndDex(
 			}
 		}
 		plan.shrunkProto = resourceOut
+		if plan.r8MetadataPath != "" {
+			if err := finalizeR8Metadata(plan.r8MetadataPath, plan.dexDir); err != nil {
+				// Never embed malformed or invented stats: drop
+				// the metadata and say so.
+				logger.Warn(fmt.Sprintf("R8 build metadata unusable, AAB will not carry r8.json: %v", err))
+				_ = os.Remove(plan.r8MetadataPath)
+				plan.r8MetadataPath = ""
+			}
+		}
 	}
 	plan.compiled = true
 

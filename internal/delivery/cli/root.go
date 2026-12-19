@@ -437,7 +437,7 @@ func newVersionCmd() *cobra.Command {
 			// plain and stable. Help deliberately carries no art:
 			// it is reference text, often piped or captured.
 			out := cmd.OutOrStdout()
-			fmt.Fprint(out, versionHeader(term.IsTerminal(int(os.Stdout.Fd())), termWidth(), currentBannerStyle(), config.DisplayVersion()))
+			_, _ = fmt.Fprint(out, versionHeader(term.IsTerminal(int(os.Stdout.Fd())), termWidth(), currentBannerStyle(), config.DisplayVersion()))
 			fmt.Fprintf(out, "T.A.M.K v%s\n", config.DisplayVersion())
 			fmt.Fprintf(out, "Environment: %s\n", cfg.Env)
 			fmt.Fprintf(out, "TAMK Home: %s\n", cfg.TAMKHome)
