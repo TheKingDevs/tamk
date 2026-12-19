@@ -165,3 +165,49 @@ func TestOutdatedToolWarnsCleanly(t *testing.T) {
 		t.Errorf("verbose log missing outdated detail: %q", verbose.String())
 	}
 }
+
+// A managed copy that reports no version is present but does not
+// run: the build warns once in plain language and points at
+// setup. A PATH zipalign reporting unknown is benign (no version
+// flag, no source.properties in its package) and stays silent.
+func TestManagedUnknownVersionWarnsCleanly(t *testing.T) {
+	defer logger.Init(false)
+
+	entries := []toolVersionEntry{
+		{label: "kotlinc", tool: "/tools/kotlinc/bin/kotlinc"},
+		{label: "zipalign", tool: "/usr/bin/zipalign"},
+	}
+	var normal bytes.Buffer
+	logger.Init(false)
+	logger.SetOutput(&normal)
+	warnToolVersions(entries, []string{"unknown", "unknown"}, []string{"managed", "PATH"})
+	if !strings.Contains(normal.String(), "does not run on this device") ||
+		!strings.Contains(normal.String(), "tamk setup") {
+		t.Errorf("normal log missing the clean not-running warning: %q", normal.String())
+	}
+	if bannedLogTerms.MatchString(normal.String()) {
+		t.Errorf("normal log names the broken tool: %q", normal.String())
+	}
+
+	var verbose bytes.Buffer
+	logger.Init(true)
+	logger.SetOutput(&verbose)
+	warnToolVersions(entries, []string{"unknown", "unknown"}, []string{"managed", "PATH"})
+	if !strings.Contains(verbose.String(), "Managed tools not reporting a version: kotlinc") {
+		t.Errorf("verbose log missing the broken tool detail: %q", verbose.String())
+	}
+	if strings.Contains(verbose.String(), "zipalign") {
+		t.Errorf("PATH zipalign unknown was reported: %q", verbose.String())
+	}
+
+	// PATH zipalign alone: complete silence in the normal log.
+	var silent bytes.Buffer
+	logger.Init(false)
+	logger.SetOutput(&silent)
+	warnToolVersions(
+		[]toolVersionEntry{{label: "zipalign", tool: "/usr/bin/zipalign"}},
+		[]string{"unknown"}, []string{"PATH"})
+	if silent.Len() != 0 {
+		t.Errorf("PATH zipalign unknown warned: %q", silent.String())
+	}
+}

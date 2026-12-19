@@ -507,7 +507,7 @@ func (uc *DevModeUseCase) installAPK() {
 
 	cmd := exec.Command("adb", "install", "-r", apkPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		logger.Error(fmt.Sprintf("Install failed: %s", string(out)))
+		logger.Error(fmt.Sprintf("Install failed: %s", stageCause(out, err)))
 	} else {
 		logger.Success("App installed")
 	}

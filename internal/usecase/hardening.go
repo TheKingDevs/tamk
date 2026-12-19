@@ -372,7 +372,7 @@ func keystoreCertFingerprints(ctx context.Context, toolsDir, keystorePath, passw
 	cmd.Env = append(os.Environ(), "TAMK_KS_PASS="+password)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("read signing certificate from keystore: %w", err)
+		return nil, fmt.Errorf("read signing certificate from keystore: %s", stageCause(output, err))
 	}
 	prints := parseCertFingerprints(string(output))
 	if len(prints) == 0 {
@@ -628,7 +628,7 @@ func (uc *BuildProjectUseCase) verifySignedCertificate(ctx context.Context, apks
 	args := append(apksignerArgv(apksignerPath), "verify", "--print-certs", artifactPath)
 	out, err := uc.executeOutput(exec.CommandContext(ctx, args[0], args[1:]...)) // #nosec G204 -- apksigner resolved by the tool manager, fixed verify argv
 	if err != nil {
-		return fmt.Errorf("verify signed artifact: %s", strings.TrimSpace(string(out)))
+		return fmt.Errorf("verify signed artifact: %s", stageCause(out, err))
 	}
 	actual := parseCertFingerprints(string(out))
 	if len(actual) == 0 {

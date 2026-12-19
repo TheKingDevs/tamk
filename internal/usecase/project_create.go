@@ -296,7 +296,8 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		// the first build retries the fetch once. A state write
 		// failure only costs that one refetch, never the project.
 		if err := writeSiteIconState(projectPath, input.WebURL); err != nil {
-			logger.Warn(fmt.Sprintf("Could not record the site icon origin (%v); it will be fetched again on the first build", err))
+			logger.Warn("Could not record the site icon origin; it will be fetched again on the first build")
+			logger.Debug(fmt.Sprintf("Recording the site icon origin failed: %v", err))
 		}
 	}
 

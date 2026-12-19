@@ -59,3 +59,26 @@ func TestBelowMinimum(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractVersion(t *testing.T) {
+	cases := []struct{ output, want string }{
+		// The Termux launcher warning names a native library's
+		// version before the compiler's own; the compiler's wins.
+		{"Failed to load native library:jansi-2.4.0-d02d6718-libjansi.so. osinfo: Linux/arm64\n" +
+			"info: kotlinc-jvm 2.5.0 (JRE 21.0.13.1)\n", "2.5.0"},
+		{"kotlinc-jvm 2.4.0 (JRE 21)", "2.4.0"},
+		{"Android Asset Packaging Tool (aapt) 2.19-12874835", "2.19-12874835"},
+		{"D8 9.2.4-dev", "9.2.4-dev"},
+		{"R8 9.6.0-alpha15", "9.6.0-alpha15"},
+		{"0.9", "0.9"},
+		{"1.18.3", "1.18.3"},
+		{"openjdk version \"21.0.13.1\" 2026-11-17", "21.0.13"},
+		{"no version here", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := ExtractVersion(tc.output); got != tc.want {
+			t.Errorf("ExtractVersion(%q) = %q, want %q", tc.output, got, tc.want)
+		}
+	}
+}

@@ -343,7 +343,7 @@ func validateKeystorePassword(ctx context.Context, toolsDir, keystorePath, passw
 	cmd.Env = append(os.Environ(), "TAMK_KS_PASS="+password)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		logger.Debug(fmt.Sprintf("Keystore validation failed: %s", string(output)))
+		logger.Debug(fmt.Sprintf("Keystore validation failed: %s", stageCause(output, err)))
 		return errors.ErrKeystoreInvalidPass
 	}
 
@@ -759,7 +759,7 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 			signInput = aligned
 			defer os.Remove(aligned)
 		} else {
-			logger.Debug(fmt.Sprintf("aligning the dev APK failed, signing unaligned: %s", string(out)))
+			logger.Debug(fmt.Sprintf("aligning the dev APK failed, signing unaligned: %s", stageCause(out, err)))
 		}
 	}
 
@@ -972,7 +972,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		case 0:
 			if out, err := uc.executeOutput(exec.CommandContext(ctx, aapt2Path, "compile", "--dir",
 				stagedRes, "-o", resZip)); err != nil {
-				stageErrs[0] = fmt.Errorf("%s", string(out))
+				stageErrs[0] = fmt.Errorf("%s", stageCause(out, err))
 			}
 		case 1:
 			if project.Type == entity.ProjectTypeWebApp {
@@ -1048,7 +1048,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		plan.injectedResZip = filepath.Join(scratch, "tamk-res.zip")
 		if out, err := uc.executeOutput(exec.CommandContext(ctx, aapt2Path, "compile", "--dir",
 			resDir, "-o", plan.injectedResZip)); err != nil {
-			return failedResult(entity.BuildPhaseAAPT2Compile, string(out))
+			return stageFailure(entity.BuildPhaseAAPT2Compile, out, err)
 		}
 	}
 	if !input.Debug {
@@ -1127,7 +1127,7 @@ func (uc *BuildProjectUseCase) optimizeResources(ctx context.Context, tools buil
 	}
 	args = append(args, "-o", outPath, inPath)
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, args...)); err != nil {
-		return fmt.Errorf("%s", string(out))
+		return fmt.Errorf("%s", stageCause(out, err))
 	}
 	return nil
 }
@@ -1161,7 +1161,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 	}
 	linkArgs := env.linkArgs(!input.Debug, tools.sdk, plan.manifestPath, linkOutput, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, linkArgs...)); err != nil {
-		return failedResult(entity.BuildPhaseAAPT2Link, string(out))
+		return stageFailure(entity.BuildPhaseAAPT2Link, out, err)
 	}
 	if err := env.generateLibraryRClasses(project, genDir); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
@@ -1177,7 +1177,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 		logger.Debug("Converting shrunk resources to binary format (AAPT2)...")
 		if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, "convert",
 			"--output-format", "binary", "-o", apkPath, shrunkPath)); err != nil {
-			return failedResult(entity.BuildPhaseAAPT2Link, string(out))
+			return stageFailure(entity.BuildPhaseAAPT2Link, out, err)
 		}
 	}
 
@@ -1209,7 +1209,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 	logger.Debug("Aligning (zipalign)...")
 	// -p page-aligns native libraries so they can be mapped directly.
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", apkPath, unsignedPath)); err != nil {
-		return failedResult(entity.BuildPhaseZipalign, string(out))
+		return stageFailure(entity.BuildPhaseZipalign, out, err)
 	}
 
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
@@ -1225,7 +1225,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 	signCmd := exec.CommandContext(ctx, signArgs[0], signArgs[1:]...)
 	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
 	if out, err := uc.executeOutput(signCmd); err != nil {
-		return failedResult(entity.BuildPhaseApkSign, string(out))
+		return stageFailure(entity.BuildPhaseApkSign, out, err)
 	}
 	if err := assertNoMappingInPackage(finalPath); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, err.Error())
@@ -1267,7 +1267,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	aaptRules := filepath.Join(plan.scratch, "aapt2-rules.pro")
 	linkArgs := env.linkArgs(true, tools.sdk, plan.manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, linkArgs...)); err != nil {
-		return failedResult(entity.BuildPhaseAAPT2Link, string(out))
+		return stageFailure(entity.BuildPhaseAAPT2Link, out, err)
 	}
 	if err := env.generateLibraryRClasses(project, genDir); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
@@ -1365,7 +1365,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	)
 	btCmd := exec.CommandContext(ctx, btArgs[0], btArgs[1:]...)
 	if out, err := uc.executeOutput(btCmd); err != nil {
-		return failedResult(entity.BuildPhaseAABBuild, string(out))
+		return stageFailure(entity.BuildPhaseAABBuild, out, err)
 	}
 
 	// Embed only the R8 stats (r8.json: percentages, no names) where
@@ -1391,7 +1391,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	signCmd := exec.CommandContext(ctx, signArgs[0], signArgs[1:]...)
 	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
 	if out, err := uc.executeOutput(signCmd); err != nil {
-		return failedResult(entity.BuildPhaseApkSign, string(out))
+		return stageFailure(entity.BuildPhaseApkSign, out, err)
 	}
 	if err := assertNoMappingInPackage(finalPath); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, err.Error())
@@ -1505,8 +1505,8 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	}
 	kotlinCmd := withJDKEnv(exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...), uc.cfg.ToolsDir)
 	if out, err := uc.executeWithLoading("Compiling code", kotlinCmd); err != nil {
-		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", string(out)))
-		return failedResult(entity.BuildPhaseKotlinCompile, string(out))
+		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", stageCause(out, err)))
+		return stageFailure(entity.BuildPhaseKotlinCompile, out, err)
 	}
 
 	var classFiles []string
@@ -1559,13 +1559,13 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		r8Args := append(toolArgv(tools.r8), args...)
 		r8Cmd := exec.CommandContext(ctx, r8Args[0], r8Args[1:]...)
 		if out, err := uc.executeWithLoading("Optimizing and protecting code", r8Cmd); err != nil {
-			return failedResult(entity.BuildPhaseR8, string(out))
+			return stageFailure(entity.BuildPhaseR8, out, err)
 		}
 	} else {
 		d8Args := append(toolArgv(tools.d8), args...)
 		d8Cmd := exec.CommandContext(ctx, d8Args[0], d8Args[1:]...)
 		if out, err := uc.executeWithLoading("Preparing code", d8Cmd); err != nil {
-			return failedResult(entity.BuildPhaseD8, string(out))
+			return stageFailure(entity.BuildPhaseD8, out, err)
 		}
 	}
 
@@ -1614,7 +1614,7 @@ func (uc *BuildProjectUseCase) PushAssetToDevice(ctx context.Context, projectPat
 
 	pushCmd := exec.CommandContext(ctx, "adb", "push", assetPath, devicePath)
 	if out, err := pushCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to push asset: %s: %w", string(out), err)
+		return fmt.Errorf("failed to push asset: %s", stageCause(out, err))
 	}
 
 	broadcastCmd := exec.CommandContext(ctx, "adb", "shell", "am", "broadcast",
@@ -1699,6 +1699,31 @@ func (uc *BuildProjectUseCase) executeWithLoading(label string, cmd *exec.Cmd) (
 		return runErr
 	})
 	return out, err
+}
+
+// stageCause is the one cause every build stage reports: the
+// tool's own output when it said something, and the exec error
+// itself when it did not. A tool that cannot even start (an
+// interpreter this device does not have, a missing executable
+// bit) produces no output at all, and reporting only that empty
+// output once turned every such failure into "build failed while
+// compiling code: " with nothing after the colon — no cause, no
+// path, no exit status, nothing to act on. The error carries all
+// three, so it is the cause whenever the output is empty.
+func stageCause(out []byte, err error) string {
+	if cause := strings.TrimSpace(string(out)); cause != "" {
+		return cause
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "the tool produced no output and reported no error; run 'tamk setup' to repair the build tools"
+}
+
+// stageFailure is failedResult with stageCause, so no stage can
+// report an empty cause by forgetting the error half.
+func stageFailure(phase entity.BuildPhase, out []byte, err error) *entity.BuildResult {
+	return failedResult(phase, stageCause(out, err))
 }
 
 func failedResult(phase entity.BuildPhase, msg string) *entity.BuildResult {

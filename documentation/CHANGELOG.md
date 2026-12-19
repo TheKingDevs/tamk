@@ -506,6 +506,18 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### 🐛 Fixed
 
+- **Downloaded build tools run on Termux, and setup proves it**: the
+  compiler launcher tamk downloads named a desktop interpreter path
+  that does not exist on Termux, so builds failed while compiling
+  code with an empty cause. Downloaded scripts are now adapted to
+  the device when extracted, an already-broken installation is
+  repaired in place by re-running `tamk setup` (no need to delete
+  anything or download again), and setup only reports ready after
+  checking that every build tool actually runs. A build stage that
+  fails before its tool can say anything now reports the real cause
+  instead of an empty one, and a site icon that cannot be fetched
+  warns in plain language without exposing the address or the raw
+  network error (that detail is behind `--verbose`).
 - Windows embedded-tools build compiles again (R8 referenced an undefined
   context); D8 invoked as `java -jar ...` now executes correctly and tool
   paths containing spaces survive. External `unzip`/`cp`/`zip` calls were

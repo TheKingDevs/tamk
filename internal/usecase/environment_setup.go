@@ -82,7 +82,8 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 	// machine; a failure here must not end in a false "setup complete".
 	toolsErr := toolMgr.Setup()
 	if toolsErr != nil {
-		logger.Warn(fmt.Sprintf("Some build tools are still missing: %v", toolsErr))
+		logger.Warn("Some build tools are still missing or do not run yet")
+		logger.Debug(fmt.Sprintf("Build tools setup detail: %v", toolsErr))
 	} else {
 		logger.Success("Build tools ready")
 		logger.Debug(fmt.Sprintf("Build tools ready in %s", config.DisplayPath(toolMgr.ToolsDir())))
