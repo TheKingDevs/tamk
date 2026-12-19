@@ -293,6 +293,13 @@ func (s *shellState) doDev() error {
 
 	fmt.Println("\033[33mStarting dev mode (press Ctrl+C to stop and return to shell)...\033[0m")
 
+	if stdinIsTerminal() {
+		s.devUC.SetPasswordPrompt(func() string {
+			return askSecret("Keystore password (once for this dev session, empty = preview only):")
+		})
+	} else {
+		s.devUC.SetPasswordPrompt(nil)
+	}
 	if err := s.devUC.Start(ctx, s.cwd, password); err != nil {
 		return err
 	}

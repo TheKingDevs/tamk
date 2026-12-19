@@ -232,6 +232,17 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 				return fmt.Errorf("no project found in current directory: %w", errors.ErrProjectNotFound)
 			}
 
+			// Interactive session: ask the keystore password once
+			// at start so asset rebuilds never prompt (or fail)
+			// mid-session. Without a terminal there is no prompt;
+			// the dev session explains the preview-only mode.
+			if stdinIsTerminal() {
+				uc.SetPasswordPrompt(func() string {
+					return askSecret("Keystore password (once for this dev session, empty = preview only):")
+				})
+			} else {
+				uc.SetPasswordPrompt(nil)
+			}
 			if err := uc.Start(ctx, cwd, password); err != nil {
 				return err
 			}

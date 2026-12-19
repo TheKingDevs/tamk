@@ -55,6 +55,12 @@ type CreateProjectInput struct {
 	// with a generated adaptive icon set (local file or site
 	// favicon). Console projects have no launcher and reject it.
 	IconImage image.Image
+	// IconSource is the recorded launcher icon origin for an
+	// external WebApp: "site", "local" or "default" (see
+	// entity.Project). A "site" choice is recorded even when the
+	// fetch fell back to the default artwork, so the first build
+	// retries once against the configured web_url.
+	IconSource string
 }
 
 // PreflightKeystore resolves keytool before any question, password
@@ -91,6 +97,14 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	// Fields from another engine are dropped, not persisted: a
 	// ui_apk/console project never carries web_url/web_mode, and a
 	// webapp/console project never carries ui_framework.
+	switch input.IconSource {
+	case "", entity.IconSourceSite, entity.IconSourceLocal, entity.IconSourceDefault:
+	default:
+		return nil, fmt.Errorf("unsupported icon source %q: use site, local or default", input.IconSource)
+	}
+	if input.IconSource != "" && (input.Type != entity.ProjectTypeWebApp || input.WebMode != entity.WebContentExternal) {
+		return nil, fmt.Errorf("a recorded icon source is only available for external webapp projects")
+	}
 	switch input.Type {
 	case entity.ProjectTypeWebApp:
 		input.UIFramework = ""
@@ -98,6 +112,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		input.WebURL = ""
 		input.WebMode = ""
 		input.AuthReturnURL = ""
+		input.IconSource = ""
 		if input.Type == entity.ProjectTypeConsole {
 			input.UIFramework = ""
 		}
@@ -192,6 +207,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		WebURL:        input.WebURL,
 		WebMode:       input.WebMode,
 		AuthReturnURL: input.AuthReturnURL,
+		IconSource:    input.IconSource,
 		UIFramework:   input.UIFramework,
 		MinSDK:        config.DefaultMinSDK,
 		TargetSDK:     config.DefaultTargetSDK,
@@ -200,6 +216,12 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	// (minSdk 24 / targetSdk 36): the pinned Compose/AndroidX
 	// libraries declare minSdk 24, and the XML/WebApp manifests
 	// already declare android:exported, as targetSdk 31+ requires.
+	if input.IconSource == entity.IconSourceSite {
+		// The icon on disk (or the default artwork it fell back to)
+		// belongs to this web_url; a later edit is what triggers a
+		// refetch on the next build.
+		project.IconSourceURL = input.WebURL
+	}
 	project.NormalizeTypeFields()
 
 	switch input.Type {

@@ -369,6 +369,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	var webMode entity.WebContentMode
 	var iconImage image.Image
 	iconLabel := ""
+	iconSource := ""
 
 	for {
 		name = ask("Project name", "MyApp")
@@ -474,7 +475,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 			}
 			// Stage 4: only the app icon question.
 			clearStage()
-			iconImage, iconLabel = askWebAppIcon(ctx, webURL)
+			iconImage, iconLabel, iconSource = askWebAppIcon(ctx, webURL)
 		} else {
 			webMode = entity.WebContentInternal
 		}
@@ -506,6 +507,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		AuthReturnURL: authReturnURL,
 		UIFramework:   uiFw,
 		IconImage:     iconImage,
+		IconSource:    iconSource,
 	})
 	if err != nil {
 		return err
@@ -527,7 +529,10 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 // success screen; a local file is validated in place and re-asked
 // until it decodes or the user picks another option by leaving the
 // path empty.
-func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string) {
+// The third return value is the icon origin recorded in
+// tamk.config ("site", "local" or "default"), so a later web_url
+// edit knows whether the launcher icon must follow the new site.
+func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string, string) {
 	host := webURL
 	if parsed, err := url.Parse(webURL); err == nil && parsed.Host != "" {
 		host = parsed.Host
@@ -542,25 +547,27 @@ func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string) {
 		for {
 			path := strings.TrimSpace(ask("Icon file (PNG/JPEG/WebP/ICO, empty = default)", ""))
 			if path == "" {
-				return nil, ""
+				return nil, "", entity.IconSourceDefault
 			}
 			img, err := loadLocalIcon(path)
 			if err == nil {
-				return img, "Local image"
+				return img, "Local image", entity.IconSourceLocal
 			}
 			fieldError(err.Error())
 		}
 	case "3":
-		return nil, ""
+		return nil, "", entity.IconSourceDefault
 	default:
 		fmt.Println("  Fetching site icon…")
 		img, _, err := usecase.FetchSiteIcon(ctx, webURL)
 		if err != nil {
 			fieldError("Could not fetch a site icon; using the default artwork.")
 			fmt.Println("    " + tint(logger.AnsiGray, err.Error()))
-			return nil, "Default (site icon unavailable)"
+			// Recorded as "site" anyway: the first build retries
+			// the fetch once against the configured web_url.
+			return nil, "Default (site icon unavailable)", entity.IconSourceSite
 		}
-		return img, "Site favicon"
+		return img, "Site favicon", entity.IconSourceSite
 	}
 }
 
@@ -641,6 +648,12 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 	// falls back to the default artwork with a warning.
 	var iconImage image.Image
 	iconLabel := ""
+	iconSource := ""
+	if projType == entity.ProjectTypeWebApp && webMode == entity.WebContentExternal {
+		// Recorded even for the default choice, so a later web_url
+		// edit never fetches an icon the user did not ask for.
+		iconSource = entity.IconSourceDefault
+	}
 	switch iconChoice {
 	case "", "default":
 		if iconFile != "" {
@@ -658,7 +671,7 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 			if err != nil {
 				return err
 			}
-			iconImage, iconLabel = img, "Local image"
+			iconImage, iconLabel, iconSource = img, "Local image", entity.IconSourceLocal
 		} else {
 			if iconFile != "" {
 				return fmt.Errorf("--icon-file requires --icon local")
@@ -666,10 +679,10 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 			img, source, err := usecase.FetchSiteIcon(ctx, webURL)
 			if err != nil {
 				logger.Warn(fmt.Sprintf("Could not fetch a site icon (%v); using the default artwork", err))
-				iconLabel = "Default (site icon unavailable)"
+				iconLabel, iconSource = "Default (site icon unavailable)", entity.IconSourceSite
 			} else {
 				logger.Info(fmt.Sprintf("Using site icon from %s", source))
-				iconImage, iconLabel = img, "Site favicon"
+				iconImage, iconLabel, iconSource = img, "Site favicon", entity.IconSourceSite
 			}
 		}
 	default:
@@ -701,6 +714,7 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		AuthReturnURL: authReturnURL,
 		UIFramework:   uiFw,
 		IconImage:     iconImage,
+		IconSource:    iconSource,
 	})
 	if err != nil {
 		return err

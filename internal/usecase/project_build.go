@@ -315,7 +315,7 @@ func validateKeystorePassword(ctx context.Context, toolsDir, keystorePath, passw
 	}
 
 	if password == "" {
-		return fmt.Errorf("keystore password required")
+		return fmt.Errorf("keystore password required: enter it at the prompt, or pass --password")
 	}
 
 	// Resolve keytool through the JDK resolver: a missing JDK is not
@@ -349,11 +349,23 @@ func validateKeystorePassword(ctx context.Context, toolsDir, keystorePath, passw
 	return nil
 }
 
+// validateProjectPassword checks a password against the project's
+// keystore without building anything, so a dev session can settle
+// its password once at start instead of failing on the first edit.
+func (uc *BuildProjectUseCase) validateProjectPassword(ctx context.Context, projectPath, password string) error {
+	keystorePath := resolveKeystorePath(projectPath, uc.cfg.Keystore)
+	return validateKeystorePassword(ctx, uc.cfg.ToolsDir, keystorePath, password)
+}
+
 type BuildProjectUseCase struct {
 	cfg       *config.Config
 	buildRepo repository.BuildRepository
 	projRepo  repository.ProjectRepository
 	tools     tools.ToolManager
+	// siteIconFetcher overrides the site icon fetcher in tests
+	// (local fixtures); nil means the production fetcher with the
+	// SSRF guard on.
+	siteIconFetcher *siteIconFetcher
 }
 
 func NewBuildProjectUseCase(
@@ -509,6 +521,12 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	if err := uc.PreflightBuildToolsFor(ctx, input.Debug, input.Targets); err != nil {
 		return nil, err
 	}
+
+	// A site icon follows web_url: editing the URL in tamk.config
+	// and rebuilding fetches the new site's icon before hashing, so
+	// the new artwork is what gets packaged (and cached). Local,
+	// default and unrecorded icons are never touched.
+	uc.refreshSiteIconIfURLChanged(ctx, project, input.ProjectPath)
 
 	// Validate keystore password before starting build
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
