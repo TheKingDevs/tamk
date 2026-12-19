@@ -25,7 +25,11 @@ import (
 //     installs under $PREFIX/opt/kotlin with links in $PREFIX/bin.
 //     Those are all multi-platform jars/scripts, so tamk downloads
 //     its pinned copies into the managed tools directory instead of
-//     depending on the repository version.
+//     depending on the repository version. Resolution prefers the
+//     managed pinned copy whenever one is present; the PATH/Termux
+//     copy is the offline fallback, and `tamk setup` provisions the
+//     pin when a tool is missing or older than the supported
+//     minimum (see versions.go for the full policy).
 //   - bundletool has no Termux package; it is a single jar.
 //   - The JDK comes from openjdk-21 (see jdk.go).
 type BuildTool struct {

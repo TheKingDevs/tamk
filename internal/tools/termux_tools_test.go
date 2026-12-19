@@ -217,3 +217,104 @@ func TestDownloadMissingToolsTermuxJarsOnly(t *testing.T) {
 		t.Errorf("guidance = %q, want exact pkg command", guidance)
 	}
 }
+
+// Setup (nil names) provisions the pinned copy of a tool whose PATH
+// version is below the supported minimum, and leaves a tool at or
+// above the minimum alone: no download without need.
+func TestSetupDownloadsOnlyOutdatedOrMissingTools(t *testing.T) {
+	zipBytes := func(entries map[string]string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for name, body := range entries {
+			w, err := zw.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	buildToolsZip := zipBytes(map[string]string{
+		"android-15/aapt2":             "native",
+		"android-15/zipalign":          "native",
+		"android-15/lib/apksigner.jar": "apksigner-jar",
+		"android-15/lib/d8.jar":        "d8-jar",
+	})
+	kotlinZip := zipBytes(map[string]string{
+		"kotlinc/bin/kotlinc": "#!/bin/sh\n",
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/build-tools.zip":
+			_, _ = w.Write(buildToolsZip)
+		case "/kotlin.zip":
+			_, _ = w.Write(kotlinZip)
+		case "/bundletool.jar":
+			_, _ = w.Write([]byte("bundletool-jar"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	oldBuild, oldKotlin, oldBundle := buildToolsDownloadURL, kotlinDownloadURL, bundletoolDownloadURL
+	buildToolsDownloadURL = server.URL + "/build-tools.zip"
+	kotlinDownloadURL = server.URL + "/kotlin.zip"
+	bundletoolDownloadURL = server.URL + "/bundletool.jar"
+	defer func() {
+		buildToolsDownloadURL, kotlinDownloadURL, bundletoolDownloadURL = oldBuild, oldKotlin, oldBundle
+	}()
+
+	for _, tc := range []struct {
+		name        string
+		pathVersion string
+		wantManaged bool
+	}{
+		{"outdated PATH compiler is replaced by the pin", "2.4.0", true},
+		{"current PATH compiler is left alone", PinnedKotlinVersion, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			pathDir := filepath.Join(root, "bin")
+			if err := os.MkdirAll(pathDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			script := "#!/bin/sh\necho 'kotlinc-jvm " + tc.pathVersion + " (JRE 21)' >&2\n"
+			if err := os.WriteFile(filepath.Join(pathDir, "kotlinc"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			jdk := filepath.Join(root, "jdk")
+			if err := os.MkdirAll(filepath.Join(jdk, "bin"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(jdk, "bin", "java"), []byte("fake"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", pathDir)
+			t.Setenv("JAVA_HOME", jdk)
+			t.Setenv("PREFIX", "")
+			t.Setenv("TERMUX_VERSION", "")
+			t.Setenv("HOME", root)
+
+			toolsDir := filepath.Join(root, "tools")
+			m := newSystemManager(Config{ToolsDir: toolsDir})
+			if err := m.downloadMissingTools(context.Background(), nil); err != nil {
+				t.Fatalf("downloadMissingTools(setup) error = %v", err)
+			}
+			managed := filepath.Join(toolsDir, "kotlinc", "bin", "kotlinc")
+			if _, err := os.Stat(managed); tc.wantManaged && err != nil {
+				t.Errorf("managed kotlinc not downloaded for PATH %s: %v", tc.pathVersion, err)
+			} else if !tc.wantManaged && !os.IsNotExist(err) {
+				t.Errorf("managed kotlinc downloaded despite PATH %s being current", tc.pathVersion)
+			}
+			// Missing tools are provisioned either way.
+			if _, err := os.Stat(filepath.Join(toolsDir, "build-tools", "lib", "d8.jar")); err != nil {
+				t.Errorf("missing build tools not downloaded: %v", err)
+			}
+		})
+	}
+}

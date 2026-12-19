@@ -33,6 +33,18 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   (`-XX:TieredStopAtLevel=1`, ~0.8s measured on sign); long-running
   R8/D8 keep the full JIT.
 
+- **Pinned build tools win over older PATH copies**: resolution
+  prefers the managed pinned copy of every downloadable tool
+  whenever one is present, over the PATH and Termux package
+  locations, so an older device tool cannot silently change the
+  result. `tamk setup` provisions the pin when a tool is missing
+  or older than the supported minimum (Kotlin 2.5.0, R8/D8 9.2,
+  aapt2 2.19, apksigner 0.9, zipalign 35, JDK 21); a current PATH
+  tool is left alone and builds never download silently — they warn
+  in plain language and point at `tamk setup`, with names and
+  versions behind `--verbose`. An unknown version (zipalign on
+  Termux) neither warns nor downloads.
+
 - **Masked keystore password prompt**: every password prompt
   (create, build, dev, shell) now shows one asterisk per character
   typed, backspace erases it, pasted text works and Ctrl+C cancels

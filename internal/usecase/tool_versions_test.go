@@ -124,3 +124,44 @@ func TestToolVersionsOnlyInVerboseLog(t *testing.T) {
 		t.Errorf("verbose log missing tool detail: %q", verbose.String())
 	}
 }
+
+// A tool older than the supported minimum warns once in plain
+// language in the normal log (no tool names), with the detail
+// behind --verbose.
+func TestOutdatedToolWarnsCleanly(t *testing.T) {
+	dir := t.TempDir()
+	kotlinc := filepath.Join(dir, "kotlinc")
+	script := "#!/bin/sh\necho 'kotlinc-jvm 2.4.0 (JRE 21)' >&2\n"
+	if err := os.WriteFile(kotlinc, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	uc := &BuildProjectUseCase{cfg: &config.Config{ToolsDir: dir, TAMKHome: dir}}
+	resolved := buildTools{
+		aapt2:     filepath.Join(dir, "aapt2"),
+		kotlinc:   kotlinc,
+		r8:        filepath.Join(dir, "r8"),
+		apksigner: filepath.Join(dir, "apksigner"),
+		zipalign:  filepath.Join(dir, "zipalign"),
+	}
+	defer logger.Init(false)
+
+	var normal bytes.Buffer
+	logger.Init(false)
+	logger.SetOutput(&normal)
+	uc.logToolVersions(context.Background(), resolved, false, filepath.Join(dir, "probe.json"))
+	if !strings.Contains(normal.String(), "older than tamk supports") ||
+		!strings.Contains(normal.String(), "tamk setup") {
+		t.Errorf("normal log missing the clean outdated warning: %q", normal.String())
+	}
+	if bannedLogTerms.MatchString(normal.String()) {
+		t.Errorf("normal log names the outdated tool: %q", normal.String())
+	}
+
+	var verbose bytes.Buffer
+	logger.Init(true)
+	logger.SetOutput(&verbose)
+	uc.logToolVersions(context.Background(), resolved, false, filepath.Join(dir, "probe.json"))
+	if !strings.Contains(verbose.String(), "Outdated tools: kotlinc 2.4.0") {
+		t.Errorf("verbose log missing outdated detail: %q", verbose.String())
+	}
+}

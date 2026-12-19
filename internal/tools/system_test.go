@@ -207,3 +207,71 @@ func TestManagedApksignerAndD8ResolveViaJar(t *testing.T) {
 		t.Errorf("D8() = %q, want %q", got, want)
 	}
 }
+
+// The managed pinned copy wins over the PATH and over Termux
+// package locations: the same sources must not build differently
+// because a device carries an older tool. Without a managed copy,
+// the PATH/Termux copy still resolves (offline builds keep working).
+func TestManagedPinnedToolsWinOverPathAndTermux(t *testing.T) {
+	root := t.TempDir()
+	toolsDir := filepath.Join(root, "tools")
+	prefix := filepath.Join(root, "usr")
+	pathDir := filepath.Join(root, "bin")
+	write := func(base, rel string, mode os.FileMode) string {
+		path := filepath.Join(base, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fake"), mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// PATH copies of everything.
+	for _, name := range []string{"aapt2", "zipalign", "kotlinc", "bundletool"} {
+		write(pathDir, name, 0o755)
+	}
+	// Termux package jars and kotlin.
+	write(prefix, filepath.Join("share", "java", "d8.jar"), 0o644)
+	write(prefix, filepath.Join("share", "java", "apksigner.jar"), 0o644)
+	write(prefix, filepath.Join("opt", "kotlin", "bin", "kotlinc"), 0o755)
+	// Managed pinned copies.
+	managedAAPT2 := write(toolsDir, filepath.Join("build-tools", "aapt2"), 0o755)
+	managedZipalign := write(toolsDir, filepath.Join("build-tools", "zipalign"), 0o755)
+	managedKotlinc := write(toolsDir, filepath.Join("kotlinc", "bin", "kotlinc"), 0o755)
+	managedD8Jar := write(toolsDir, filepath.Join("build-tools", "lib", "d8.jar"), 0o644)
+	managedSignerJar := write(toolsDir, filepath.Join("build-tools", "lib", "apksigner.jar"), 0o644)
+	managedBundleJar := write(toolsDir, "bundletool.jar", 0o644)
+	jdk := filepath.Join(root, "jdk")
+	java := write(jdk, filepath.Join("bin", "java"), 0o755)
+
+	t.Setenv("PATH", pathDir)
+	t.Setenv("JAVA_HOME", jdk)
+	t.Setenv("PREFIX", prefix)
+	t.Setenv("HOME", root)
+	// Not a Termux environment for the native preference; the
+	// prefix locations above still exercise the jar preference.
+	t.Setenv("TERMUX_VERSION", "")
+
+	m := newSystemManager(Config{ToolsDir: toolsDir})
+	ctx := context.Background()
+	checks := []struct {
+		name string
+		got  func() (string, error)
+		want string
+	}{
+		{"aapt2", func() (string, error) { return m.AAPT2(ctx) }, managedAAPT2},
+		{"zipalign", func() (string, error) { return m.Zipalign(ctx) }, managedZipalign},
+		{"kotlinc", func() (string, error) { return m.KotlinCompiler(ctx) }, managedKotlinc},
+		{"d8", func() (string, error) { return m.D8(ctx) }, java + " -cp " + managedD8Jar + " com.android.tools.r8.D8"},
+		{"r8", func() (string, error) { return m.R8(ctx) }, java + " -cp " + managedD8Jar + " com.android.tools.r8.R8"},
+		{"apksigner", func() (string, error) { return m.ApkSigner(ctx) }, java + " -jar " + managedSignerJar},
+		{"bundletool", func() (string, error) { return m.Bundletool(ctx) }, java + " -jar " + managedBundleJar},
+	}
+	for _, c := range checks {
+		got, err := c.got()
+		if err != nil || got != c.want {
+			t.Errorf("%s = %q, %v; want managed %q", c.name, got, err, c.want)
+		}
+	}
+}

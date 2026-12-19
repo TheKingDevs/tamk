@@ -19,13 +19,14 @@ import (
 	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
-// Pinned build-tool versions downloaded by `tamk setup` when they are not
-// already on the PATH. All artifacts come from the official distribution
-// points: Google's Android repository and the Kotlin/bundletool releases.
+// Pinned build-tool versions downloaded by `tamk setup` (see
+// versions.go for the policy). All artifacts come from the official
+// distribution points: Google's Android repository and the
+// Kotlin/bundletool releases.
 const (
-	buildToolsVersion = "37.0.0"
-	kotlinVersion     = "2.5.0"
-	bundletoolVersion = "1.18.3"
+	buildToolsVersion = PinnedBuildToolsVersion
+	kotlinVersion     = PinnedKotlinVersion
+	bundletoolVersion = PinnedBundletoolVersion
 )
 
 // Download URLs are vars so tests can point them at a loopback
@@ -120,19 +121,32 @@ func (m *systemToolManager) DownloadMissingTools(ctx context.Context, names []st
 // neither the PATH, the Termux prefix nor the tools directory
 // provides yet. It keeps going after a failure so one broken
 // download does not hide the others, and reports all of them. A nil
-// names list means every downloadable tool (the `tamk setup` path).
+// names list means every downloadable tool (the `tamk setup`
+// path): setup also provisions the pinned copy of a tool whose
+// resolved version is older than the supported minimum, while a
+// tool at or above the minimum is left alone — no download without
+// need, and the build preflight (explicit names) never probes or
+// downloads over a present tool.
 func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []string) error {
-	if names == nil {
+	provisioning := names == nil
+	if provisioning {
 		names = allDownloadableTools
 	}
-	missing := CheckMissing(ctx, m, names)
-	if len(missing) == 0 {
-		return nil
-	}
 	want := make(map[string]bool)
-	for _, name := range DownloadableNames(missing) {
+	for _, name := range DownloadableNames(CheckMissing(ctx, m, names)) {
 		want[name] = true
 	}
+	if provisioning {
+		for _, name := range m.outdatedDownloadableTools(ctx, names) {
+			want[name] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	// Whatever downloads now must win over resolutions cached
+	// earlier in this process.
+	defer m.cache.Clear()
 
 	var failures []string
 
@@ -164,6 +178,90 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 		return fmt.Errorf("could not download every build tool: %s", strings.Join(failures, "; "))
 	}
 	return nil
+}
+
+// outdatedDownloadableTools probes the resolved copy of each named
+// downloadable tool and returns the ones older than the supported
+// minimum. Probing happens only here, on the explicit setup path:
+// resolution and builds never pay for it, an unknown version is not
+// outdated, and a tool already resolved from the managed directory
+// at the pinned version needs nothing.
+func (m *systemToolManager) outdatedDownloadableTools(ctx context.Context, names []string) []string {
+	downloadable := make(map[string]bool)
+	for _, name := range downloadableNames(catalogToolsOf(names), runtime.GOOS, runtime.GOARCH, config.IsTermuxEnv()) {
+		downloadable[name] = true
+	}
+	var outdated []string
+	for _, name := range names {
+		if !downloadable[name] {
+			continue
+		}
+		version := m.resolvedToolVersion(ctx, name)
+		if BelowMinimum(name, version) {
+			logger.Debug(fmt.Sprintf("%s %s is below the supported minimum; setup will download the pinned copy", name, version))
+			outdated = append(outdated, name)
+		}
+	}
+	return outdated
+}
+
+func catalogToolsOf(names []string) []MissingTool {
+	missing := make([]MissingTool, 0, len(names))
+	for _, name := range names {
+		tool, _ := CatalogTool(name)
+		missing = append(missing, MissingTool{BuildTool: tool})
+	}
+	return missing
+}
+
+// resolvedToolVersion probes the version of the copy of name that
+// resolution would run, or "unknown" when it cannot be resolved or
+// probed. Jar-form references ("<java> -jar <jar>",
+// "<java> -cp <jar> <class>") are split on their separators so
+// paths with spaces survive.
+func (m *systemToolManager) resolvedToolVersion(ctx context.Context, name string) string {
+	resolvers := map[string]func(context.Context) (string, error){
+		"aapt2":      m.AAPT2,
+		"zipalign":   m.Zipalign,
+		"kotlinc":    m.KotlinCompiler,
+		"apksigner":  m.ApkSigner,
+		"d8":         m.D8,
+		"r8":         m.R8,
+		"bundletool": m.Bundletool,
+	}
+	resolve, ok := resolvers[name]
+	if !ok {
+		return "unknown"
+	}
+	tool, err := resolve(ctx)
+	if err != nil {
+		return "unknown"
+	}
+	if name == "zipalign" {
+		return ZipalignVersion(tool)
+	}
+	argv := toolReferenceArgv(tool)
+	switch name {
+	case "aapt2", "apksigner", "bundletool":
+		argv = append(argv, "version")
+	case "kotlinc":
+		argv = append(argv, "-version")
+	default: // d8, r8
+		argv = append(argv, "--version")
+	}
+	return ProbeVersion(ctx, argv)
+}
+
+func toolReferenceArgv(tool string) []string {
+	if java, rest, ok := strings.Cut(tool, " -cp "); ok {
+		if i := strings.LastIndex(rest, " "); i >= 0 {
+			return []string{java, "-cp", rest[:i], rest[i+1:]}
+		}
+	}
+	if java, jar, ok := strings.Cut(tool, " -jar "); ok {
+		return []string{java, "-jar", jar}
+	}
+	return []string{tool}
 }
 
 func (m *systemToolManager) downloadBuildTools(ctx context.Context, jarsOnly bool) error {

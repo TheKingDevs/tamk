@@ -18,12 +18,14 @@ import (
 // Tool version reporting.
 //
 // The effective tool versions used to vary by machine with no trace
-// in the build log: an R8 from the PATH (9.6.0-alpha15) and the
-// pinned managed R8 (8.6.2-dev) produce different DEX from the same
-// sources, and nothing said which one ran. Every build now logs one
-// compact line with the resolved version and origin of each tool.
-// Probes run in parallel with a short timeout and never fail the
-// build: an unprobeable tool reports "unknown", not a guess.
+// in the build log: an R8 from the PATH and the pinned managed R8
+// produce different DEX from the same sources, and nothing said
+// which one ran. Resolution now prefers the managed pinned copy
+// (see the tools version policy); every build still probes the
+// resolved versions in parallel, logs them behind --verbose, and
+// warns once in plain language when a tool is older than the
+// supported minimum. Probes never fail the build: an unprobeable
+// tool reports "unknown", not a guess, and unknown never warns.
 
 // toolOrigin labels where a resolved tool came from: the managed
 // tools directory (downloaded by `tamk setup`, pinned) or the PATH.
@@ -53,34 +55,10 @@ func toolOrigin(tool, toolsDir, tamkHome string) string {
 
 var versionNumber = regexp.MustCompile(`\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?`)
 
-// probeToolVersion runs argv and extracts the first version-looking
-// token from its combined output.
+// probeToolVersion is tools.ProbeVersion, kept under the local name
+// the call sites already use.
 func probeToolVersion(ctx context.Context, argv []string) string {
-	if len(argv) == 0 || argv[0] == "" {
-		return "unknown"
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	out, _ := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput() // #nosec G204 -- argv is a resolved build tool plus a fixed version flag
-	if match := versionNumber.FindString(string(out)); match != "" {
-		return match
-	}
-	return "unknown"
-}
-
-// zipalignVersion reads Pkg.Revision from the source.properties next
-// to the zipalign binary; zipalign itself has no version flag.
-func zipalignVersion(zipalignPath string) string {
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(zipalignPath), "source.properties")) // #nosec G304 -- sibling of the resolved zipalign binary
-	if err != nil {
-		return "unknown"
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "Pkg.Revision="); ok {
-			return strings.TrimSpace(value)
-		}
-	}
-	return "unknown"
+	return tools.ProbeVersion(ctx, argv)
 }
 
 // r8MetadataSupported probes whether the resolved R8 accepts
@@ -104,12 +82,7 @@ func probeR8(ctx context.Context, r8Tool, probePath string) (version string, met
 // backstage detail, shown only with -V/--verbose) and reports
 // whether R8 can emit build metadata.
 func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved buildTools, debug bool, probePath string) bool {
-	type entry struct {
-		label string
-		tool  string
-		probe func() string
-	}
-	entries := []entry{
+	entries := []toolVersionEntry{
 		{"kotlinc", resolved.kotlinc, func() string {
 			return probeToolVersion(ctx, []string{resolved.kotlinc, "-version"})
 		}},
@@ -119,28 +92,28 @@ func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved bui
 	}
 	r8Metadata := false
 	if debug {
-		entries = append(entries, entry{"D8", resolved.d8, func() string {
+		entries = append(entries, toolVersionEntry{"d8", resolved.d8, func() string {
 			return probeToolVersion(ctx, append(toolArgv(resolved.d8), "--version"))
 		}})
 	} else {
-		entries = append(entries, entry{"R8", resolved.r8, func() string {
+		entries = append(entries, toolVersionEntry{"r8", resolved.r8, func() string {
 			version, supported := probeR8(ctx, resolved.r8, probePath)
 			r8Metadata = supported
 			return version
 		}})
 	}
 	entries = append(entries,
-		entry{"apksigner", resolved.apksigner, func() string {
+		toolVersionEntry{"apksigner", resolved.apksigner, func() string {
 			return probeToolVersion(ctx, append(apksignerArgv(resolved.apksigner), "version"))
 		}},
 	)
 	if resolved.zipalign != "" {
-		entries = append(entries, entry{"zipalign", resolved.zipalign, func() string {
-			return zipalignVersion(resolved.zipalign)
+		entries = append(entries, toolVersionEntry{"zipalign", resolved.zipalign, func() string {
+			return tools.ZipalignVersion(resolved.zipalign)
 		}})
 	}
 	if javaPath, err := tools.ResolveJava(uc.cfg.ToolsDir); err == nil {
-		entries = append(entries, entry{"JDK", javaPath, func() string {
+		entries = append(entries, toolVersionEntry{"java", javaPath, func() string {
 			return probeToolVersion(ctx, []string{javaPath, "-version"})
 		}})
 	}
@@ -149,7 +122,7 @@ func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved bui
 	var wg sync.WaitGroup
 	for i, e := range entries {
 		wg.Add(1)
-		go func(i int, e entry) {
+		go func(i int, e toolVersionEntry) {
 			defer wg.Done()
 			versions[i] = e.probe()
 		}(i, e)
@@ -159,13 +132,14 @@ func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved bui
 	parts := make([]string, len(entries))
 	for i, e := range entries {
 		origin := toolOrigin(e.tool, uc.cfg.ToolsDir, uc.cfg.TAMKHome)
-		if e.label == "JDK" && os.Getenv("JAVA_HOME") != "" &&
+		if e.label == "java" && os.Getenv("JAVA_HOME") != "" &&
 			strings.HasPrefix(e.tool, os.Getenv("JAVA_HOME")) {
 			origin = "JAVA_HOME"
 		}
-		parts[i] = fmt.Sprintf("%s %s (%s)", e.label, versions[i], origin)
+		parts[i] = fmt.Sprintf("%s %s (%s)", displayToolLabel(e.label), versions[i], origin)
 	}
 	logger.Debug("Tools: " + strings.Join(parts, " · "))
+	warnOutdatedTools(entries, versions)
 	return r8Metadata
 }
 
@@ -182,4 +156,42 @@ func apksignerArgv(tool string) []string {
 		return append([]string{argv[0], argv[1], "-XX:TieredStopAtLevel=1"}, argv[2:]...)
 	}
 	return argv
+}
+
+func displayToolLabel(name string) string {
+	switch name {
+	case "d8":
+		return "D8"
+	case "r8":
+		return "R8"
+	case "java":
+		return "JDK"
+	default:
+		return name
+	}
+}
+
+// warnOutdatedTools is the one plain-language warning for tools
+// older than the supported minimum: what it means and the command
+// that fixes it, with names and versions only in the debug detail.
+// The build itself never downloads over a present tool.
+type toolVersionEntry struct {
+	label string
+	tool  string
+	probe func() string
+}
+
+func warnOutdatedTools(entries []toolVersionEntry, versions []string) {
+	var outdated []string
+	for i, e := range entries {
+		if tools.BelowMinimum(e.label, versions[i]) {
+			minimum, _ := tools.MinimumVersion(e.label)
+			outdated = append(outdated, fmt.Sprintf("%s %s (minimum %s)", e.label, versions[i], minimum))
+		}
+	}
+	if len(outdated) == 0 {
+		return
+	}
+	logger.Warn("Some build tools on this device are older than tamk supports, which can change or break the result. Run 'tamk setup' to update them.")
+	logger.Debug("Outdated tools: " + strings.Join(outdated, ", "))
 }

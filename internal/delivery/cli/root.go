@@ -307,7 +307,11 @@ func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
 	return &cobra.Command{
 		Use:   "setup",
 		Short: "Download the build tools and Android platform, and create the debug signing key",
-		Args:  cobra.NoArgs,
+		Long: `Download the pinned build tools and Android platform tamk was
+tested with, and create the debug signing key. Tools already on
+this device at a supported version are left alone; missing or
+outdated ones are provisioned so builds use the pinned copies.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			// On an interactive Termux terminal, offer the pkg

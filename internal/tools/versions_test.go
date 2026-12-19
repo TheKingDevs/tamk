@@ -1,0 +1,61 @@
+package tools
+
+import "testing"
+
+func TestCompareVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+		ok   bool
+	}{
+		{"2.4.0", "2.5.0", -1, true},
+		{"2.5.0", "2.5.0", 0, true},
+		{"2.5.1", "2.5.0", 1, true},
+		{"2.4.0-release-123", "2.5.0", -1, true},
+		{"9.6.0-alpha15", "9.2.0", 1, true},
+		{"8.6.2-dev", "9.2.0", -1, true},
+		{"2.19-12874835", "2.19", 0, true},
+		{"2.20", "2.19", 1, true},
+		{"21.0.13", "21", 1, true},
+		{"1.8.0", "21", -1, true},
+		{"35.0.1", "35.0.0", 1, true},
+		{"unknown", "2.5.0", 0, false},
+		{"", "2.5.0", 0, false},
+		{"2.5.0", "unknown", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := CompareVersions(tc.a, tc.b)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("CompareVersions(%q, %q) = %d, %v; want %d, %v",
+				tc.a, tc.b, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestBelowMinimum(t *testing.T) {
+	cases := []struct {
+		tool, version string
+		want          bool
+	}{
+		// The versions seen on a real device: an older Kotlin
+		// compiler and an R8 without build metadata are below the
+		// floor; an unknown zipalign is not evidence of old.
+		{"kotlinc", "2.4.0", true},
+		{"kotlinc", PinnedKotlinVersion, false},
+		{"r8", "8.6.2-dev", true},
+		{"r8", "9.2.4", false},
+		{"d8", "9.6.0-alpha15", false},
+		{"zipalign", "unknown", false},
+		{"zipalign", "34.0.0", true},
+		{"aapt2", "2.19-12874835", false},
+		{"apksigner", "0.9", false},
+		{"java", "17.0.1", true},
+		{"java", "21.0.13", false},
+		{"nosuchtool", "0.0.1", false},
+	}
+	for _, tc := range cases {
+		if got := BelowMinimum(tc.tool, tc.version); got != tc.want {
+			t.Errorf("BelowMinimum(%q, %q) = %v, want %v", tc.tool, tc.version, got, tc.want)
+		}
+	}
+}

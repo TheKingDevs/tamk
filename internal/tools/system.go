@@ -71,15 +71,15 @@ func (m *systemToolManager) ensureAndroidJar() error {
 	return nil
 }
 
-// resolveTool finds a tool on the PATH/common locations first, then in the
-// tools directory populated by `tamk setup` (build-tools/, kotlinc/bin/,
-// or the directory root for jars).
-func (m *systemToolManager) resolveTool(name string) (string, error) {
-	if IsJDKTool(name) {
-		return ResolveJDKTool(name, m.toolsDir)
-	}
-	if p, err := findTool(name); err == nil {
-		return p, nil
+// managedTool returns the pinned copy of a tool inside the managed
+// tools directory (build-tools/, kotlinc/bin/, or the directory
+// root for jars), or "". Native tools on Termux are the exception:
+// the managed archive there holds jars only, and a native binary
+// left in the directory could not run under bionic, so it must
+// never shadow the pkg copy.
+func (m *systemToolManager) managedTool(name string) string {
+	if (name == "aapt2" || name == "zipalign") && config.IsTermuxEnv() {
+		return ""
 	}
 	candidates := []string{
 		filepath.Join(m.toolsDir, name),
@@ -88,20 +88,44 @@ func (m *systemToolManager) resolveTool(name string) (string, error) {
 		filepath.Join(m.toolsDir, "build-tools", "lib", name),
 		filepath.Join(m.toolsDir, "kotlinc", "bin", name),
 	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+// resolveTool finds a tool in the managed tools directory first —
+// the pinned copy `tamk setup` downloaded is the tested combination
+// and wins over whatever version the PATH or a Termux package
+// happens to carry — then on the PATH/common locations, then in
+// the Termux package locations. It never probes versions and never
+// downloads: a machine with only PATH tools keeps building offline
+// (see versions.go for the policy and the minimum versions).
+func (m *systemToolManager) resolveTool(name string) (string, error) {
+	if IsJDKTool(name) {
+		return ResolveJDKTool(name, m.toolsDir)
+	}
+	if p := m.managedTool(name); p != "" {
+		return p, nil
+	}
+	if p, err := findTool(name); err == nil {
+		return p, nil
+	}
 	// Termux package locations, for a scrubbed PATH: kotlin under
 	// opt/kotlin, apksigner/d8 jars in share/java, wrappers and
 	// native binaries in bin (findTool already checks bin, but a
 	// jar name only matches here).
 	if prefix := config.TermuxPrefix(); prefix != "" {
-		candidates = append(candidates,
+		for _, c := range []string{
 			filepath.Join(prefix, "opt", "kotlin", "bin", name),
 			filepath.Join(prefix, "share", "java", name),
 			filepath.Join(prefix, "bin", name),
-		)
-	}
-	for _, c := range candidates {
-		if info, err := os.Stat(c); err == nil && !info.IsDir() {
-			return c, nil
+		} {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() {
+				return c, nil
+			}
 		}
 	}
 	return "", fmt.Errorf("%s not found (run 'tamk setup' to download it)", name)
@@ -125,6 +149,15 @@ func (m *systemToolManager) termuxJar(jarName string) string {
 	return ""
 }
 
+// managedOrTermuxJar returns the managed pinned jar when present,
+// else the Termux package jar, else "".
+func (m *systemToolManager) managedOrTermuxJar(jarName string) string {
+	if jar := m.managedTool(jarName); jar != "" {
+		return jar
+	}
+	return m.termuxJar(jarName)
+}
+
 // managedSiblingJar returns lib/<jarName> next to a tool script that
 // resolved inside the managed tools directory, or "" for PATH tools
 // (whose wrappers are the platform's own and stay untouched).
@@ -140,9 +173,14 @@ func (m *systemToolManager) managedSiblingJar(toolPath, jarName string) string {
 	return ""
 }
 
-// javaTool resolves a jar-based tool to a "<java> -jar <jar>" reference.
+// javaTool resolves a jar-based tool to a "<java> -jar <jar>"
+// reference: the managed pinned jar first, then the Termux package
+// jar, then generic resolution.
 func (m *systemToolManager) javaTool(jarName string) (string, error) {
-	jar := m.termuxJar(jarName)
+	jar := m.managedTool(jarName)
+	if jar == "" {
+		jar = m.termuxJar(jarName)
+	}
 	if jar == "" {
 		var err error
 		jar, err = m.resolveTool(jarName)
@@ -171,6 +209,16 @@ func (m *systemToolManager) Bundletool(_ context.Context) (string, error) {
 		return p, nil
 	}
 
+	// The managed pinned jar wins over a PATH bundletool, like
+	// every other downloadable tool.
+	if m.managedTool("bundletool.jar") != "" {
+		p, err := m.javaTool("bundletool.jar")
+		if err != nil {
+			return "", fmt.Errorf("bundletool not available: %w", err)
+		}
+		m.cache.Set("bundletool", p)
+		return p, nil
+	}
 	p, err := m.resolveTool("bundletool")
 	if err == nil && !strings.HasSuffix(p, ".jar") {
 		m.cache.Set("bundletool", p)
@@ -204,7 +252,7 @@ func (m *systemToolManager) ApkSigner(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	if m.termuxJar("apksigner.jar") != "" {
+	if m.managedTool("apksigner.jar") != "" || m.termuxJar("apksigner.jar") != "" {
 		p, err := m.javaTool("apksigner.jar")
 		if err != nil {
 			return "", fmt.Errorf("apksigner not available: %w", err)
@@ -254,10 +302,10 @@ func (m *systemToolManager) D8(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	if jar := m.termuxJar("d8.jar"); jar != "" {
-		// The d8 package wrapper execs bare `java`; run the same
-		// jar through the resolved java instead. D8's entry point
-		// is a class in the jar, not the jar manifest.
+	if jar := m.managedOrTermuxJar("d8.jar"); jar != "" {
+		// The d8 package wrapper execs bare `java`; run the jar
+		// through the resolved java instead. D8's entry point is a
+		// class in the jar, not the jar manifest.
 		java, err := ResolveJava(m.toolsDir)
 		if err != nil {
 			return "", fmt.Errorf("d8 not available: d8.jar found but java is not available: %w", err)
@@ -290,10 +338,10 @@ func (m *systemToolManager) R8(_ context.Context) (string, error) {
 		return p, nil
 	}
 
-	// The Termux d8 package provides r8 through its d8.jar; prefer
-	// that jar (run with the resolved java) over the bin/r8 wrapper,
-	// which execs a bare `java` from the PATH.
-	if jar := m.termuxJar("d8.jar"); jar != "" {
+	// R8 ships inside d8.jar: prefer the managed pinned jar, then
+	// the Termux package jar (both run with the resolved java) over
+	// the bin/r8 wrapper, which execs a bare `java` from the PATH.
+	if jar := m.managedOrTermuxJar("d8.jar"); jar != "" {
 		java, err := ResolveJava(m.toolsDir)
 		if err != nil {
 			return "", fmt.Errorf("r8 not available: d8.jar found but java is not available: %w", err)
