@@ -43,7 +43,10 @@ func Init(verbose bool) {
 	slog.SetDefault(slog.New(handler))
 }
 
-func SetOutput(w io.Writer) {
+// setOutput redirects the log stream; tests in this package use
+// it to capture output. Production code always logs to stderr
+// through Init.
+func setOutput(w io.Writer) {
 	handler := &consoleHandler{
 		level: programLevel,
 		w:     w,
@@ -57,19 +60,6 @@ func SetOutput(w io.Writer) {
 // versions, paths and other backstage detail belong behind it.
 func Verbose() bool {
 	return programLevel.Level() <= slog.LevelDebug
-}
-
-func SetLevel(level string) {
-	switch level {
-	case "DEBUG":
-		programLevel.Set(slog.LevelDebug)
-	case "INFO":
-		programLevel.Set(slog.LevelInfo)
-	case "WARN":
-		programLevel.Set(slog.LevelWarn)
-	case "ERROR":
-		programLevel.Set(slog.LevelError)
-	}
 }
 
 func Debug(msg string, args ...any) {
@@ -99,7 +89,6 @@ func Error(msg string, args ...any) {
 const (
 	AnsiReset  = "\033[0m"
 	AnsiBold   = "\033[1m"
-	AnsiDim    = "\033[2m"
 	AnsiCyan   = "\033[36m"
 	AnsiGreen  = "\033[32m"
 	AnsiYellow = "\033[33m"

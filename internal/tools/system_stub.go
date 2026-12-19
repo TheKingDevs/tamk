@@ -75,7 +75,3 @@ func (m *stubSystemManager) SDKJar() (string, error) {
 func (m *stubSystemManager) DownloadMissingTools(_ context.Context, _ []string) error {
 	return fmt.Errorf("system tools not available on Windows; use embedded tools")
 }
-
-func (m *stubSystemManager) Cleanup() error {
-	return nil
-}

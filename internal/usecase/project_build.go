@@ -427,7 +427,9 @@ func buildToolNames(debug bool, targets []entity.BuildTarget) []string {
 // MissingBuildTools returns the build tools that cannot be resolved
 // right now, in catalog order. It only resolves paths — no
 // downloads, no installs — so callers can offer to fix the list
-// before asking for the keystore password.
+// MissingBuildTools lists the build tools this build needs that
+// are not usable on this device, so the CLI can offer to install
+// them before asking for the keystore password.
 func (uc *BuildProjectUseCase) MissingBuildTools(ctx context.Context, debug bool, targets []entity.BuildTarget) []tools.MissingTool {
 	return tools.CheckMissing(ctx, uc.tools, buildToolNames(debug, targets))
 }
@@ -438,15 +440,8 @@ func (uc *BuildProjectUseCase) DownloadMissingBuildTools(ctx context.Context, na
 	return uc.tools.DownloadMissingTools(ctx, names)
 }
 
-// PreflightBuildTools fails with one short, actionable block when
-// any build tool is missing: the names once, then exactly how to
-// get them on this platform (pkg packages on Termux, `tamk setup`
-// downloads for the jars) instead of a repeated per-tool path list.
-func (uc *BuildProjectUseCase) PreflightBuildTools(ctx context.Context, debug bool) error {
-	return uc.PreflightBuildToolsFor(ctx, debug, nil)
-}
-
-// PreflightBuildToolsFor is PreflightBuildTools for explicit targets.
+// PreflightBuildToolsFor fails with one short, actionable block
+// when build tools are missing, for explicit targets.
 func (uc *BuildProjectUseCase) PreflightBuildToolsFor(ctx context.Context, debug bool, targets []entity.BuildTarget) error {
 	if missing := uc.MissingBuildTools(ctx, debug, targets); len(missing) > 0 {
 		return fmt.Errorf("%s", tools.MissingGuidance(missing))
@@ -1649,51 +1644,6 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	plan.compiled = true
 
 	return &entity.BuildResult{Success: true}
-}
-
-func (uc *BuildProjectUseCase) PushAssetToDevice(ctx context.Context, projectPath, assetPath string) error {
-	assetsDir := filepath.Join(projectPath, "src", "main", "assets")
-	relPath, err := filepath.Rel(assetsDir, assetPath)
-	if err != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("asset must be inside src/main/assets/")
-	}
-
-	devicePath := "/data/local/tmp/tamk/" + filepath.ToSlash(relPath)
-	deviceDir := filepath.Dir(devicePath)
-
-	// adb shell re-parses its arguments in the device shell, so every
-	// path is single-quoted before it crosses.
-	mkdirCmd := exec.CommandContext(ctx, "adb", "shell", "mkdir", "-p", shellQuote(deviceDir))
-	if err := mkdirCmd.Run(); err != nil {
-		return fmt.Errorf("failed to create device directory: %w", err)
-	}
-
-	pushCmd := exec.CommandContext(ctx, "adb", "push", assetPath, devicePath)
-	if out, err := pushCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to push asset: %s", stageCause(out, err))
-	}
-
-	// The refresh action is scoped to the application package. The
-	// legacy unscoped action is still sent so an installed app
-	// built from an older template keeps refreshing in dev mode.
-	actions := []string{"tamk.ACTION_REFRESH_ASSET"}
-	if project, err := uc.projRepo.Load(ctx, projectPath); err == nil && project.PackageName != "" {
-		actions = []string{project.PackageName + ".ACTION_REFRESH_ASSET", actions[0]}
-	}
-	for _, action := range actions {
-		broadcastCmd := exec.CommandContext(ctx, "adb", "shell", "am", "broadcast",
-			"-a", action,
-			"--es", "asset_path", shellQuote(devicePath),
-		)
-		_ = broadcastCmd.Run()
-	}
-
-	return nil
-}
-
-// shellQuote single-quotes a string for a POSIX shell.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // securityTemplates are the Guardian sources injected into a project

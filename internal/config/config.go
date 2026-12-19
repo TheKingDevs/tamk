@@ -3,7 +3,6 @@ package config
 
 import (
 	"bufio"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -54,7 +53,6 @@ const (
 type Config struct {
 	Version string
 	Env     Environment
-	EnvType string
 	// TAMKHome is the per-user state directory: downloaded tools,
 	// installed libraries, caches, keystores and optional template or
 	// catalog overrides. It never holds assets the binary needs in
@@ -64,17 +62,12 @@ type Config struct {
 	ToolsDir   string
 	SDKPath    string
 	Keystore   string
-	PkgMgr     string
 	ProjectDir string
 }
 
 func New() *Config {
 	cfg := &Config{
 		Version: DisplayVersion(),
-		EnvType: os.Getenv("TAMK_ENV"),
-	}
-	if cfg.EnvType == "" {
-		cfg.EnvType = "development"
 	}
 	cfg.detectEnvironment()
 	cfg.resolvePaths()
@@ -103,7 +96,6 @@ func New() *Config {
 func (c *Config) detectEnvironment() {
 	if IsTermuxEnv() {
 		c.Env = EnvTermux
-		c.PkgMgr = "pkg"
 		return
 	}
 
@@ -120,27 +112,20 @@ func (c *Config) detectEnvironment() {
 		switch {
 		case strings.Contains(line, "ID=debian"):
 			c.Env = EnvDebian
-			c.PkgMgr = "apt"
 		case strings.Contains(line, "ID=ubuntu"):
 			c.Env = EnvUbuntu
-			c.PkgMgr = "apt"
 		case strings.Contains(line, "ID=arch") || strings.Contains(line, "ID=manjaro"):
 			c.Env = EnvArch
-			c.PkgMgr = "pacman"
 		case strings.Contains(line, "ID=fedora"):
 			c.Env = EnvFedora
-			c.PkgMgr = "dnf"
 		}
 	}
 
 	if c.Env == "" {
-		// Unknown environment: do not guess a package manager. Guessing
-		// "apt" here silently misrouted Termux installs whose detection
-		// had failed, and macOS/Windows never had apt to begin with.
+		// Unknown environment: do not guess a distro. Guessing
+		// here silently misrouted Termux installs whose detection
+		// had failed.
 		c.Env = EnvUnknown
-		if runtime.GOOS == "darwin" {
-			c.PkgMgr = "brew"
-		}
 	}
 }
 
@@ -196,19 +181,6 @@ func (c *Config) GetProjectDir(name string) string {
 
 func (c *Config) IsTermux() bool {
 	return c.Env == EnvTermux
-}
-
-func (c *Config) Validate() error {
-	if c.TAMKHome == "" {
-		return fmt.Errorf("TAMK_HOME not set")
-	}
-	if c.Version == "" {
-		return fmt.Errorf("version not set")
-	}
-	if c.PkgMgr == "" {
-		return fmt.Errorf("package manager not detected")
-	}
-	return nil
 }
 
 func (c *Config) DetectPackageName(company, name string) string {

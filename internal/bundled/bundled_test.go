@@ -28,8 +28,8 @@ func TestTemplateEmbedded(t *testing.T) {
 			t.Errorf("Template(%q, %q): %v", tc.typ, tc.name, err)
 		}
 	}
-	if _, err := SecurityTemplate("GuardianBridge.kt.tmpl"); err != nil {
-		t.Errorf("SecurityTemplate: %v", err)
+	if _, err := Template("security/kotlin", "GuardianBridge.kt.tmpl"); err != nil {
+		t.Errorf("security template: %v", err)
 	}
 }
 

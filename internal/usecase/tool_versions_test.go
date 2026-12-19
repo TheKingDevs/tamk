@@ -1,7 +1,6 @@
 package usecase
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -107,17 +106,13 @@ func TestToolVersionsOnlyInVerboseLog(t *testing.T) {
 	}
 	defer logger.Init(false)
 
-	var normal bytes.Buffer
-	logger.Init(false)
-	logger.SetOutput(&normal)
+	normal := captureLog(t, false)
 	uc.logToolVersions(context.Background(), resolved, false, filepath.Join(dir, "probe.json"))
 	if strings.Contains(normal.String(), "Tools:") || bannedLogTerms.MatchString(normal.String()) {
 		t.Errorf("normal log carries tool detail: %q", normal.String())
 	}
 
-	var verbose bytes.Buffer
-	logger.Init(true)
-	logger.SetOutput(&verbose)
+	verbose := captureLog(t, true)
 	uc.logToolVersions(context.Background(), resolved, false, filepath.Join(dir, "probe.json"))
 	if !strings.Contains(verbose.String(), "Tools:") ||
 		!strings.Contains(verbose.String(), "kotlinc") {
@@ -145,9 +140,7 @@ func TestOutdatedToolWarnsCleanly(t *testing.T) {
 	}
 	defer logger.Init(false)
 
-	var normal bytes.Buffer
-	logger.Init(false)
-	logger.SetOutput(&normal)
+	normal := captureLog(t, false)
 	uc.logToolVersions(context.Background(), resolved, false, filepath.Join(dir, "probe.json"))
 	if !strings.Contains(normal.String(), "older than tamk supports") ||
 		!strings.Contains(normal.String(), "tamk setup") {
@@ -157,9 +150,7 @@ func TestOutdatedToolWarnsCleanly(t *testing.T) {
 		t.Errorf("normal log names the outdated tool: %q", normal.String())
 	}
 
-	var verbose bytes.Buffer
-	logger.Init(true)
-	logger.SetOutput(&verbose)
+	verbose := captureLog(t, true)
 	uc.logToolVersions(context.Background(), resolved, false, filepath.Join(dir, "probe.json"))
 	if !strings.Contains(verbose.String(), "Outdated tools: kotlinc 2.4.0") {
 		t.Errorf("verbose log missing outdated detail: %q", verbose.String())
@@ -177,9 +168,7 @@ func TestManagedUnknownVersionWarnsCleanly(t *testing.T) {
 		{label: "kotlinc", tool: "/tools/kotlinc/bin/kotlinc"},
 		{label: "zipalign", tool: "/usr/bin/zipalign"},
 	}
-	var normal bytes.Buffer
-	logger.Init(false)
-	logger.SetOutput(&normal)
+	normal := captureLog(t, false)
 	warnToolVersions(entries, []string{"unknown", "unknown"}, []string{"managed", "PATH"})
 	if !strings.Contains(normal.String(), "does not run on this device") ||
 		!strings.Contains(normal.String(), "tamk setup") {
@@ -189,9 +178,7 @@ func TestManagedUnknownVersionWarnsCleanly(t *testing.T) {
 		t.Errorf("normal log names the broken tool: %q", normal.String())
 	}
 
-	var verbose bytes.Buffer
-	logger.Init(true)
-	logger.SetOutput(&verbose)
+	verbose := captureLog(t, true)
 	warnToolVersions(entries, []string{"unknown", "unknown"}, []string{"managed", "PATH"})
 	if !strings.Contains(verbose.String(), "Managed tools not reporting a version: kotlinc") {
 		t.Errorf("verbose log missing the broken tool detail: %q", verbose.String())
@@ -201,9 +188,7 @@ func TestManagedUnknownVersionWarnsCleanly(t *testing.T) {
 	}
 
 	// PATH zipalign alone: complete silence in the normal log.
-	var silent bytes.Buffer
-	logger.Init(false)
-	logger.SetOutput(&silent)
+	silent := captureLog(t, false)
 	warnToolVersions(
 		[]toolVersionEntry{{label: "zipalign", tool: "/usr/bin/zipalign"}},
 		[]string{"unknown"}, []string{"PATH"})

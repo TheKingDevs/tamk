@@ -279,17 +279,6 @@ func (r *UpdateRepository) FetchText(ctx context.Context, rawURL string) (string
 	return string(data), nil
 }
 
-func (r *UpdateRepository) GetCachePath() string {
-	return r.cache
-}
-
-func (r *UpdateRepository) ClearCache() error {
-	if _, err := os.Stat(r.cache); err == nil {
-		return os.Remove(r.cache)
-	}
-	return nil
-}
-
 type cachedInfo struct {
 	Info      entity.UpdateInfo `json:"info"`
 	Timestamp time.Time         `json:"timestamp"`

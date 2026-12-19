@@ -219,8 +219,6 @@ tamk/
 │   ├── install-linux.sh             # Multi-distro Linux installer
 │   ├── install-macos.sh             # macOS installer
 │   ├── install-windows.bat          # Windows installer
-│   ├── test-windows.bat             # Windows test script
-│   └── test-windows.ps1             # Windows PowerShell test
 ├── setup-install.sh                 # Auto-detect + redirect installer
 ├── assets/
 │   ├── assets.go                     # Embeds logo.ascii (leaf package)

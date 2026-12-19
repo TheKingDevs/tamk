@@ -639,7 +639,3 @@ func (m *systemToolManager) SDKJar() (string, error) {
 	m.cache.Set("sdk_jar", jarPath)
 	return jarPath, nil
 }
-
-func (m *systemToolManager) Cleanup() error {
-	return os.RemoveAll(m.toolsDir)
-}

@@ -229,11 +229,3 @@ func getLocalIP() string {
 	}
 	return fallback
 }
-
-func (uc *InstallUseCase) FindAPK(projectPath string) (string, error) {
-	return FindAPKInDir(projectPath)
-}
-
-func (uc *InstallUseCase) FindAPKs(projectPath string) []string {
-	return FindAllAPKs(projectPath)
-}

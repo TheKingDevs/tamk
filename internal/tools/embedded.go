@@ -491,7 +491,3 @@ func (m *embeddedToolManager) SDKJar() (string, error) {
 
 	return jarPath, nil
 }
-
-func (m *embeddedToolManager) Cleanup() error {
-	return os.RemoveAll(m.toolsDir)
-}

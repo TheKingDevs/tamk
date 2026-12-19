@@ -739,24 +739,3 @@ func stripDevBridge(content string) string {
 		content = content[:start] + content[end:]
 	}
 }
-
-func (uc *DevModeUseCase) GetStatus() map[string]any {
-	uc.mu.Lock()
-	defer uc.mu.Unlock()
-
-	status := map[string]any{
-		"project":  uc.projectPath,
-		"watching": uc.assetsDir,
-		"watcher":  uc.watcher != nil && uc.watcher.IsRunning(),
-		"bridge":   uc.devBridgeInjected,
-	}
-	if uc.project != nil {
-		status["web_mode"] = string(uc.project.WebMode)
-		status["web_url"] = uc.project.WebURL
-	}
-	if uc.hmr != nil {
-		status["hmr_clients"] = uc.hmr.ClientCount()
-		status["hmr_port"] = uc.hmrPort
-	}
-	return status
-}

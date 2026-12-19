@@ -497,9 +497,7 @@ func TestSiteIconFailureLogIsClean(t *testing.T) {
 	uc := refreshBuildUC(t)
 
 	defer logger.Init(false)
-	var normal bytes.Buffer
-	logger.Init(false)
-	logger.SetOutput(&normal)
+	normal := captureLog(t, false)
 	uc.refreshSiteIconIfURLChanged(context.Background(), project, dir)
 	if !strings.Contains(normal.String(),
 		"Could not fetch a site icon for the new web_url; using the default artwork") {

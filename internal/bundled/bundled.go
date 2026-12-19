@@ -55,12 +55,6 @@ func Template(projectType, name string) ([]byte, error) {
 	return data, nil
 }
 
-// SecurityTemplate returns a bundled Guardian security template by file
-// name, for example SecurityTemplate("GuardianBridge.kt.tmpl").
-func SecurityTemplate(name string) ([]byte, error) {
-	return Template("security/kotlin", name)
-}
-
 // Load resolves a template through the single documented precedence:
 //
 //  1. a user override at <overrideRoot>/templates/<type>/<name>, when

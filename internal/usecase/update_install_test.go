@@ -53,8 +53,6 @@ func (f *fakeUpdateRepo) DownloadUpdate(ctx context.Context, url, dest string, o
 func (f *fakeUpdateRepo) FetchText(ctx context.Context, url string) (string, error) {
 	return f.fetch(ctx, url)
 }
-func (f *fakeUpdateRepo) GetCachePath() string { return "" }
-func (f *fakeUpdateRepo) ClearCache() error    { return nil }
 
 // The checksum gate: a staged binary whose hash is not the published
 // one is refused before it can replace the working executable.

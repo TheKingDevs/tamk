@@ -1,4 +1,4 @@
-.PHONY: build build-linux build-arm build-linux-arm install run test test-short lint vet fmt check tidy clean coverage pre-commit dev setup docker-build docker-up bench mocks help
+.PHONY: build build-linux build-arm build-linux-arm install run test test-short lint vet fmt check tidy clean coverage pre-commit dev setup docker-build bench help
 
 APP_NAME = tamk
 BIN_DIR = bin
@@ -62,7 +62,7 @@ coverage:
 pre-commit: fmt vet test-short
 
 dev:
-	go run ./cmd/$(APP_NAME) --create
+	go run ./cmd/$(APP_NAME) create
 
 setup:
 	go mod tidy
@@ -73,15 +73,8 @@ setup:
 docker-build:
 	docker build -t $(APP_NAME) .
 
-docker-up:
-	docker-compose up -d
-
 bench:
 	go test -bench=. -benchmem ./...
-
-mocks:
-	go install github.com/vektra/mockery/v2@latest
-	mockery --dir=internal/domain --output=internal/domain/mocks --outpkg=mocks --all
 
 help:
 	@echo 'Usage: make <target>'
@@ -114,7 +107,4 @@ help:
 	@echo ''
 	@echo 'Docker:'
 	@echo '  docker-build   Build Docker image'
-	@echo '  docker-up      Start Docker Compose'
 	@echo ''
-	@echo 'Tools:'
-	@echo '  mocks          Generate mocks with mockery'

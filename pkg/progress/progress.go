@@ -159,11 +159,6 @@ func (s *Spinner) SetDetail(detail string) {
 	s.mu.Unlock()
 }
 
-// Elapsed reports how long the spinner has been running.
-func (s *Spinner) Elapsed() time.Duration {
-	return time.Since(s.start)
-}
-
 // Done finishes with a clean success line: "✓ label (12s)".
 func (s *Spinner) Done() { s.finish(true, s.label) }
 

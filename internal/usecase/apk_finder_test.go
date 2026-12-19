@@ -57,35 +57,3 @@ func TestFindAPKInDir_NotFound(t *testing.T) {
 		t.Error("FindAPKInDir() should return error when no APK found")
 	}
 }
-
-func TestFindAllAPKs_Multiple(t *testing.T) {
-	tmpDir := t.TempDir()
-	apks := []string{"app-1.0.0-release.apk", "app-1.0.0-dev.apk", "other.apk"}
-	for _, name := range apks {
-		os.WriteFile(filepath.Join(tmpDir, name), []byte("fake"), 0o644)
-	}
-
-	got := FindAllAPKs(tmpDir)
-	if len(got) != 3 {
-		t.Errorf("FindAllAPKs() returned %d APKs, want 3", len(got))
-	}
-}
-
-func TestFindAllAPKs_Empty(t *testing.T) {
-	tmpDir := t.TempDir()
-	got := FindAllAPKs(tmpDir)
-	if len(got) != 0 {
-		t.Errorf("FindAllAPKs() returned %d APKs, want 0", len(got))
-	}
-}
-
-func TestFindAllAPKs_IgnoresNonAPK(t *testing.T) {
-	tmpDir := t.TempDir()
-	os.WriteFile(filepath.Join(tmpDir, "app.txt"), []byte("text"), 0o644)
-	os.WriteFile(filepath.Join(tmpDir, "app.apk"), []byte("apk"), 0o644)
-
-	got := FindAllAPKs(tmpDir)
-	if len(got) != 1 {
-		t.Errorf("FindAllAPKs() returned %d APKs, want 1", len(got))
-	}
-}

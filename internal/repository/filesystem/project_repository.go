@@ -147,7 +147,3 @@ func (r *ProjectRepository) Exists(ctx context.Context, path string) bool {
 	_, err := os.Stat(tamkConfigPath)
 	return err == nil
 }
-
-func (r *ProjectRepository) Delete(ctx context.Context, path string) error {
-	return os.RemoveAll(path)
-}

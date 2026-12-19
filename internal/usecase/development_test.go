@@ -93,9 +93,6 @@ func TestDevExternalWebAppServesStatusPage(t *testing.T) {
 		!strings.Contains(body, "https://example.com/app") {
 		t.Fatalf("status = %d %q", code, body)
 	}
-	if status := uc.GetStatus(); status["web_url"] != "https://example.com/app" {
-		t.Fatalf("GetStatus web_url = %v", status["web_url"])
-	}
 }
 
 func TestDevInternalWebAppServesAssets(t *testing.T) {

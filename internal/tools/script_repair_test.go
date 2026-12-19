@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -229,7 +230,7 @@ func TestResolveFallsBackToSystemWhenManagedCannotRun(t *testing.T) {
 	defer logger.Init(false)
 	var log bytes.Buffer
 	logger.Init(false)
-	logger.SetOutput(&log)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 
 	m := newSystemManager(Config{ToolsDir: toolsDir})
 	got, err := m.KotlinCompiler(context.Background())
