@@ -603,9 +603,17 @@ func assertNoMappingInPackage(packagePath string) error {
 	}
 	defer reader.Close()
 	for _, f := range reader.File {
+		// The one surgical exception: r8.json (optimization
+		// percentages, no names) at its exact bundle-metadata path
+		// in an AAB. Every other mapping-shaped entry, including a
+		// proguard.map under BUNDLE-METADATA, stays forbidden.
+		if f.Name == r8MetadataEntry {
+			continue
+		}
 		base := strings.ToLower(filepath.Base(f.Name))
 		if strings.Contains(base, "mapping") || strings.Contains(base, "seeds") ||
-			strings.Contains(base, "usage") || strings.HasSuffix(base, ".pro") {
+			strings.Contains(base, "usage") || strings.HasSuffix(base, ".pro") ||
+			base == "proguard.map" {
 			return fmt.Errorf("refusing to ship %s: it contains %s, which must stay outside the package", packagePath, f.Name)
 		}
 	}
@@ -617,7 +625,7 @@ func assertNoMappingInPackage(packagePath string) error {
 // mismatch means the artifact would refuse to start on a device, so
 // the build fails here instead of shipping a broken APK.
 func (uc *BuildProjectUseCase) verifySignedCertificate(ctx context.Context, apksignerPath, artifactPath string, expected []string) error {
-	args := append(toolArgv(apksignerPath), "verify", "--print-certs", artifactPath)
+	args := append(apksignerArgv(apksignerPath), "verify", "--print-certs", artifactPath)
 	out, err := uc.executeOutput(exec.CommandContext(ctx, args[0], args[1:]...)) // #nosec G204 -- apksigner resolved by the tool manager, fixed verify argv
 	if err != nil {
 		return fmt.Errorf("verify signed artifact: %s", strings.TrimSpace(string(out)))

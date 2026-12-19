@@ -17,7 +17,7 @@ import (
 func TestBuildDexArgsLibrariesAreProgramInputs(t *testing.T) {
 	for _, debug := range []bool{false, true} {
 		args := buildDexArgs(debug, "/sdk/android.jar", "/proj", "21", "/obj/rules.pro",
-			"/proj/build/outputs/mapping/release/mapping.txt", "/proj/app.apk", "/proj/shrunk.apk",
+			"/proj/build/outputs/mapping/release/mapping.txt", "", "/proj/app.apk", "/proj/shrunk.apk",
 			[]string{"/obj/Main.class"},
 			[]string{"/libs/kotlin-stdlib.jar", "/libs/gson.jar"})
 		joined := strings.Join(args, " ")

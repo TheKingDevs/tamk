@@ -125,6 +125,21 @@ func (m *systemToolManager) termuxJar(jarName string) string {
 	return ""
 }
 
+// managedSiblingJar returns lib/<jarName> next to a tool script that
+// resolved inside the managed tools directory, or "" for PATH tools
+// (whose wrappers are the platform's own and stay untouched).
+func (m *systemToolManager) managedSiblingJar(toolPath, jarName string) string {
+	rel, err := filepath.Rel(m.toolsDir, toolPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return ""
+	}
+	jar := filepath.Join(filepath.Dir(toolPath), "lib", jarName)
+	if info, err := os.Stat(jar); err == nil && !info.IsDir() {
+		return jar
+	}
+	return ""
+}
+
 // javaTool resolves a jar-based tool to a "<java> -jar <jar>" reference.
 func (m *systemToolManager) javaTool(jarName string) (string, error) {
 	jar := m.termuxJar(jarName)
@@ -203,6 +218,17 @@ func (m *systemToolManager) ApkSigner(_ context.Context) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("apksigner not available: %w", err)
 		}
+	} else if jar := m.managedSiblingJar(p, "apksigner.jar"); jar != "" {
+		// The managed build-tools apksigner script execs a bare
+		// `java` from the PATH; with a scrubbed PATH (JDK only in
+		// JAVA_HOME) signing died after minutes of build. Run the
+		// sibling jar through the resolved java instead — same
+		// jar, same version.
+		java, javaErr := ResolveJava(m.toolsDir)
+		if javaErr != nil {
+			return "", fmt.Errorf("apksigner not available: apksigner.jar found but java is not available: %w", javaErr)
+		}
+		p = fmt.Sprintf("%s -jar %s", java, jar)
 	}
 
 	m.cache.Set("apksigner", p)
@@ -246,6 +272,13 @@ func (m *systemToolManager) D8(_ context.Context) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("d8 not available: %w", err)
 		}
+	} else if jar := m.managedSiblingJar(p, "d8.jar"); jar != "" {
+		// Same bare-`java` script problem as apksigner.
+		java, javaErr := ResolveJava(m.toolsDir)
+		if javaErr != nil {
+			return "", fmt.Errorf("d8 not available: d8.jar found but java is not available: %w", javaErr)
+		}
+		p = fmt.Sprintf("%s -cp %s com.android.tools.r8.D8", java, jar)
 	}
 
 	m.cache.Set("d8", p)

@@ -243,7 +243,16 @@ func TestAssertNoMappingInPackage(t *testing.T) {
 	if err := assertNoMappingInPackage(good); err != nil {
 		t.Errorf("clean package rejected: %v", err)
 	}
-	for _, entry := range []string{"mapping.txt", "build/mapping.txt", "seeds.txt", "usage.txt", "r8-rules.pro"} {
+	// r8.json at its exact bundle-metadata path is the one allowed
+	// metadata entry; the same name anywhere else, and a
+	// proguard.map under BUNDLE-METADATA, stay forbidden.
+	aab := filepath.Join(dir, "good.aab")
+	writeZip(t, aab, []string{"base/dex/classes.dex", r8MetadataEntry})
+	if err := assertNoMappingInPackage(aab); err != nil {
+		t.Errorf("AAB with r8.json rejected: %v", err)
+	}
+	for _, entry := range []string{"mapping.txt", "build/mapping.txt", "seeds.txt", "usage.txt", "r8-rules.pro",
+		"BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"} {
 		bad := filepath.Join(dir, "bad.apk")
 		writeZip(t, bad, []string{"classes.dex", entry})
 		if err := assertNoMappingInPackage(bad); err == nil {
@@ -278,13 +287,14 @@ func writeZip(t *testing.T, path string, entries []string) {
 
 func TestBuildDexArgsModes(t *testing.T) {
 	release := strings.Join(buildDexArgs(false, "/sdk/android.jar", "/proj", "21",
-		"/scratch/r8-rules.pro", "/proj/build/outputs/mapping/release/mapping.txt",
+		"/scratch/r8-rules.pro", "/proj/build/outputs/mapping/release/mapping.txt", "/scratch/r8.json",
 		"/scratch/linked-proto.apk", "/scratch/shrunk-proto.apk",
 		[]string{"/obj/Main.class"}, nil), " ")
 	for _, want := range []string{
 		"--release", "--pg-conf /scratch/r8-rules.pro",
 		"--pg-map-output /proj/build/outputs/mapping/release/mapping.txt",
 		"--android-resources /scratch/linked-proto.apk /scratch/shrunk-proto.apk",
+		"--build-metadata-output /scratch/r8.json",
 		"--source-file-template SourceFile",
 	} {
 		if !strings.Contains(release, want) {
@@ -295,8 +305,8 @@ func TestBuildDexArgsModes(t *testing.T) {
 		t.Errorf("release must be R8 full mode, not debug/compat: %s", release)
 	}
 	debug := strings.Join(buildDexArgs(true, "/sdk/android.jar", "/proj", "21",
-		"", "", "", "", []string{"/obj/Main.class"}, nil), " ")
-	if !strings.Contains(debug, "--debug") || strings.Contains(debug, "--pg-conf") {
+		"", "", "", "", "", []string{"/obj/Main.class"}, nil), " ")
+	if !strings.Contains(debug, "--debug") || strings.Contains(debug, "--pg-conf") || strings.Contains(debug, "--build-metadata-output") {
 		t.Errorf("debug dex args wrong: %s", debug)
 	}
 }
