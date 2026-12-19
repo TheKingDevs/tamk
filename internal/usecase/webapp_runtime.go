@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -42,7 +43,7 @@ import (
 //
 // webRuntimeVersion is part of the build cache key: bumping it
 // forces a rebuild when the generated runtime changes.
-const webRuntimeVersion = "2"
+const webRuntimeVersion = "3"
 
 // browserVersion is the pinned androidx.browser release that provides
 // Custom Tabs for WebApp sign-in. It is resolved through the same
@@ -51,6 +52,54 @@ const webRuntimeVersion = "2"
 // offline exactly as before. The first WebApp build downloads it
 // once (like the first Compose build); later builds reuse the cache.
 const browserVersion = "1.10.0"
+
+// barColorLuminanceGap is how far apart (relative luminance) the
+// page theme-color and the real page background may be before the
+// theme-color stops describing the surface under the system bars.
+// A vivid accent theme-color over a near-black page (or a dark brand
+// color over a white page) is a highlight, not the background:
+// painting the bars with it cuts a bright band across the design.
+// Within the gap the theme-color wins, as the site intended.
+const barColorLuminanceGap = 0.18
+
+// chooseBarColor is the Go mirror of the generated runtime's bar
+// color choice, kept testable here like the guard mirrors: the real
+// page background wins when the theme-color diverges from it in
+// luminance by more than barColorLuminanceGap; otherwise the
+// theme-color wins. Either may be nil (absent); both nil keeps the
+// current bars. Colors are 0xRRGGBB.
+func chooseBarColor(themeColor, pageBackground *uint32) *uint32 {
+	if pageBackground == nil {
+		return themeColor
+	}
+	if themeColor == nil {
+		return pageBackground
+	}
+	if math.Abs(relativeLuminance(*themeColor)-relativeLuminance(*pageBackground)) > barColorLuminanceGap {
+		return pageBackground
+	}
+	return themeColor
+}
+
+// relativeLuminance mirrors the runtime's WCAG relative luminance.
+func relativeLuminance(rgb uint32) float64 {
+	channel := func(value uint32) float64 {
+		c := float64(value) / 255.0
+		if c <= 0.03928 {
+			return c / 12.92
+		}
+		return math.Pow((c+0.055)/1.055, 2.4)
+	}
+	return 0.2126*channel(rgb>>16&0xff) +
+		0.7152*channel(rgb>>8&0xff) +
+		0.0722*channel(rgb&0xff)
+}
+
+// barIconsDark mirrors the runtime's icon contrast choice: light
+// bars take dark icons, dark bars take light icons.
+func barIconsDark(rgb uint32) bool {
+	return relativeLuminance(rgb) > 0.5
+}
 
 func webAppRoots() []mavenCoordinate {
 	return []mavenCoordinate{

@@ -43,15 +43,6 @@ class MainActivity : Activity() {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
-        // Dark bars take light icons.
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.setSystemBarsAppearance(
-                0,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            )
-        }
-
         setContentView(R.layout.activity_main)
 
         // Wrap the layout: the wrapper background is what shows
@@ -70,6 +61,22 @@ class MainActivity : Activity() {
             )
         )
         setContentView(root)
+
+        // Dark bars take light icons. This must run after
+        // setContentView: Window.getInsetsController() dereferences
+        // the decor view, which does not exist until the content
+        // view (or decorView itself) installs it, so reading it
+        // earlier in onCreate crashes with a NullPointerException
+        // inside PhoneWindow on API 30+. The Kotlin safe-call does
+        // not help: the getter itself throws.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        }
+
         root.setOnApplyWindowInsetsListener { view, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(

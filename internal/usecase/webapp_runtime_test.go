@@ -307,3 +307,72 @@ func TestWebRuntimeSourceCarriesConfigAndKeyShares(t *testing.T) {
 		t.Error("unreplaced placeholder in runtime source")
 	}
 }
+
+// The bars must follow the surface they sit on. A vivid accent
+// theme-color over a near-black page used to paint bright green bars
+// over a dark site; a dark brand theme-color over a white page did
+// the reverse. The real background wins when the two diverge in
+// luminance; a theme-color close to the background still wins, as
+// the site intended, and icon contrast follows the chosen color.
+func TestChooseBarColor(t *testing.T) {
+	rgb := func(v uint32) *uint32 { return &v }
+	cases := []struct {
+		name       string
+		theme      *uint32
+		background *uint32
+		want       *uint32
+		darkIcons  bool
+	}{
+		// Dark site, vivid green accent theme-color: dark bars,
+		// light icons.
+		{"dark page vivid theme", rgb(0x00e676), rgb(0x0a0f0a), rgb(0x0a0f0a), false},
+		{"black page green theme", rgb(0x2eff8f), rgb(0x000000), rgb(0x000000), false},
+		// Light site: light bars, dark icons, whether the
+		// theme-color is light or a dark brand color.
+		{"light page light theme", rgb(0xffffff), rgb(0xfafafa), rgb(0xffffff), true},
+		{"light page dark brand theme", rgb(0x6200ee), rgb(0xffffff), rgb(0xffffff), true},
+		// Theme-color describing the same surface wins.
+		{"dark page dark theme", rgb(0x121212), rgb(0x000000), rgb(0x121212), false},
+		{"green page green theme", rgb(0x14532d), rgb(0x0f3d22), rgb(0x14532d), false},
+		// Only one signal present.
+		{"theme only", rgb(0x1565c0), nil, rgb(0x1565c0), false},
+		{"background only", nil, rgb(0xf5f5f5), rgb(0xf5f5f5), true},
+		{"neither", nil, nil, nil, false},
+	}
+	for _, tc := range cases {
+		got := chooseBarColor(tc.theme, tc.background)
+		switch {
+		case tc.want == nil && got != nil:
+			t.Errorf("%s: chooseBarColor = %#06x, want nil", tc.name, *got)
+		case tc.want != nil && got == nil:
+			t.Errorf("%s: chooseBarColor = nil, want %#06x", tc.name, *tc.want)
+		case tc.want != nil && *got != *tc.want:
+			t.Errorf("%s: chooseBarColor = %#06x, want %#06x", tc.name, *got, *tc.want)
+		case tc.want != nil && barIconsDark(*got) != tc.darkIcons:
+			t.Errorf("%s: darkIcons = %v, want %v", tc.name, barIconsDark(*got), tc.darkIcons)
+		}
+	}
+}
+
+// The generated runtime must report both signals and apply the same
+// choice: sampling the real background (not just theme-color) is the
+// behavior, and the luminance gap must match the Go mirror.
+func TestWebRuntimeSamplesPageBackground(t *testing.T) {
+	src := webRuntimeSource("com.acme.myapp", "https://example.com", true, false, nil)
+	for _, want := range []string{
+		"document.elementFromPoint(",
+		"getComputedStyle(chain[j]).backgroundColor",
+		"JSON.stringify(",
+		"{ theme: theme, background: background }",
+		"chooseBarColor(",
+		"colorOf(\"theme\"), colorOf(\"background\")",
+		"if (gap > 0.18) pageBackground else themeColor",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("generated runtime missing %q", want)
+		}
+	}
+	if barColorLuminanceGap != 0.18 {
+		t.Errorf("barColorLuminanceGap = %v, want 0.18 to match the runtime", barColorLuminanceGap)
+	}
+}

@@ -37,11 +37,17 @@ O runtime gerado no build (`TamkWebRuntime`) resolve assim:
 - a WebView fica num contêiner com padding igual aos insets reais
   das barras, do recorte da câmera e do teclado — o conteúdo nunca
   desliza para baixo do relógio nem da barra de gestos;
-- o fundo do contêiner é a cor das barras, e ela segue a página: o
-  `theme-color` do site quando existe, senão a cor de fundo do
-  `body`. Site escuro ganha barras escuras com ícones claros; site
-  claro, barras claras com ícones escuros. Sem página carregada, a
-  cor inicial segue o tema claro/escuro do aparelho;
+- o fundo do contêiner é a cor das barras, e ela segue a página: a
+  página informa o `theme-color` e o fundo real visível no topo
+  (background computado amostrado e composto através de
+  `body`/`html`). `theme-color` próximo em luminância do fundo
+  vence, como o site quis; `theme-color` de destaque muito mais
+  claro ou escuro que o fundo (verde vivo sobre página quase preta,
+  cor de marca escura sobre página branca) é destaque, não a
+  superfície sob as barras — aí o fundo real vence, sem faixa clara
+  cortando o design. Site escuro ganha barras escuras com ícones
+  claros; site claro, barras claras com ícones escuros. Sem página
+  carregada, a cor inicial segue o tema claro/escuro do aparelho;
 - o mesmo tratamento vale para os templates XML (contêiner com
   insets e cor do tema) e Compose (`enableEdgeToEdge()` +
   `safeDrawingPadding()`).

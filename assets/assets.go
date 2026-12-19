@@ -2,7 +2,11 @@
 // tamk binary. The logo lives in logo.ascii next to this file and is
 // embedded with go:embed, so a lone copied executable renders the
 // same banner from any working directory; nothing is read from disk
-// at runtime and there is no second copy to drift out of sync.
+// at runtime. logo.ascii is the single source for every surface:
+// the binary banner and the shell installers, which embed a copy of
+// the same art (they run standalone, outside the repo) that a test
+// keeps byte-identical to this file. Contexts differ by caption,
+// never by art, and there is no second asset file to drift.
 package assets
 
 import (
@@ -15,9 +19,6 @@ import (
 
 //go:embed logo.ascii
 var logoASCII string
-
-//go:embed logo-installer.ascii
-var installerLogoASCII string
 
 // LogoVariant is one parsed size of the logo art. Lines are plain
 // text with no escape codes; coloring is the renderer's job, driven
@@ -32,15 +33,6 @@ type LogoVariant struct {
 // Logo returns the embedded full and compact logo variants.
 func Logo() (full, compact LogoVariant, err error) {
 	return ParseLogo(logoASCII)
-}
-
-// InstallerLogo returns the embedded full and compact installer
-// logo variants (Android head with antennas + wordmark). The shell
-// installers carry their own embedded copy of the same art because
-// they run standalone; a test keeps the copies identical to this
-// source.
-func InstallerLogo() (full, compact LogoVariant, err error) {
-	return ParseLogo(installerLogoASCII)
 }
 
 // ParseLogo parses the logo.ascii format: comment lines starting
