@@ -1,0 +1,141 @@
+package {{PACKAGE}}
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.widget.Toast
+import {{PACKAGE}}.R
+
+/**
+ * Shared names for the notification lab: channels, actions and the
+ * reply key. MainActivity posts the notifications; the receiver
+ * below handles everything that comes back from them.
+ */
+object LabNotifications {
+    const val CHANNEL_GENERAL = "avisos"
+    const val CHANNEL_URGENT = "urgentes"
+    const val CHANNEL_SILENT = "silenciosas"
+
+    const val ACTION_MARK_READ = "{{PACKAGE}}.action.MARK_READ"
+    const val ACTION_REPLY = "{{PACKAGE}}.action.REPLY"
+    const val ACTION_SCHEDULED = "{{PACKAGE}}.action.SCHEDULED"
+
+    const val KEY_REPLY = "key_reply"
+    const val EXTRA_NOTIFICATION_ID = "notification_id"
+
+    const val ID_REPLY = 2006
+    const val ID_SCHEDULED = 2010
+}
+
+/**
+ * Receives the taps that do not open the app: the "mark as read"
+ * action, the direct reply typed in the notification shade
+ * (RemoteInput) and the scheduled reminder fired by AlarmManager.
+ * Declared in the manifest with exported=false, so only this app's
+ * own PendingIntents can reach it.
+ */
+class NotificationActionReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        when (intent.action) {
+            LabNotifications.ACTION_MARK_READ -> {
+                val id = intent.getIntExtra(LabNotifications.EXTRA_NOTIFICATION_ID, -1)
+                if (id >= 0) {
+                    manager?.cancel(id)
+                }
+                Toast.makeText(
+                    context,
+                    "Notificação marcada como lida",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+
+            LabNotifications.ACTION_REPLY -> {
+                val reply = RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(LabNotifications.KEY_REPLY)
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                // The reply notification must be updated with the
+                // same id, or Android keeps the progress spinner in
+                // the shade waiting for an answer that already came.
+                val builder = notificationBuilder(
+                    context,
+                    LabNotifications.CHANNEL_GENERAL
+                )
+                    .setContentTitle("Resposta registrada")
+                    .setContentText(
+                        if (reply.isEmpty()) {
+                            "Você respondeu sem texto pelo laboratório."
+                        } else {
+                            "Você respondeu: \"$reply\""
+                        }
+                    )
+                    .setAutoCancel(true)
+                manager?.notify(LabNotifications.ID_REPLY, builder.build())
+                Toast.makeText(
+                    context,
+                    "Resposta enviada pelo laboratório",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+
+            LabNotifications.ACTION_SCHEDULED -> {
+                val builder = notificationBuilder(
+                    context,
+                    LabNotifications.CHANNEL_GENERAL
+                )
+                    .setContentTitle("Lembrete agendado")
+                    .setContentText(
+                        "Este aviso foi agendado no laboratório e " +
+                            "chegou 10 segundos depois, mesmo com o " +
+                            "app fechado."
+                    )
+                    .setStyle(
+                        Notification.BigTextStyle().bigText(
+                            "Este aviso foi agendado no laboratório e " +
+                                "chegou 10 segundos depois, mesmo com " +
+                                "o app fechado. O agendamento é " +
+                                "inexato de propósito: não pede " +
+                                "permissão de alarme exato."
+                        )
+                    )
+                    .setContentIntent(openAppPendingIntent(context))
+                    .setAutoCancel(true)
+                manager?.notify(LabNotifications.ID_SCHEDULED, builder.build())
+            }
+        }
+    }
+
+    private fun notificationBuilder(
+        context: Context,
+        channelId: String
+    ): Notification.Builder {
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(context, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context)
+        }
+        return builder.setSmallIcon(R.drawable.ic_notification)
+    }
+
+    private fun openAppPendingIntent(context: Context): PendingIntent {
+        val openApp = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            0,
+            openApp,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+}

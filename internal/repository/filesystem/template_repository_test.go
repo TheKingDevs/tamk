@@ -164,3 +164,37 @@ func TestGetMappings_AllTemplatesEmbedded(t *testing.T) {
 		}
 	}
 }
+
+// Every named template's mappings must also resolve from the embed
+// alone (the binary is self-contained), for both webLab modes.
+func TestGetNamedTemplateMappings_AllTemplatesEmbedded(t *testing.T) {
+	cfg := config.New()
+	cfg.TAMKHome = t.TempDir()
+	r := NewTemplateRepository(cfg)
+	for _, tc := range []struct {
+		template string
+		typ      string
+		internal bool
+	}{
+		{"simple", "ui_apk", false},
+		{"counter", "ui_apk", true},
+		{"webLab", "webapp", true},
+		{"webLab", "webapp", false},
+	} {
+		mappings, err := r.GetNamedTemplateMappings(context.Background(), tc.template, tc.internal)
+		if err != nil {
+			t.Fatalf("GetNamedTemplateMappings(%q, %v): %v", tc.template, tc.internal, err)
+		}
+		if len(mappings) == 0 {
+			t.Fatalf("GetNamedTemplateMappings(%q, %v) returned no mappings", tc.template, tc.internal)
+		}
+		for _, m := range mappings {
+			if _, err := r.LoadTemplateForType(context.Background(), tc.typ, m.Template); err != nil {
+				t.Errorf("template %s mapping %s has no embedded template: %v", tc.template, m.Template, err)
+			}
+		}
+	}
+	if _, err := r.GetNamedTemplateMappings(context.Background(), "bogus", false); err == nil {
+		t.Error("unknown named template accepted")
+	}
+}

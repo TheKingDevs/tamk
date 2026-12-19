@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light theme. The attr values are written out here (not
+         @color/...) on purpose: @color would follow the system
+         night qualifier, while the in-app toggle must be able to
+         force light on a dark system and dark on a light one. -->
+    <style name="AppTheme" parent="android:Theme.Material.Light">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorPrimary">#0F766E</item>
+        <item name="android:colorPrimaryDark">#0B5A54</item>
+        <item name="android:colorAccent">#0F766E</item>
+        <item name="android:colorControlActivated">#0F766E</item>
+        <item name="android:windowBackground">#F6F7F8</item>
+        <item name="android:statusBarColor">#F6F7F8</item>
+        <item name="android:navigationBarColor">#F6F7F8</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="appBackground">#F6F7F8</item>
+        <item name="appSurface">#FFFFFF</item>
+        <item name="appSurfaceTint">#E7F1EF</item>
+        <item name="appTextPrimary">#17201E</item>
+        <item name="appTextSecondary">#54645F</item>
+        <item name="appTextMuted">#84938E</item>
+        <item name="appAccent">#0F766E</item>
+        <item name="appOnAccent">#FFFFFF</item>
+        <item name="appOutline">#DEE5E2</item>
+    </style>
+
+    <style name="AppTheme.NoActionBar" parent="AppTheme">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+    </style>
+
+    <!-- Dark theme, applied by MainActivity when the persisted
+         choice (or the system, in "system" mode) is dark. -->
+    <style name="AppTheme.Dark" parent="android:Theme.Material">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorPrimary">#2DD4BF</item>
+        <item name="android:colorPrimaryDark">#101514</item>
+        <item name="android:colorAccent">#2DD4BF</item>
+        <item name="android:colorControlActivated">#2DD4BF</item>
+        <item name="android:windowBackground">#101514</item>
+        <item name="android:statusBarColor">#101514</item>
+        <item name="android:navigationBarColor">#101514</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="appBackground">#101514</item>
+        <item name="appSurface">#1A201E</item>
+        <item name="appSurfaceTint">#17302B</item>
+        <item name="appTextPrimary">#EDF3F1</item>
+        <item name="appTextSecondary">#B4C2BE</item>
+        <item name="appTextMuted">#7E8F8A</item>
+        <item name="appAccent">#2DD4BF</item>
+        <item name="appOnAccent">#06231F</item>
+        <item name="appOutline">#2B3532</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+    </style>
+</resources>
