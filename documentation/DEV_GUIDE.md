@@ -84,7 +84,7 @@ tamk dev
 ### Fase 4: Build de Produção
 
 ```bash
-tamk build -p SUA_SENHA
+tamk build
 ```
 
 ### Fase 5: Instalação
@@ -217,13 +217,14 @@ adb shell am broadcast -a tamk.ACTION_REFRESH_ALL
 ### Build Completo
 
 ```bash
-tamk build -p SUA_SENHA
+tamk build
 ```
 
 Flags:
 | Flag | Efeito |
 | :--- | :--- |
-| `-p SENHA` | Fornece senha (evita prompt) |
+| `-p, --project PASTA` | Builda o projeto da pasta indicada, de fora dela |
+| `--password SENHA` | Senha da keystore sem prompt (scripts/CI; prefira o prompt) |
 | `-V` | Modo verbose com logs de cada etapa |
 
 ### Cache Inteligente
@@ -266,7 +267,7 @@ cp {name}-{version}-release.apk /sdcard/Download/
 ### Build Automatizado
 
 ```bash
-tamk build -p $KEYSTORE_PASS
+tamk build --password "$KEYSTORE_PASS"
 ```
 
 ### Pipeline GitHub Actions (exemplo)
@@ -275,7 +276,7 @@ tamk build -p $KEYSTORE_PASS
 - name: Build APK
   run: |
     cd projeto
-    tamk build -p ${{ secrets.KEYSTORE_PASS }}
+    tamk build --password "${{ secrets.KEYSTORE_PASS }}"
 ```
 
 ### Requisitos para CI

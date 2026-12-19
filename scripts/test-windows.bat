@@ -90,7 +90,7 @@ echo Next steps:
 echo   1. Install Android SDK build-tools
 echo   2. Install Kotlin compiler
 echo   3. Run: tamk-windows-amd64.exe setup
-echo   4. Run: tamk-windows-amd64.exe build -p YOUR_PASSWORD
+echo   4. Run: tamk-windows-amd64.exe build
 echo.
 
 endlocal

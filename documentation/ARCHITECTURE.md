@@ -101,7 +101,7 @@ sequenceDiagram
     participant ZIP as zipalign
     participant AS as apksigner
     
-    U->>BUC: tamk build -p senha
+    U->>BUC: tamk build
     BUC->>BR: ValidateProject()
     BUC->>BR: CalculateHash()
     BUC->>BR: MustRecompile()

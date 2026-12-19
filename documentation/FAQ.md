@@ -74,7 +74,7 @@ Tecnicamente possível. Requer ambiente com Java, Kotlin, aapt2, apksigner. Não
 
 ### Build falha com "Senha incorreta"?
 
-Use a senha definida na criação: `tamk build -p SUA_SENHA`. Perdeu? Não há recuperação.
+Use a senha definida na criação: `tamk build` pede a senha no prompt. Perdeu? Não há recuperação.
 
 ### WebApp exibe tela em branco?
 
@@ -105,7 +105,7 @@ Remova `.build_cache` para forçar rebuild.
 ### Modo dev não inicia?
 
 ```bash
-tamk build -p senha  # Precisa de APK base primeiro
+tamk build  # Precisa de APK base primeiro
 ```
 
 ### Erro "aapt2 not found"?

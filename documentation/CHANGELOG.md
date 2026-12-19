@@ -8,6 +8,15 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **`-p`/`--project` selects the project folder**: `tamk build -p
+  MyApp`, `tamk dev -p MyApp` and `tamk install -p MyApp` work
+  from outside the project, with a folder name, a relative path or
+  an absolute path. `-p` used to be the keystore password
+  shorthand; the password now comes from the hidden prompt, or
+  from the long `--password` flag for scripts. Using the old form
+  (`tamk build -p <password>`) fails with a note explaining the
+  change, without echoing the value back.
+
 - **Bounded parallelism and a build governor**: independent build
   stages now run on pools sized from the device's CPU and RAM —
   Maven metadata and artifact downloads, AAR extraction, library

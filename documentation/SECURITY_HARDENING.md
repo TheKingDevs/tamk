@@ -5,9 +5,9 @@ endurecido**. Não é preciso nenhuma flag: o padrão é o seguro, e o
 build depurável é a exceção explícita.
 
 ```bash
-tamk build -p <senha>            # distribuição: ofuscado e assinado
-tamk build -p <senha> --debug    # depurável, sem ofuscação (só p/ você)
-tamk build -p <senha> --target apk,aab
+tamk build            # distribuição: ofuscado e assinado
+tamk build --debug    # depurável, sem ofuscação (só p/ você)
+tamk build --target apk,aab
 ```
 
 O `--optimize` antigo continua aceito, mas virou um alias sem efeito:
