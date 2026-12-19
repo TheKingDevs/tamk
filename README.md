@@ -25,6 +25,7 @@ T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvol
 
 | Funcionalidade | Descricao |
 | :--- | :--- |
+| **Templates Nomeados** | `tamk create --template simple\|counter\|webLab`: app de notificacoes (XML), contador (Compose) e WebApp, com nome padrao e tipo implicito; `tamk templates` lista todos |
 | **3 Tipos de Projeto** | UI APK nativo (XML ou Jetpack Compose), Console Kotlin, WebApp hibrido (WebView) |
 | **Jetpack Compose** | `tamk create -t ui_apk --framework compose`: Material3, dependencias AndroidX (AAR) resolvidas do Google Maven/Maven Central com cache local, APK e AAB assinados |
 | **WebApp com URL Remota** | Site externo na WebView, barras do sistema no tema da página (edge-to-edge com insets), login Google em Custom Tab e `web_url` do `tamk.config` relida a cada build |
@@ -88,7 +89,9 @@ tamk version
 
 | Comando | Descricao |
 | :--- | :--- |
-| `tamk create` | Assistente interativo de criacao de projeto |
+| `tamk create` | Assistente interativo de criacao de projeto (template, detalhes, senha) |
+| `tamk create --template simple` | Cria pelo template nomeado (`simple`, `counter`, `webLab`), sem perguntas |
+| `tamk templates` | Lista os templates nomeados (nome, app padrao, tipo, descricao) |
 | `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
 | `tamk setup` | Download SDK + geracao debug keystore |
@@ -107,22 +110,62 @@ tamk version
 
 ---
 
+## Templates Nomeados
+
+Um template e um ponto de partida pronto: ele implica o tipo do
+projeto (e o framework, no UI/APK) e traz um nome padrao de app.
+Nao e um tipo novo — build, dev e install funcionam igual ao de um
+projeto criado por `--type`, e o `tamk.config` registra o template
+de origem. Os tipos continuam existindo para os starters simples
+(inclusive o Console, que nao tem template nomeado).
+
+| Template | App padrao | Tipo | O que gera |
+| :--- | :--- | :--- | :--- |
+| `simple` | `notify` | `ui_apk` (xml) | Laboratorio de notificacoes em XML: tema claro/escuro persistido, permissao `POST_NOTIFICATIONS` (Android 13+, em runtime com explicacao), canais por importancia e todos os estilos (basica editavel, BigText, BigPicture, Inbox, progresso, acoes, resposta direta, agrupada, silenciosa, urgente, agendada) |
+| `counter` | `Counter` | `ui_apk` (compose) | Contador de toques em Jetpack Compose |
+| `webLab` | `WebLab` | `webapp` | WebApp interno (assets/) ou externo (URL remota) |
+
+```bash
+tamk templates                     # lista os templates
+tamk create --list-templates       # a mesma lista
+tamk create --template simple      # cria ./notify
+tamk create --template counter --name MeuContador
+tamk create --template webLab --web-mode external --url https://example.com
+tamk create --name MyApp --type ui_apk   # starter simples por tipo
+```
+
+- O nome do template ignora maiusculas/minusculas: `weblab`,
+  `WEBLAB` e `webLab` sao o mesmo template; a grafia canonica
+  (`webLab`) e a registrada no `tamk.config`.
+- O nome padrao so vale quando `--name` nao e informado; nome
+  informado sempre vence.
+- Com `--template`, `--type`/`--framework` podem ser omitidos;
+  informar um valor conflitante e erro, nao sobrescrita silenciosa.
+- No wizard (`tamk create` sem flags) a primeira etapa e a escolha
+  do template (ou `console`/`custom` para os starters por tipo);
+  flag e wizard geram o mesmo projeto.
+- Os arquivos dos templates vao embutidos no binario e aceitam
+  override do usuario em `~/.tamk/templates/<tipo>/...` (o override
+  vence), como os demais starters. Detalhes em
+  [documentation/TEMPLATES.md](documentation/TEMPLATES.md).
+
 ## Tipos de Projeto
 
 ### Fluxo de Criacao
 
 ```
 tamk create
-  1. Nome do projeto
-  2. Company (empresa responsavel; pacote com.<company>.<projeto>)
-  3. Versao (semver)
-  4. Engine:
-      [1] Console          → Kotlin CLI
-      [2] UI/APK           → Android nativo XML/Kotlin
-      [3] WebApp           → WebView hibrido
-          - Interno (assets/)
-          - Externo (URL remota)
-  5. Senha da Keystore (se aplicavel)
+  1. Template:
+      [1] simple   → notify (XML, notificacoes)
+      [2] counter  → Counter (Compose)
+      [3] webLab   → WebLab (WebApp interno/externo)
+      [4] console  → Kotlin CLI
+      [5] custom   → escolher engine e framework
+  2. Nome do projeto (padrao: o do template)
+  3. Company (empresa responsavel; pacote com.<company>.<projeto>)
+  4. Versao (semver)
+  5. Framework (custom UI/APK) ou conteudo web (WebApp)
+  6. Senha da Keystore (se aplicavel)
 ```
 
 ---
