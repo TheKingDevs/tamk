@@ -222,12 +222,6 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	// (minSdk 24 / targetSdk 36): the pinned Compose/AndroidX
 	// libraries declare minSdk 24, and the XML/WebApp manifests
 	// already declare android:exported, as targetSdk 31+ requires.
-	if input.IconSource == entity.IconSourceSite {
-		// The icon on disk (or the default artwork it fell back to)
-		// belongs to this web_url; a later edit is what triggers a
-		// refetch on the next build.
-		project.IconSourceURL = input.WebURL
-	}
 	project.NormalizeTypeFields()
 
 	switch input.Type {
@@ -258,6 +252,19 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 
 	if err := uc.projRepo.Save(ctx, project, projectPath); err != nil {
 		return fail(fmt.Errorf("failed to save project config: %w", err))
+	}
+
+	if input.IconSource == entity.IconSourceSite && input.IconImage != nil {
+		// The fetched site icon on disk belongs to this web_url;
+		// record that in local state (not tamk.config, where it
+		// would duplicate web_url) so only a later web_url edit
+		// triggers a refetch. When the creation fetch fell back to
+		// the default artwork (no image), no state is recorded and
+		// the first build retries the fetch once. A state write
+		// failure only costs that one refetch, never the project.
+		if err := writeSiteIconState(projectPath, input.WebURL); err != nil {
+			logger.Warn(fmt.Sprintf("Could not record the site icon origin (%v); it will be fetched again on the first build", err))
+		}
 	}
 
 	// No "project created" log line here: the caller confirms with

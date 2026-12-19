@@ -177,7 +177,6 @@ func configFingerprint(project *entity.Project) string {
 		string(project.WebMode),
 		project.AuthReturnURL,
 		project.IconSource,
-		project.IconSourceURL,
 		string(project.UIFramework),
 		strconv.Itoa(project.MinSDK),
 		strconv.Itoa(project.TargetSDK),

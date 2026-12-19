@@ -32,9 +32,9 @@ func TestProjectConfigFieldsPerType(t *testing.T) {
 			Type: entity.ProjectTypeWebApp, Name: "MyWeb", Version: "1.0.0",
 			Company: "Dev", PackageName: "com.dev.myweb",
 			WebURL: "https://example.com", WebMode: entity.WebContentExternal,
-			IconSource: entity.IconSourceSite, IconSourceURL: "https://example.com",
+			IconSource: entity.IconSourceSite, LegacyIconSourceURL: "https://example.com",
 			UIFramework: entity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
-		}, []string{`"ui_framework"`}, []string{`"web_url": "https://example.com"`, `"web_mode": "external"`, `"icon_source": "site"`, `"icon_source_url": "https://example.com"`}},
+		}, []string{`"ui_framework"`, `"icon_source_url"`}, []string{`"web_url": "https://example.com"`, `"web_mode": "external"`, `"icon_source": "site"`}},
 		{"console", &entity.Project{
 			Type: entity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
 			Company: "Dev", PackageName: "com.dev.mycli",
@@ -77,7 +77,7 @@ func TestProjectConfigFieldsPerType(t *testing.T) {
 		Type: entity.ProjectTypeWebApp, Name: "MyWeb", Version: "1.0.0",
 		Company: "Dev", PackageName: "com.dev.myweb",
 		WebMode:    entity.WebContentInternal,
-		IconSource: entity.IconSourceSite, IconSourceURL: "https://example.com",
+		IconSource: entity.IconSourceSite, LegacyIconSourceURL: "https://example.com",
 		MinSDK: 24, TargetSDK: 36,
 	}
 	if err := repo.Save(context.Background(), internal, dirInternal); err != nil {
@@ -147,5 +147,39 @@ func TestLegacyAuthorConfigLoadsAndMigrates(t *testing.T) {
 	}
 	if loaded.Company != "new" {
 		t.Errorf("company = %q, want new", loaded.Company)
+	}
+}
+
+// Configs written before the icon origin moved to local state
+// carry "icon_source_url" duplicating web_url: they load with the
+// origin available for migration, and the next save drops the
+// field while keeping icon_source (the user's choice) intact.
+func TestLegacyIconSourceURLConfigLoadsAndMigrates(t *testing.T) {
+	repo := NewProjectRepository()
+	dir := t.TempDir()
+	legacy := `{"type":"webapp","name":"MyWeb","version":"1.0.0","company":"acme","package":"com.acme.myweb","web_url":"https://example.com","web_mode":"external","icon_source":"site","icon_source_url":"https://example.com","min_sdk":24,"target_sdk":36}`
+	if err := os.WriteFile(filepath.Join(dir, "tamk.config"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.Load(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("legacy icon origin load: %v", err)
+	}
+	if loaded.IconSource != entity.IconSourceSite || loaded.LegacyIconSourceURL != "https://example.com" {
+		t.Fatalf("legacy icon origin loaded as %+v", loaded)
+	}
+	if err := repo.Save(context.Background(), loaded, dir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "tamk.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"icon_source_url"`) {
+		t.Errorf("migrated config still carries icon_source_url:\n%s", data)
+	}
+	if !strings.Contains(string(data), `"icon_source": "site"`) ||
+		!strings.Contains(string(data), `"web_url": "https://example.com"`) {
+		t.Errorf("migrated config lost icon_source or web_url:\n%s", data)
 	}
 }
