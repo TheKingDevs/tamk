@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/logger"
@@ -37,6 +38,18 @@ import (
 // directory are made executable. Nothing outside the managed tools
 // directory is touched, no file content beyond the first line
 // changes, and outside Termux extraction stays verbatim.
+
+// repairNoticeOnce keeps the plain-language repair notice to one
+// line per process, whichever path repaired first: setup's repair
+// pass, the setup preflight resolving tools, or a build resolving
+// the managed copy.
+var repairNoticeOnce sync.Once
+
+func noticeRepair() {
+	repairNoticeOnce.Do(func() {
+		logger.Info("Repaired the downloaded build tools for this device")
+	})
+}
 
 // termuxRepairPrefix returns the prefix scripts must point at, or ""
 // when this is not Termux and nothing may be rewritten.
@@ -187,7 +200,11 @@ func repairManagedScript(path string) (bool, error) {
 	needsExec := (isScript || inBin || nativeTool) && info.Mode()&0o111 == 0
 	if !isScript {
 		if needsExec {
-			return true, os.Chmod(path, 0o755) // #nosec G302 -- a managed bin/ entry must be executable to run at all
+			if err := os.Chmod(path, 0o755); err != nil { // #nosec G302 -- a managed bin/ entry must be executable to run at all
+				return false, err
+			}
+			noticeRepair()
+			return true, nil
 		}
 		return false, nil
 	}
@@ -200,7 +217,11 @@ func repairManagedScript(path string) (bool, error) {
 		// the version probe will report the tool as not
 		// running and setup will say so instead of guessing.
 		if needsExec {
-			return true, os.Chmod(path, 0o755) // #nosec G302 -- see above
+			if err := os.Chmod(path, 0o755); err != nil { // #nosec G302 -- see above
+				return false, err
+			}
+			noticeRepair()
+			return true, nil
 		}
 		return false, nil
 	}
@@ -214,6 +235,7 @@ func repairManagedScript(path string) (bool, error) {
 		return false, err
 	}
 	logger.Debug(fmt.Sprintf("Repaired managed script %s for this device", path))
+	noticeRepair()
 	return true, nil
 }
 

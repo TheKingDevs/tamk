@@ -78,13 +78,11 @@ func (m *systemToolManager) Setup() error {
 }
 
 // repairManagedTools fixes managed scripts this device cannot exec
-// (see script_repair.go) and says so in plain language when it had
-// to: the user re-running setup on a broken installation should
-// see that something was actually repaired.
+// (see script_repair.go). The plain-language notice is said once
+// by the repair itself, whichever path repaired first.
 func (m *systemToolManager) repairManagedTools() error {
 	repaired, err := repairManagedScripts(m.toolsDir)
 	if len(repaired) > 0 {
-		logger.Info("Repaired the downloaded build tools for this device")
 		logger.Debug("Repaired managed scripts: " + strings.Join(repaired, ", "))
 		m.cache.Clear()
 		m.clearProbeCache()
