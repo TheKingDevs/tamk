@@ -1029,7 +1029,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	if err := syncManifestConfig(manifestTree, project); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
-	inject, warnings := hardenManifest(manifestTree, project.PackageName, input.Debug)
+	inject, warnings, guard := hardenManifest(manifestTree, project.PackageName, input.Debug)
 	for _, warning := range warnings {
 		logger.Warn(warning)
 	}
@@ -1052,7 +1052,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		}
 	}
 	if !input.Debug {
-		guardSrcDir, err := writeGuardSource(scratch, project.PackageName, fingerprints)
+		guardSrcDir, err := writeGuardSource(scratch, project.PackageName, fingerprints, guard)
 		if err != nil {
 			return failedResult(entity.BuildPhaseR8, err.Error())
 		}

@@ -21,7 +21,9 @@ func TestReleaseKeepRules(t *testing.T) {
 		"-classobfuscationdictionary /scratch/dict.txt",
 		"-printseeds /map/seeds.txt",
 		"-printusage /map/usage.txt",
-		"-keep class com.example.app.TamkGuardProvider { <init>(); }",
+		"-keep class com.example.app.TamkGuardProvider { <init>(); *; }",
+		"-keep class com.example.app.TamkGuardApplication { <init>(); *; }",
+		"-keep class com.example.app.TamkGuardFactory { <init>(); *; }",
 		"android.util.Log",
 	} {
 		if !strings.Contains(rules, want) {
@@ -87,7 +89,7 @@ const testManifest = `<?xml version="1.0" encoding="utf-8"?>
 
 func TestHardenManifestRelease(t *testing.T) {
 	root := manifestTree(t, testManifest)
-	inject, warnings := hardenManifest(root, "com.example.app", false)
+	inject, warnings, _ := hardenManifest(root, "com.example.app", false)
 	app := root.child("application")
 	for attr, want := range map[string]string{
 		"android:debuggable":            "false",
@@ -116,8 +118,21 @@ func TestHardenManifestRelease(t *testing.T) {
 	if provider.attr("android:exported") != "false" || provider.attr("android:authorities") != "com.example.app.tamk.guard" {
 		t.Errorf("guard provider attrs wrong: %v", provider.Attrs)
 	}
+	if provider.attr("android:initOrder") != "2147483647" || provider.attr("android:directBootAware") != "true" {
+		t.Errorf("guard provider must run first and in direct boot: %v", provider.Attrs)
+	}
+	// Earliest layers: generated Application and component factory.
+	if got := app.attr("android:name"); got != "com.example.app.TamkGuardApplication" {
+		t.Errorf("application name = %q, want guard Application", got)
+	}
+	if got := app.attr("android:appComponentFactory"); got != "com.example.app.TamkGuardFactory" {
+		t.Errorf("appComponentFactory = %q, want guard factory", got)
+	}
 	// Idempotent: hardening twice must not duplicate the provider.
-	hardenManifest(root, "com.example.app", false)
+	_, _, plan := hardenManifest(root, "com.example.app", false)
+	if plan.customApplication || plan.declaredFactory != "" {
+		t.Errorf("re-harden plan = %+v, want no custom Application/factory", plan)
+	}
 	count := 0
 	for _, child := range app.Children {
 		if child.Name == "provider" {
@@ -129,6 +144,100 @@ func TestHardenManifestRelease(t *testing.T) {
 	}
 }
 
+// Startup order hardening: a provider tying the guard at the
+// maximum initOrder is clamped below it, every process the
+// manifest uses gets its own guard provider, a declared factory is
+// wrapped (not dropped), a custom Application is kept with a
+// warning, and zygote preload is removed.
+func TestHardenManifestStartupLayers(t *testing.T) {
+	root := manifestTree(t, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <application android:label="App" android:name=".MyApp"
+        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+        android:zygotePreloadName=".Preload">
+        <activity android:name=".MainActivity" android:exported="true" />
+        <provider android:name="androidx.startup.InitializationProvider"
+            android:authorities="com.example.app.androidx-startup"
+            android:exported="false" android:initOrder="2147483647" />
+        <service android:name=".SyncService" android:process=":sync" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:process="com.example.app.remote" android:exported="false" />
+        <provider android:name=".DataProvider" android:authorities="com.example.app.data"
+            android:process=":sync" android:exported="false" android:initOrder="100" />
+    </application>
+</manifest>`)
+	_, warnings, plan := hardenManifest(root, "com.example.app", false)
+	app := root.child("application")
+	if !plan.customApplication {
+		t.Error("custom Application must be reported in the plan")
+	}
+	if plan.declaredFactory != "androidx.core.app.CoreComponentFactory" {
+		t.Errorf("declaredFactory = %q, want the wrapped library factory", plan.declaredFactory)
+	}
+	if got := app.attr("android:name"); got != ".MyApp" {
+		t.Errorf("custom Application renamed to %q; it must be kept", got)
+	}
+	if got := app.attr("android:appComponentFactory"); got != "com.example.app.TamkGuardFactory" {
+		t.Errorf("appComponentFactory = %q, want guard factory wrapping the declared one", got)
+	}
+	if got := app.attr("android:zygotePreloadName"); got != "" {
+		t.Errorf("zygotePreloadName = %q, want removed", got)
+	}
+	joined := strings.Join(warnings, "\n")
+	for _, want := range []string{"custom Application", "zygotePreloadName"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("warnings missing %q: %v", want, warnings)
+		}
+	}
+	guards := map[string]string{} // process -> authorities
+	for _, child := range app.Children {
+		if child.Name != "provider" {
+			continue
+		}
+		if child.attr("android:name") == "com.example.app.TamkGuardProvider" {
+			guards[child.attr("android:process")] = child.attr("android:authorities")
+			if child.attr("android:initOrder") != "2147483647" {
+				t.Errorf("guard provider in process %q initOrder = %q", child.attr("android:process"), child.attr("android:initOrder"))
+			}
+			continue
+		}
+		if child.attr("android:name") == "androidx.startup.InitializationProvider" &&
+			child.attr("android:initOrder") != "2147483646" {
+			t.Errorf("tying provider initOrder = %q, want clamped below the guard", child.attr("android:initOrder"))
+		}
+		if child.attr("android:name") == ".DataProvider" && child.attr("android:initOrder") != "100" {
+			t.Errorf("ordinary provider initOrder changed to %q", child.attr("android:initOrder"))
+		}
+	}
+	wantGuards := map[string]string{
+		"":                       "com.example.app.tamk.guard",
+		":sync":                  "com.example.app.tamk.guard._sync",
+		"com.example.app.remote": "com.example.app.tamk.guard.com_example_app_remote",
+	}
+	if len(guards) != len(wantGuards) {
+		t.Fatalf("guard providers = %v, want one per process %v", guards, wantGuards)
+	}
+	for process, authorities := range wantGuards {
+		if guards[process] != authorities {
+			t.Errorf("guard provider process %q authorities = %q, want %q", process, guards[process], authorities)
+		}
+	}
+	// Re-hardening keeps the wrapped factory plan and adds nothing.
+	_, _, plan2 := hardenManifest(root, "com.example.app", false)
+	if plan2.declaredFactory != plan.declaredFactory {
+		t.Errorf("re-harden declaredFactory = %q, want %q", plan2.declaredFactory, plan.declaredFactory)
+	}
+	count := 0
+	for _, child := range app.Children {
+		if child.Name == "provider" && child.attr("android:name") == "com.example.app.TamkGuardProvider" {
+			count++
+		}
+	}
+	if count != 3 {
+		t.Errorf("guard provider count after re-harden = %d, want 3", count)
+	}
+}
+
 func TestHardenManifestCleartextExceptionAndOldTarget(t *testing.T) {
 	root := manifestTree(t, `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
@@ -137,7 +246,7 @@ func TestHardenManifestCleartextExceptionAndOldTarget(t *testing.T) {
         <activity android:name=".MainActivity" android:exported="true" />
     </application>
 </manifest>`)
-	inject, warnings := hardenManifest(root, "com.example.app", false)
+	inject, warnings, _ := hardenManifest(root, "com.example.app", false)
 	app := root.child("application")
 	if app.attr("android:usesCleartextTraffic") != "true" {
 		t.Error("explicit cleartext exception must be kept")
@@ -158,7 +267,7 @@ func TestHardenManifestCleartextExceptionAndOldTarget(t *testing.T) {
 
 func TestHardenManifestDebug(t *testing.T) {
 	root := manifestTree(t, testManifest)
-	inject, _ := hardenManifest(root, "com.example.app", true)
+	inject, _, _ := hardenManifest(root, "com.example.app", true)
 	app := root.child("application")
 	if app.attr("android:debuggable") != "true" {
 		t.Error("debug build must be debuggable")
@@ -170,6 +279,9 @@ func TestHardenManifestDebug(t *testing.T) {
 		if child.Name == "provider" {
 			t.Error("debug build must not declare the signature guard")
 		}
+	}
+	if app.attr("android:name") != "" || app.attr("android:appComponentFactory") != "" {
+		t.Error("debug build must not declare the guard Application or factory")
 	}
 }
 
@@ -215,7 +327,7 @@ func TestGuardHashRoundTripAndMatch(t *testing.T) {
 
 func TestGuardSourceEmbedsEncodedHashOnly(t *testing.T) {
 	fp := "92994d1e7fd2975a413286a675483381bb59d41456c3a6abe944d0f2162efe7d"
-	src, err := guardSource("com.example.app", []string{fp})
+	src, err := guardSource("com.example.app", []string{fp}, guardPlan{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,14 +337,35 @@ func TestGuardSourceEmbedsEncodedHashOnly(t *testing.T) {
 	for _, want := range []string{
 		"package com.example.app",
 		"class TamkGuardProvider : ContentProvider()",
+		"class TamkGuardApplication : Application()",
+		"class TamkGuardFactory : android.app.AppComponentFactory()",
+		"override fun instantiateApplication",
+		"override fun instantiateActivity",
+		"override fun instantiateService",
+		"override fun instantiateReceiver",
+		"override fun instantiateProvider",
+		"override fun attachBaseContext",
+		"APK Sig Block 42",
+		"/proc/self/maps",
 		"GET_SIGNING_CERTIFICATES",
 		"FLAG_DEBUGGABLE",
 		"Process.killProcess",
+		"finishAndRemoveTask",
 		"intArrayOf(",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("guard source missing %q", want)
 		}
+	}
+	// A declared factory is wrapped by extending it, so library
+	// component instantiation keeps its behavior.
+	wrapped, err := guardSource("com.example.app", []string{fp},
+		guardPlan{declaredFactory: "androidx.core.app.CoreComponentFactory", customApplication: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(wrapped, "class TamkGuardFactory : androidx.core.app.CoreComponentFactory()") {
+		t.Error("guard factory must extend the declared factory")
 	}
 }
 

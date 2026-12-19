@@ -8,6 +8,26 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **Signature check at every startup layer**: the distribution
+  build now verifies the signing certificate at the earliest point
+  each Android version allows, so code added to a re-signed copy
+  does not run before the check stops the process. A generated
+  component factory (API 28+, wrapping any factory the project or
+  a library declares) verifies from the APK signing block before
+  the `Application` class loads and before any activity, service,
+  receiver or provider is created, in every process; a generated
+  `Application` verifies in `attachBaseContext` when the project
+  declares none of its own; and the guard provider now runs at the
+  maximum `initOrder` in the main process and every secondary
+  process the manifest uses, with tying providers clamped below
+  it. `android:zygotePreloadName` is removed with a warning
+  (preload code runs before any check is possible). A custom
+  `Application` is kept as declared and the build warns that below
+  API 28 its constructor and `attachBaseContext` run before the
+  provider layer. Still not DRM: removing the guard declarations
+  from a tampered APK remains possible. See
+  documentation/SECURITY_HARDENING.md.
+
 - **Named templates in `tamk create`** (`--template`): `simple`
   creates `notify`, an XML notification lab with a persisted
   light/dark theme (system by default) and every notification
