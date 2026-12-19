@@ -131,7 +131,7 @@ func ensureToolsResolved(
 	} else if len(downloads) == 0 {
 		question = "Install them now?"
 	}
-	switch strings.ToLower(strings.TrimSpace(ask(question, "y/N"))) {
+	switch strings.ToLower(strings.TrimSpace(askOrDefault(question, "y/N"))) {
 	case "y", "yes", "s", "sim":
 	default:
 		return fmt.Errorf("nothing was installed.\n%s", guidance)

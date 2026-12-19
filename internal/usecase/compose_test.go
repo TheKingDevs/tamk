@@ -92,24 +92,34 @@ func TestComposeCompilerPluginJar(t *testing.T) {
 	}
 }
 
-func TestPlatformZipForAPI(t *testing.T) {
+func TestStaticPlatformArchive(t *testing.T) {
 	cases := []struct {
-		api     int
-		zipName string
-		eff     int
+		sdk compileSDK
+		zip string
+		eff compileSDK
+		ok  bool
 	}{
-		{30, "", 30},
-		{31, "platform-31_r01.zip", 31},
-		{34, "platform-35_r02.zip", 35},
-		{35, "platform-35_r02.zip", 35},
-		{36, "platform-36_r02.zip", 36},
-		{37, "platform-37.0_r02.zip", 37},
+		{compileSDK{Major: 30}, "", compileSDK{Major: 30}, false},
+		{compileSDK{Major: 31}, "platform-31_r01.zip", compileSDK{Major: 31}, true},
+		{compileSDK{Major: 34}, "platform-35_r02.zip", compileSDK{Major: 35}, true},
+		{compileSDK{Major: 35}, "platform-35_r02.zip", compileSDK{Major: 35}, true},
+		{compileSDK{Major: 36}, "platform-36_r02.zip", compileSDK{Major: 36}, true},
 	}
 	for _, tc := range cases {
-		zipName, eff := platformZipForAPI(tc.api)
-		if zipName != tc.zipName || eff != tc.eff {
-			t.Errorf("platformZipForAPI(%d) = %q/%d, want %q/%d", tc.api, zipName, eff, tc.zipName, tc.eff)
+		zipName, eff, ok := staticPlatformArchive(tc.sdk)
+		if zipName != tc.zip || eff != tc.eff || ok != tc.ok {
+			t.Errorf("staticPlatformArchive(%s) = %q/%s/%v, want %q/%s/%v", tc.sdk, zipName, eff, ok, tc.zip, tc.eff, tc.ok)
 		}
+	}
+	// 37+ and any minor level resolve through the repository index,
+	// never a guessed archive name.
+	for _, sdk := range []compileSDK{{Major: 37}, {Major: 37, Minor: 1}, {Major: 36, Minor: 1}} {
+		if !needsIndexResolution(sdk) {
+			t.Errorf("needsIndexResolution(%s) = false, want true", sdk)
+		}
+	}
+	if needsIndexResolution(compileSDK{Major: 36}) {
+		t.Error("needsIndexResolution(36) = true, want false (static archive)")
 	}
 }
 
@@ -124,14 +134,17 @@ func TestSkipMavenCoordinate(t *testing.T) {
 
 func TestRequiredCompileSDK(t *testing.T) {
 	xml := &entity.Project{Type: entity.ProjectTypeUIAPK, TargetSDK: 36}
-	if got := requiredCompileSDK(xml, false); got != 36 {
-		t.Errorf("xml target 36 compile SDK = %d, want 36", got)
+	if got := requiredCompileSDK(xml, false); got != (compileSDK{Major: 36}) {
+		t.Errorf("xml target 36 compile SDK = %s, want 36", got)
 	}
 	if got := requiredCompileSDK(xml, true); got != composeCompileSDK {
-		t.Errorf("compose compile SDK = %d, want %d", got, composeCompileSDK)
+		t.Errorf("compose compile SDK = %s, want %s", got, composeCompileSDK)
+	}
+	if composeCompileSDK != (compileSDK{Major: 37, Minor: 1}) {
+		t.Errorf("composeCompileSDK = %s, want 37.1 (the level the pinned libraries declare)", composeCompileSDK)
 	}
 	legacy := &entity.Project{Type: entity.ProjectTypeUIAPK, TargetSDK: 30}
-	if got := requiredCompileSDK(legacy, false); got != 30 {
-		t.Errorf("legacy target 30 compile SDK = %d, want 30", got)
+	if got := requiredCompileSDK(legacy, false); got != (compileSDK{Major: 30}) {
+		t.Errorf("legacy target 30 compile SDK = %s, want 30", got)
 	}
 }

@@ -301,6 +301,8 @@ tamk/
 | `-p, --project <folder>` | Project folder for `build`/`dev`/`install` (name or path) |
 | `--password SENHA` | Keystore password (prompted if missing; no shorthand) |
 | `-V, --verbose` | Debug-level logging |
+| `--version` | Print version (root only; `tamk version` shows environment too) |
+| `--guardian` / `--optimize` / `--parallel` / `--debug` / `--target` | Build-only flags, on `tamk build` (not global) |
 
 ---
 

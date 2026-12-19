@@ -40,10 +40,14 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 
 	logger.Step(fmt.Sprintf("Compiling %s", filePath))
 
-	// Get kotlinc path
-	kotlincPath, err := uc.tools.KotlinCompiler(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("kotlinc not found: %w", err)
+	isJava := strings.HasSuffix(filePath, ".java")
+	kotlincPath := ""
+	if !isJava {
+		var err error
+		kotlincPath, err = uc.tools.KotlinCompiler(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("kotlinc not found: %w", err)
+		}
 	}
 
 	// Per-run temp directory: a fixed .tamk-run inside the project
@@ -64,16 +68,28 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		sdkPath = ""
 	}
 
-	// Compile Kotlin file
-	compileArgs := []string{
-		filePath,
-		"-d", tmpDir,
+	// Compile the source. Java goes through javac: kotlinc accepts
+	// .java files only alongside Kotlin sources and fails a lone
+	// Java file with javac's "no source files".
+	var compileCmd *exec.Cmd
+	if isJava {
+		javacPath := findJavac()
+		if javacPath == "" {
+			return nil, fmt.Errorf("javac not found: a JDK 21 is required to run Java files; install it and set JAVA_HOME or put javac on the PATH")
+		}
+		compileArgs := []string{"-d", tmpDir}
+		if sdkPath != "" {
+			compileArgs = append(compileArgs, "-cp", sdkPath)
+		}
+		compileArgs = append(compileArgs, filePath)
+		compileCmd = withJDKEnv(exec.CommandContext(ctx, javacPath, compileArgs...), uc.tools.ToolsDir())
+	} else {
+		compileArgs := []string{filePath, "-d", tmpDir}
+		if sdkPath != "" {
+			compileArgs = append(compileArgs, "-cp", sdkPath)
+		}
+		compileCmd = withJDKEnv(exec.CommandContext(ctx, kotlincPath, compileArgs...), uc.tools.ToolsDir())
 	}
-	if sdkPath != "" {
-		compileArgs = append(compileArgs, "-cp", sdkPath)
-	}
-
-	compileCmd := withJDKEnv(exec.CommandContext(ctx, kotlincPath, compileArgs...), uc.tools.ToolsDir())
 	output, err := compileCmd.CombinedOutput()
 	if err != nil {
 		if len(output) > 64*1024 {
@@ -92,24 +108,29 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 
 	logger.Step(fmt.Sprintf("Running %s", mainClass))
 
-	// Find kotlin runtime
-	kotlinPath := filepath.Dir(kotlincPath)
-	runtimeJar := uc.findKotlinRuntime(kotlinPath)
-
-	// Execute the compiled class
-	runArgs := []string{"-cp", tmpDir}
-	if runtimeJar != "" {
-		runArgs[1] = tmpDir + string(os.PathListSeparator) + runtimeJar
+	// Execute the compiled class: plain java for Java sources, the
+	// kotlin launcher (with the stdlib on the classpath) for Kotlin.
+	var runCmd *exec.Cmd
+	if isJava {
+		javaPath, err := tools.ResolveJava(uc.tools.ToolsDir())
+		if err != nil {
+			return nil, err
+		}
+		runCmd = withJDKEnv(exec.CommandContext(ctx, javaPath, "-cp", tmpDir, mainClass), uc.tools.ToolsDir())
+	} else {
+		runtimeJar := uc.findKotlinRuntime(filepath.Dir(kotlincPath))
+		classpath := tmpDir
+		if runtimeJar != "" {
+			classpath = tmpDir + string(os.PathListSeparator) + runtimeJar
+		}
+		// The kotlin launcher ships next to kotlinc; PATH may not
+		// have it when the compiler came from `tamk setup`.
+		kotlinBin := filepath.Join(filepath.Dir(kotlincPath), "kotlin")
+		if _, err := os.Stat(kotlinBin); err != nil {
+			kotlinBin = "kotlin"
+		}
+		runCmd = withJDKEnv(exec.CommandContext(ctx, kotlinBin, "-cp", classpath, mainClass), uc.tools.ToolsDir())
 	}
-	runArgs = append(runArgs, mainClass)
-
-	// The kotlin launcher ships next to kotlinc; PATH may not have it
-	// when the compiler came from `tamk setup`.
-	kotlinBin := filepath.Join(filepath.Dir(kotlincPath), "kotlin")
-	if _, err := os.Stat(kotlinBin); err != nil {
-		kotlinBin = "kotlin"
-	}
-	runCmd := withJDKEnv(exec.CommandContext(ctx, kotlinBin, runArgs...), uc.tools.ToolsDir())
 	runCmd.Stdout = os.Stdout
 	runCmd.Stderr = os.Stderr
 	runCmd.Stdin = os.Stdin

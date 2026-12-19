@@ -157,6 +157,15 @@ func defaultLibraryRegistry() (*LibraryRegistry, error) {
 	return parseRegistry(bundled.LibrariesJSON())
 }
 
+// paintLib colors a fragment only when stdout is a terminal:
+// piped or captured `tamk libs list` output stays plain text.
+func paintLib(code, text string) string {
+	if !logger.ColorEnabled() {
+		return text
+	}
+	return code + text + logger.AnsiReset
+}
+
 func (m *LibraryManager) ListLibraries() error {
 	if err := m.loadRegistry(); err != nil {
 		return err
@@ -189,15 +198,15 @@ func (m *LibraryManager) ListLibraries() error {
 		if catName == "" {
 			catName = cat
 		}
-		fmt.Printf("  \033[1;33m%s\033[0m\n", catName)
+		fmt.Printf("  %s\n", paintLib(logger.AnsiYellow+logger.AnsiBold, catName))
 		for _, e := range categories[cat] {
 			lib := e.lib
 			installed := m.isInstalled(lib.Artifact)
-			status := "\033[90m[not installed]\033[0m"
+			status := paintLib(logger.AnsiGray, "[not installed]")
 			if installed {
-				status = "\033[32m[installed]\033[0m"
+				status = paintLib(logger.AnsiGreen, "[installed]")
 			}
-			fmt.Printf("    \033[36m%-30s\033[0m %s %s\n", e.key, lib.Version, status)
+			fmt.Printf("    %s %s %s\n", paintLib(logger.AnsiCyan, fmt.Sprintf("%-30s", e.key)), lib.Version, status)
 			fmt.Printf("      %s\n", lib.Description)
 		}
 		fmt.Println()

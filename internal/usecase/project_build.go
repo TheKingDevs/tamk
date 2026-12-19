@@ -900,14 +900,14 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	}
 
 	// Libraries declare the compile SDK they need in AAR metadata
-	// (Compose: 37); the embedded android.jar is API 30, so a newer
-	// platform jar is downloaded and cached when required.
+	// (Compose: 37.1); the embedded android.jar is API 30, so a
+	// newer platform jar is downloaded and cached when required.
 	sdkPath, err := uc.tools.SDKJar()
 	if err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
-	if env.sdkAPI > 30 {
-		sdkPath, err = ensurePlatformJar(ctx, uc.cfg, env.sdkAPI)
+	if env.sdk.after(compileSDK{Major: 30}) {
+		sdkPath, err = ensurePlatformJar(ctx, uc.cfg, env.sdk)
 		if err != nil {
 			return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 		}

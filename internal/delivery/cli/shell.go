@@ -45,6 +45,7 @@ func newShellCmd(
 	return &cobra.Command{
 		Use:   "shell",
 		Short: "Start interactive development shell",
+		Args:  cobra.NoArgs,
 		Long:  `Open an interactive REPL session to create, build, and manage projects without leaving the shell.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s := &shellState{
@@ -300,7 +301,11 @@ func (s *shellState) doBuild(args []string) error {
 	}
 
 	if pwd == "" {
-		pwd = askSecret("Keystore password:")
+		var err error
+		pwd, err = askSecret("Keystore password:")
+		if err != nil {
+			return fmt.Errorf("keystore password required: enter it at the prompt, or pass --password")
+		}
 	}
 
 	result, err := s.buildUC.FullBuild(ctx, usecase.BuildInput{
@@ -335,7 +340,8 @@ func (s *shellState) doDev(args []string) error {
 
 	if stdinIsTerminal() {
 		s.devUC.SetPasswordPrompt(func() string {
-			return askSecret("Keystore password (once for this dev session, empty = preview only):")
+			pwd, _ := askSecret("Keystore password (once for this dev session, empty = preview only):")
+			return pwd
 		})
 	} else {
 		s.devUC.SetPasswordPrompt(nil)

@@ -30,10 +30,11 @@ import (
 //   - activity-compose 1.13.0 (latest stable) provides ComponentActivity
 //     and setContent; lifecycle 2.11.1 (latest stable) provides the
 //     runtime/viewmodel integration Compose expects.
-//   - These libraries declare minCompileSdk 37 and minSdk 24 in their
-//     AAR metadata, so Compose projects compile against a downloaded
-//     API 37 android.jar (cached under TAMK_HOME/cache/sdk) and the
-//     template starts at minSdk 24 / targetSdk 36.
+//   - These libraries declare minCompileSdk 37 with
+//     minCompileMinorSdk 1 (compile level 37.1) and minSdk 24 in
+//     their AAR metadata, so Compose projects compile against a
+//     downloaded 37.1 android.jar (cached under TAMK_HOME/cache/sdk)
+//     and the template starts at minSdk 24 / targetSdk 36.
 //   - The Compose compiler plugin ships inside the Kotlin distribution
 //     (lib/compose-compiler-plugin.jar, version-matched to kotlinc by
 //     construction), so no separate plugin artifact is downloaded and
@@ -42,6 +43,11 @@ import (
 //     androidx.compose.compiler.plugins.kotlin.
 //   - kotlin-stdlib comes from the compiler distribution (2.5.0),
 //     never from Maven, so the DEX carries exactly one stdlib.
+//
+// composeCompileSDK is the compile level the pinned Compose graph
+// declares in its AAR metadata (37.1, not 37.0).
+var composeCompileSDK = compileSDK{Major: 37, Minor: 1}
+
 const (
 	composeBOMVersion       = "2026.12.00"
 	composeVersion          = "1.13.1"
@@ -51,7 +57,6 @@ const (
 	coreKtxVersion          = "1.20.0"
 	composeMinSDK           = config.DefaultMinSDK
 	composeTargetSDK        = config.DefaultTargetSDK
-	composeCompileSDK       = 37
 	composeCompilerPluginID = "androidx.compose.compiler.plugins.kotlin"
 )
 
@@ -249,48 +254,44 @@ func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []reso
 	return nil
 }
 
-// platformZipForAPI maps a compile SDK level to the official platform
-// archive. Levels without a standalone archive compile against the
-// next published platform (compiling against a newer android.jar than
-// minCompileSdk is always safe; the reverse is not).
-func platformZipForAPI(api int) (zipName string, effectiveAPI int) {
-	switch {
-	case api <= 30:
-		return "", 30
-	case api == 31:
-		return "platform-31_r01.zip", 31
-	case api == 32:
-		return "platform-32_r01.zip", 32
-	case api <= 35:
-		return "platform-35_r02.zip", 35
-	case api == 36:
-		return "platform-36_r02.zip", 36
-	default:
-		return "platform-37.0_r02.zip", 37
-	}
-}
-
 // ensurePlatformJar returns an android.jar for the requested compile
 // SDK, downloading and caching the official platform archive on first
-// use. Only android.jar is extracted from the archive.
-func ensurePlatformJar(ctx context.Context, cfg *config.Config, api int) (string, error) {
-	zipName, effective := platformZipForAPI(api)
-	if zipName == "" {
-		return "", fmt.Errorf("no downloadable platform for API %d", api)
+// use. Only android.jar is extracted from the archive. The cache
+// directory carries the full level (android-37.1), so a minor bump
+// never reuses the previous minor's jar.
+func ensurePlatformJar(ctx context.Context, cfg *config.Config, sdk compileSDK) (string, error) {
+	var archive platformArchive
+	effective := sdk
+	if needsIndexResolution(sdk) {
+		resolved, err := resolvePlatformArchive(ctx, sdk)
+		if err != nil {
+			return "", err
+		}
+		archive = resolved
+	} else {
+		zipName, eff, ok := staticPlatformArchive(sdk)
+		if !ok {
+			return "", fmt.Errorf("no downloadable platform for API %s", sdk)
+		}
+		archive = platformArchive{ZipName: zipName}
+		effective = eff
 	}
-	dest := filepath.Join(cacheDir(cfg), "sdk", fmt.Sprintf("android-%d", effective), "android.jar")
+	dest := filepath.Join(cacheDir(cfg), "sdk", "android-"+effective.String(), "android.jar")
 	if fileExists(dest) {
 		return dest, nil
 	}
-	zipPath := filepath.Join(cacheDir(cfg), "sdk", zipName)
-	url := "https://dl.google.com/android/repository/" + zipName
-	err := progress.RunBytes(os.Stderr, fmt.Sprintf("Downloading Android platform %d (android.jar)", effective), func(report func(written, total int64)) error {
+	zipPath := filepath.Join(cacheDir(cfg), "sdk", archive.ZipName)
+	url := "https://dl.google.com/android/repository/" + archive.ZipName
+	err := progress.RunBytes(os.Stderr, fmt.Sprintf("Downloading Android platform %s (android.jar)", effective), func(report func(written, total int64)) error {
 		return download.ToFileWithProgress(ctx, url, zipPath, 512<<20, report)
 	})
 	if err != nil {
-		return "", fmt.Errorf("download Android platform %d: %w", effective, err)
+		return "", fmt.Errorf("download Android platform %s: %w", effective, err)
 	}
 	defer os.Remove(zipPath)
+	if err := verifyPlatformArchiveSHA1(zipPath, archive.SHA1); err != nil {
+		return "", err
+	}
 
 	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -331,7 +332,7 @@ func ensurePlatformJar(ctx context.Context, cfg *config.Config, api int) (string
 		}
 		return dest, nil
 	}
-	return "", fmt.Errorf("android.jar not found in platform archive %s", zipName)
+	return "", fmt.Errorf("android.jar not found in platform archive %s", archive.ZipName)
 }
 
 // composeCompilerPluginJar locates compose-compiler-plugin.jar inside

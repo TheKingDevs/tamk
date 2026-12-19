@@ -54,38 +54,58 @@ func stripANSI(s string) string {
 	return re.ReplaceAllString(s, "")
 }
 
-func readLine() string {
+// errInputClosed is returned when stdin ends (EOF, closed pipe, or
+// the context watcher closing it on Ctrl+C/SIGTERM) before a prompt
+// is answered. Prompts must fail with it instead of treating EOF as
+// an empty answer forever: the password loop spun at full CPU on a
+// closed stdin and ignored SIGTERM, because the signal context was
+// cancelled but nothing ever unblocked the read.
+var errInputClosed = fmt.Errorf("input closed before the question was answered")
+
+func readLine() (string, error) {
 	input, err := stdinReader.ReadString('\n')
 	if err != nil {
-		return ""
+		if input == "" {
+			return "", errInputClosed
+		}
+		// A final line without a trailing newline is still an answer.
+		return strings.TrimRight(input, "\n\r"), nil
 	}
-	return strings.TrimRight(input, "\n\r")
+	return strings.TrimRight(input, "\n\r"), nil
 }
 
-func ask(question, defaultVal string) string {
+func ask(question, defaultVal string) (string, error) {
 	if !logger.ColorEnabled() {
 		// Pipe, log, NO_COLOR or dumb terminal: plain prompt, no
 		// escape codes leaking into captured output.
 		_, _ = os.Stdout.WriteString("  " + question + " (" + defaultVal + ") ❯ ")
-		input := readLine()
-		if input == "" {
-			return defaultVal
-		}
-		return input
+	} else {
+		prompt := logger.AnsiCyan + logger.AnsiBold + question + logger.AnsiReset +
+			" " + logger.AnsiGray + "(" + defaultVal + ")" + logger.AnsiReset +
+			" " + logger.AnsiCyan + "❯" + logger.AnsiReset + " "
+		_, _ = os.Stdout.WriteString(clr + "  " + prompt)
 	}
-	prompt := logger.AnsiCyan + logger.AnsiBold + question + logger.AnsiReset +
-		" " + logger.AnsiGray + "(" + defaultVal + ")" + logger.AnsiReset +
-		" " + logger.AnsiCyan + "❯" + logger.AnsiReset + " "
-	_, _ = os.Stdout.WriteString(clr + "  " + prompt)
-
-	input := readLine()
+	input, err := readLine()
+	if err != nil {
+		return "", err
+	}
 	if input == "" {
-		return defaultVal
+		return defaultVal, nil
 	}
-	return input
+	return input, nil
 }
 
-func askSecret(question string) string {
+// askOrDefault is for consent prompts (install offers): a closed
+// stdin declines, exactly like answering with the default.
+func askOrDefault(question, defaultVal string) string {
+	answer, err := ask(question, defaultVal)
+	if err != nil {
+		return defaultVal
+	}
+	return answer
+}
+
+func askSecret(question string) (string, error) {
 	if !logger.ColorEnabled() {
 		_, _ = os.Stdout.WriteString("  " + question + " ❯ ")
 	} else {
@@ -101,11 +121,15 @@ func askSecret(question string) string {
 		secret, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Println()
 		if err == nil {
-			return strings.TrimSpace(string(secret))
+			return strings.TrimSpace(string(secret)), nil
 		}
+		return "", errInputClosed
 	}
-	input := readLine()
-	return strings.TrimSpace(input)
+	input, err := readLine()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(input), nil
 }
 
 func showBanner() {
@@ -361,8 +385,43 @@ func fieldError(message string) {
 }
 
 func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseCase) error {
+	// Ctrl+C/SIGTERM cancels ctx, but a blocked stdin read does not
+	// notice: close stdin so the current prompt fails and the wizard
+	// exits instead of ignoring the signal until Enter is pressed.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = os.Stdin.Close()
+		case <-done:
+		}
+	}()
+
 	// Stage 1: project details under the banner.
 	showBanner()
+
+	// Every prompt funnels through askQ: the first input error
+	// (EOF/closed stdin) sticks and is reported once, instead of
+	// each stage inventing defaults for answers nobody gave.
+	var inputErr error
+	askQ := func(question, defaultVal string) string {
+		if inputErr != nil {
+			return defaultVal
+		}
+		answer, err := ask(question, defaultVal)
+		if err != nil {
+			inputErr = err
+			return defaultVal
+		}
+		return answer
+	}
+	closed := func() error {
+		if inputErr != nil {
+			return fmt.Errorf("wizard cancelled: %w (run 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
+		}
+		return nil
+	}
 
 	var name, company, version, webURL, authReturnURL string
 	var projType entity.ProjectType
@@ -371,18 +430,21 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	iconLabel := ""
 	iconSource := ""
 
-	for {
-		name = ask("Project name", "MyApp")
+	for inputErr == nil {
+		name = askQ("Project name", "MyApp")
 		if _, err := valueobject.NewProjectName(name); err == nil {
 			break
 		}
 		fieldError("Invalid name. Use letters, numbers, hyphens.")
 	}
 
-	company = ask("Company", "Developer")
+	if err := closed(); err != nil {
+		return err
+	}
+	company = askQ("Company", "Developer")
 
-	for {
-		version = ask("Version (SEMVER)", "1.0.0")
+	for inputErr == nil {
+		version = askQ("Version (SEMVER)", "1.0.0")
 		if _, err := valueobject.ParseVersion(version); err == nil {
 			break
 		}
@@ -400,7 +462,13 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	fmt.Printf("  %s Universal WebApp (HTML/JS)\n", tint(logger.AnsiPurple, "[3]"))
 	fmt.Printf("    %s Hybrid WebView\n\n", tint(logger.AnsiGray, "└─"))
 
-	choice := ask("Engine (1-3)", "2")
+	if err := closed(); err != nil {
+		return err
+	}
+	choice := askQ("Engine (1-3)", "2")
+	if err := closed(); err != nil {
+		return err
+	}
 	switch strings.TrimSpace(choice) {
 	case "1":
 		projType = entity.ProjectTypeConsole
@@ -431,7 +499,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		fmt.Printf("  %s XML Layouts (standard)\n", tint(logger.AnsiCyan, "[1]"))
 		fmt.Printf("  %s Jetpack Compose\n\n", tint(logger.AnsiPurple, "[2]"))
 
-		fw := ask("Framework", "1")
+		fw := askQ("Framework", "1")
 		if strings.TrimSpace(fw) == "2" {
 			uiFw = entity.UIFrameworkCompose
 		} else {
@@ -447,11 +515,11 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		fmt.Printf("  %s Internal (assets/ folder)\n", tint(logger.AnsiCyan, "[1]"))
 		fmt.Printf("  %s External (Remote URL)\n\n", tint(logger.AnsiPurple, "[2]"))
 
-		mode := ask("Option", "1")
+		mode := askQ("Option", "1")
 		if strings.TrimSpace(mode) == "2" {
 			webMode = entity.WebContentExternal
-			for {
-				webURL = ask("App URL", "https://example.com")
+			for inputErr == nil {
+				webURL = askQ("App URL", "https://example.com")
 				if strings.HasPrefix(webURL, "http://") || strings.HasPrefix(webURL, "https://") {
 					break
 				}
@@ -461,8 +529,8 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 			// the user back into the app after a Google sign-in
 			// that ran in a Custom Tab. Empty skips it; it can be
 			// set later as auth_return_url in tamk.config.
-			for {
-				answer := ask("Sign-in return link (optional)", "skip")
+			for inputErr == nil {
+				answer := askQ("Sign-in return link (optional)", "skip")
 				if strings.TrimSpace(answer) == "" || strings.EqualFold(strings.TrimSpace(answer), "skip") {
 					break
 				}
@@ -475,12 +543,19 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 			}
 			// Stage 4: only the app icon question.
 			clearStage()
-			iconImage, iconLabel, iconSource = askWebAppIcon(ctx, webURL)
+			var iconErr error
+			iconImage, iconLabel, iconSource, iconErr = askWebAppIcon(ctx, webURL)
+			if iconErr != nil {
+				inputErr = iconErr
+			}
 		} else {
 			webMode = entity.WebContentInternal
 		}
 	}
 
+	if err := closed(); err != nil {
+		return err
+	}
 	pwd := password
 	if pwd == "" && (projType == entity.ProjectTypeWebApp || projType == entity.ProjectTypeUIAPK) {
 		// Stage: only the keystore password.
@@ -488,7 +563,11 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		stageTitle("⚠ SECURITY: Keystore password")
 		fmt.Println("    " + tint(logger.AnsiGray, "(minimum 6 characters)"))
 		for {
-			pwd = askSecret("Keystore password")
+			var err error
+			pwd, err = askSecret("Keystore password")
+			if err != nil {
+				return fmt.Errorf("wizard cancelled: %w (no project was created)", err)
+			}
 			if len(pwd) >= 6 {
 				break
 			}
@@ -532,7 +611,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 // The third return value is the icon origin recorded in
 // tamk.config ("site", "local" or "default"), so a later web_url
 // edit knows whether the launcher icon must follow the new site.
-func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string, string) {
+func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string, string, error) {
 	host := webURL
 	if parsed, err := url.Parse(webURL); err == nil && parsed.Host != "" {
 		host = parsed.Host
@@ -542,21 +621,29 @@ func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string, str
 	fmt.Printf("  %s Local image file\n", tint(logger.AnsiGreen, "[2]"))
 	fmt.Printf("  %s Default artwork\n\n", tint(logger.AnsiPurple, "[3]"))
 
-	switch strings.TrimSpace(ask("Icon (1-3)", "1")) {
+	choice, err := ask("Icon (1-3)", "1")
+	if err != nil {
+		return nil, "", "", err
+	}
+	switch strings.TrimSpace(choice) {
 	case "2":
 		for {
-			path := strings.TrimSpace(ask("Icon file (PNG/JPEG/WebP/ICO, empty = default)", ""))
+			answer, err := ask("Icon file (PNG/JPEG/WebP/ICO, empty = default)", "")
+			if err != nil {
+				return nil, "", "", err
+			}
+			path := strings.TrimSpace(answer)
 			if path == "" {
-				return nil, "", entity.IconSourceDefault
+				return nil, "", entity.IconSourceDefault, nil
 			}
 			img, err := loadLocalIcon(path)
 			if err == nil {
-				return img, "Local image", entity.IconSourceLocal
+				return img, "Local image", entity.IconSourceLocal, nil
 			}
 			fieldError(err.Error())
 		}
 	case "3":
-		return nil, "", entity.IconSourceDefault
+		return nil, "", entity.IconSourceDefault, nil
 	default:
 		fmt.Println("  Fetching site icon…")
 		img, _, err := usecase.FetchSiteIcon(ctx, webURL)
@@ -565,9 +652,9 @@ func askWebAppIcon(ctx context.Context, webURL string) (image.Image, string, str
 			fmt.Println("    " + tint(logger.AnsiGray, err.Error()))
 			// Recorded as "site" anyway: the first build retries
 			// the fetch once against the configured web_url.
-			return nil, "Default (site icon unavailable)", entity.IconSourceSite
+			return nil, "Default (site icon unavailable)", entity.IconSourceSite, nil
 		}
-		return img, "Site favicon", entity.IconSourceSite
+		return img, "Site favicon", entity.IconSourceSite, nil
 	}
 }
 
@@ -592,6 +679,18 @@ func loadLocalIcon(path string) (image.Image, error) {
 }
 
 func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, name, projTypeStr, version, company, webURL, webModeStr, framework, iconChoice, iconFile, authReturnURL string) error {
+	// Validate the free-form fields before anything with side
+	// effects or warnings: a rejected creation must not first claim
+	// a keystore was created with the default password.
+	if _, err := valueobject.NewProjectName(name); err != nil {
+		return err
+	}
+	if _, err := valueobject.ParseVersion(version); err != nil {
+		return err
+	}
+	if password != "" && len(password) < 6 {
+		return fmt.Errorf("keystore password too short (minimum 6 characters)")
+	}
 	var projType entity.ProjectType
 	switch projTypeStr {
 	case "console":
@@ -628,6 +727,9 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		return fmt.Errorf("the compose framework is only available for ui_apk projects")
 	}
 
+	if projType == entity.ProjectTypeWebApp && webMode == entity.WebContentExternal && webURL == "" {
+		return fmt.Errorf("external webapp projects require --url (e.g. --url https://example.com)")
+	}
 	if projType != entity.ProjectTypeWebApp {
 		webURL = ""
 		webMode = ""

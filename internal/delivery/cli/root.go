@@ -24,10 +24,6 @@ import (
 var (
 	verbose  bool
 	password string
-	guardian bool
-	optimize bool
-	debug    bool
-	parallel bool
 )
 
 func NewRootCmd() *cobra.Command {
@@ -55,6 +51,7 @@ func NewRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Use:           "tamk",
+		Version:       config.DisplayVersion(),
 		Short:         "Termux APK Manager Kit — build Android APKs from any platform",
 		Long:          `T.A.M.K (Termux APK Manager Kit) v` + config.DisplayVersion() + ` — Professional automation framework for native Android app development.`,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -73,10 +70,16 @@ func NewRootCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return flagErrorWithMigration(err)
 	})
-	cmd.PersistentFlags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
-	cmd.PersistentFlags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and obfuscated with R8")
-	cmd.PersistentFlags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
-	cmd.PersistentFlags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
+	// Build-only flags (--guardian/--optimize/--parallel/--debug)
+	// live on the build command itself, not here: as persistent
+	// flags they showed up in every command's help and were silently
+	// accepted (and ignored) by version, libs, setup and friends.
+	cmd.SetVersionTemplate("T.A.M.K v{{.Version}}\n")
+	cmd.SetHelpCommand(newHelpCmd())
+	// The default completion command accepts an unknown shell name
+	// and prints help with exit 0; ours validates like every other
+	// command group.
+	cmd.CompletionOptions.DisableDefaultCmd = true
 
 	cmd.AddCommand(newCreateCmd(createUC))
 	cmd.AddCommand(newBuildCmd(buildUC, projRepo))
@@ -88,6 +91,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newVersionCmd())
 	cmd.AddCommand(newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, runUC, projRepo))
 	cmd.AddCommand(newLibsCmd(cfg))
+	cmd.AddCommand(newCompletionCmd())
 
 	return cmd
 }
@@ -109,10 +113,22 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a new project",
-		Long:  `Create a new T.A.M.K project. Run without flags for interactive wizard.`,
+		Long: `Create a new T.A.M.K project. Run without flags for the interactive
+wizard, or pass --name and --type (plus any other create flag) for a
+non-interactive creation.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if name != "" && projType != "" && version != "" && company != "" {
+			if name != "" && projType != "" {
 				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, company, webURL, webMode, framework, icon, iconFile, authReturn)
+			}
+			// Any create flag without --name/--type is a script
+			// error, not a wizard invitation: silently dropping the
+			// flags the user typed and asking every question again
+			// (forever, on a closed stdin) is never what they meant.
+			for _, flag := range []string{"name", "type", "version", "company", "author", "url", "web-mode", "framework", "icon", "icon-file", "auth-return-url"} {
+				if cmd.Flags().Changed(flag) {
+					return fmt.Errorf("non-interactive create needs --name and --type (e.g. tamk create --name MyApp --type ui_apk); run plain 'tamk create' for the wizard")
+				}
 			}
 			return createProjectInteractive(cmd.Context(), uc)
 		},
@@ -138,6 +154,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectRepository) *cobra.Command {
 	var buildTarget string
 	var projectDir string
+	var guardian, optimize, parallel, debug bool
 
 	cmd := &cobra.Command{
 		Use:   "build",
@@ -149,6 +166,12 @@ is asked at a hidden prompt (or passed with --password).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			ctx := cmd.Context()
+			// Flag values validate before the project lookup: a
+			// mistyped --target must say so, not "no project found".
+			targets, err := parseBuildTargets(buildTarget)
+			if err != nil {
+				return fmt.Errorf("invalid build target %q: %w", buildTarget, err)
+			}
 			projPath, err := resolveProjectDir(projectDir, cwd)
 			if err != nil {
 				return err
@@ -157,11 +180,6 @@ is asked at a hidden prompt (or passed with --password).`,
 				if project.Type == entity.ProjectTypeConsole {
 					return fmt.Errorf("console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'")
 				}
-			}
-
-			targets, err := parseBuildTargets(buildTarget)
-			if err != nil {
-				return fmt.Errorf("invalid build target %q: %w", buildTarget, err)
 			}
 
 			// Tool preflight before the password prompt: missing
@@ -178,7 +196,11 @@ is asked at a hidden prompt (or passed with --password).`,
 
 			pwd := password
 			if pwd == "" {
-				pwd = askSecret("Keystore password:")
+				var err error
+				pwd, err = askSecret("Keystore password:")
+				if err != nil {
+					return fmt.Errorf("keystore password required: enter it at the prompt, or pass --password")
+				}
 			}
 
 			result, err := uc.FullBuild(ctx, usecase.BuildInput{
@@ -204,6 +226,9 @@ is asked at a hidden prompt (or passed with --password).`,
 	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder to build (folder name or path; default: current folder)")
 	cmd.Flags().StringVar(&buildTarget, "target", "apk", "Build target: apk, aab, or apk,aab")
 	cmd.Flags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
+	cmd.Flags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and obfuscated with R8")
+	cmd.Flags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
+	cmd.Flags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
 	return cmd
 }
 
@@ -253,7 +278,8 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 			// the dev session explains the preview-only mode.
 			if stdinIsTerminal() {
 				uc.SetPasswordPrompt(func() string {
-					return askSecret("Keystore password (once for this dev session, empty = preview only):")
+					pwd, _ := askSecret("Keystore password (once for this dev session, empty = preview only):")
+					return pwd
 				})
 			} else {
 				uc.SetPasswordPrompt(nil)
@@ -275,6 +301,7 @@ func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
 	return &cobra.Command{
 		Use:   "setup",
 		Short: "Install/download build tools, download SDK and generate debug keystore",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			// On an interactive Termux terminal, offer the pkg
@@ -367,6 +394,7 @@ func newUpdateCmd(uc *usecase.UpdateUseCase) *cobra.Command {
 	return &cobra.Command{
 		Use:   "update",
 		Short: "Check and install updates",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			info, err := uc.Check(cmd.Context())
 			if err != nil {
@@ -402,15 +430,17 @@ func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Show version information",
+		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			cfg := config.New()
 			// Logo only on a terminal; piped version output stays
 			// plain and stable. Help deliberately carries no art:
 			// it is reference text, often piped or captured.
-			fmt.Print(versionHeader(term.IsTerminal(int(os.Stdout.Fd())), termWidth(), currentBannerStyle(), config.DisplayVersion()))
-			fmt.Printf("T.A.M.K v%s\n", config.DisplayVersion())
-			fmt.Printf("Environment: %s\n", cfg.Env)
-			fmt.Printf("TAMK Home: %s\n", cfg.TAMKHome)
+			out := cmd.OutOrStdout()
+			fmt.Fprint(out, versionHeader(term.IsTerminal(int(os.Stdout.Fd())), termWidth(), currentBannerStyle(), config.DisplayVersion()))
+			fmt.Fprintf(out, "T.A.M.K v%s\n", config.DisplayVersion())
+			fmt.Fprintf(out, "Environment: %s\n", cfg.Env)
+			fmt.Fprintf(out, "TAMK Home: %s\n", cfg.TAMKHome)
 		},
 	}
 }
@@ -422,11 +452,16 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 		Use:   "libs",
 		Short: "Manage Android libraries",
 		Long:  `Download, install, and manage Android libraries (AndroidX, Jetpack, etc.)`,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmd.Help()
+		},
 	}
 
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List available libraries",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return libMgr.ListLibraries()
 		},
@@ -453,6 +488,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 	cpCmd := &cobra.Command{
 		Use:   "classpath",
 		Short: "Show library classpath",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cp, err := libMgr.GetClasspath()
 			if err != nil {
@@ -470,6 +506,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 	installedCmd := &cobra.Command{
 		Use:   "installed",
 		Short: "List installed libraries",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			libs := libMgr.GetInstalledLibraries()
 			if len(libs) == 0 {
