@@ -116,7 +116,7 @@ func (m *embeddedToolManager) downloadAAPT2() error {
 		return nil
 	}
 
-	data, err := downloadFile("aapt2", aapt2DownloadURL)
+	data, err := downloadFile("build tools", aapt2DownloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download aapt2: %w", err)
 	}
@@ -154,7 +154,7 @@ func (m *embeddedToolManager) downloadZipalign() error {
 		return nil
 	}
 
-	data, err := downloadFile("zipalign", zipalignDownloadURL)
+	data, err := downloadFile("build tools", zipalignDownloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download zipalign: %w", err)
 	}
@@ -230,7 +230,7 @@ func (m *embeddedToolManager) downloadBundletool() error {
 		return nil
 	}
 
-	data, err := downloadFile("bundletool", bundletoolDownloadURL)
+	data, err := downloadFile("app bundle support", bundletoolDownloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download bundletool: %w", err)
 	}

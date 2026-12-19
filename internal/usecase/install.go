@@ -115,24 +115,30 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 			}
 		}()
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			logger.Error(fmt.Sprintf("Install server error: %v", err))
+			logger.Error(fmt.Sprintf("The install server stopped: %v", err))
 		}
 	}()
 
 	fmt.Println()
-	fmt.Printf("  \033[1;36m📦 APK:\033[0m        %s\n", apkPath)
-	fmt.Printf("  \033[1;36m🌐 URL:\033[0m         %s\n", url)
+	if logger.ColorEnabled() {
+		fmt.Printf("  %sApp:%s %s\n", logger.AnsiBold+logger.AnsiCyan, logger.AnsiReset, apkPath)
+		fmt.Printf("  %sURL:%s %s\n", logger.AnsiBold+logger.AnsiCyan, logger.AnsiReset, url)
+	} else {
+		fmt.Printf("  App: %s\n", apkPath)
+		fmt.Printf("  URL: %s\n", url)
+	}
 	fmt.Println()
-	fmt.Println("  \033[1;33mScan the QR code below with your phone\033[0m")
-	fmt.Println("  \033[1;33mto download and install the APK.\033[0m")
+	fmt.Println("  Scan the QR code below with your phone")
+	fmt.Println("  to download and install the app.")
 	fmt.Println()
 
 	if err := qrcode.PrintTerminal(url); err != nil {
-		logger.Warn(fmt.Sprintf("QR code display failed: %v", err))
+		logger.Warn("The QR code could not be shown; open the URL above on your phone")
+		logger.Debug(fmt.Sprintf("QR code display failed: %v", err))
 	}
 
 	fmt.Println()
-	fmt.Println("  \033[90mPress Ctrl+C to stop the server.\033[0m")
+	fmt.Println("  Press Ctrl+C to stop.")
 	fmt.Println()
 
 	return &InstallOutput{

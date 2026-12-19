@@ -15,6 +15,7 @@ import (
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/download"
+	"github.com/TheKingDevs/tamk/pkg/logger"
 	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
@@ -72,7 +73,7 @@ func buildToolsPlan(goos, goarch string, termux bool) (url string, jarsOnly bool
 	case "darwin":
 		return "https://dl.google.com/android/repository/build-tools_r" + buildToolsArchiveVersion() + "_macosx.zip", false, nil
 	default:
-		return "", false, fmt.Errorf("automatic tool download is not available on %s: install aapt2, apksigner, zipalign, d8 and kotlinc and put them on the PATH", goos)
+		return "", false, fmt.Errorf("automatic tool download is not available on %s: install the Android build tools and the Kotlin compiler and put them on the PATH", goos)
 	}
 }
 
@@ -170,10 +171,8 @@ func (m *systemToolManager) downloadBuildTools(ctx context.Context, jarsOnly boo
 	if err != nil {
 		return err
 	}
-	label := "Downloading Android build-tools " + buildToolsVersion
-	if jarsOnly {
-		label = "Downloading apksigner/d8/r8 jars (build-tools " + buildToolsVersion + ")"
-	}
+	label := "Downloading build tools"
+	logger.Debug("Downloading Android build-tools " + buildToolsVersion)
 	files := buildToolsFiles
 	if jarsOnly {
 		files = buildToolsJarFiles
@@ -181,7 +180,7 @@ func (m *systemToolManager) downloadBuildTools(ctx context.Context, jarsOnly boo
 	return progress.RunBytes(os.Stderr, label, func(report func(written, total int64)) error {
 		zipPath, err := m.fetchToTemp(ctx, url, report)
 		if err != nil {
-			return fmt.Errorf("download build-tools: %w", err)
+			return fmt.Errorf("download build tools: %w", err)
 		}
 		defer func() { _ = os.Remove(zipPath) }()
 
@@ -194,10 +193,10 @@ func (m *systemToolManager) downloadBuildTools(ctx context.Context, jarsOnly boo
 }
 
 func (m *systemToolManager) downloadKotlinCompiler(ctx context.Context) error {
-	return progress.RunBytes(os.Stderr, "Downloading Kotlin compiler "+kotlinVersion, func(report func(written, total int64)) error {
+	return progress.RunBytes(os.Stderr, "Downloading the code compiler", func(report func(written, total int64)) error {
 		zipPath, err := m.fetchToTemp(ctx, kotlinDownloadURL, report)
 		if err != nil {
-			return fmt.Errorf("download Kotlin compiler: %w", err)
+			return fmt.Errorf("download the code compiler: %w", err)
 		}
 		defer func() { _ = os.Remove(zipPath) }()
 
@@ -210,9 +209,9 @@ func (m *systemToolManager) downloadKotlinCompiler(ctx context.Context) error {
 
 func (m *systemToolManager) downloadBundletool(ctx context.Context) error {
 	dest := filepath.Join(m.toolsDir, "bundletool.jar")
-	return progress.RunBytes(os.Stderr, "Downloading bundletool "+bundletoolVersion, func(report func(written, total int64)) error {
+	return progress.RunBytes(os.Stderr, "Downloading app bundle support", func(report func(written, total int64)) error {
 		if err := download.ToFileWithProgress(ctx, bundletoolDownloadURL, dest, 256<<20, report); err != nil {
-			return fmt.Errorf("download bundletool: %w", err)
+			return fmt.Errorf("download app bundle support: %w", err)
 		}
 		return nil
 	})

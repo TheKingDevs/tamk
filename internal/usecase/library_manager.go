@@ -124,7 +124,7 @@ func (m *LibraryManager) loadRegistry() error {
 		if err != nil {
 			return fmt.Errorf("library catalog override %s is invalid: %w (fix it, or delete the file to use the catalog embedded in this binary)", registryPath, err)
 		}
-		logger.Info(fmt.Sprintf("Using library catalog override %s (delete it to use the catalog embedded in this binary)", registryPath))
+		logger.Debug(fmt.Sprintf("Using library catalog override %s (delete it to use the catalog embedded in this binary)", registryPath))
 		m.registry = registry
 		return nil
 	case os.IsNotExist(err):
@@ -293,7 +293,8 @@ func (m *LibraryManager) installLibrary(ctx context.Context, artifact string, vi
 
 	jarPath := filepath.Join(installDir, lib.Jar)
 	if _, err := os.Stat(jarPath); err == nil {
-		logger.Info(fmt.Sprintf("Library already installed at %s", jarPath))
+		logger.Info("Library already installed")
+		logger.Debug(fmt.Sprintf("Library already installed at %s", jarPath))
 		return nil
 	}
 

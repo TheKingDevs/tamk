@@ -52,6 +52,13 @@ func SetOutput(w io.Writer) {
 	slog.SetDefault(slog.New(handler))
 }
 
+// Verbose reports whether detailed (debug) logging is on, via
+// -V/--verbose. Normal output stays clean and human; tool names,
+// versions, paths and other backstage detail belong behind it.
+func Verbose() bool {
+	return programLevel.Level() <= slog.LevelDebug
+}
+
 func SetLevel(level string) {
 	switch level {
 	case "DEBUG":

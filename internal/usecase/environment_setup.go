@@ -54,8 +54,8 @@ const sdkURL = "https://dl.google.com/android/repository/platform-30_r03.zip"
 const sdkZipName = "platform-30_r03.zip"
 
 func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
-	logger.Info("Setting up TAMK environment...")
-	logger.Info(fmt.Sprintf("Detected environment: %s", uc.cfg.Env))
+	logger.Step("Preparing everything you need...")
+	logger.Debug(fmt.Sprintf("Detected environment: %s", uc.cfg.Env))
 
 	// Keystore preflight before any download: setup generates a debug
 	// keystore at the end, and a missing JDK must surface now with
@@ -71,38 +71,39 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 	}
 
 	// Extract embedded tools
-	logger.Step("Extracting embedded tools...")
+	logger.Debug("Extracting embedded tools...")
 	toolMgr := tools.New(tools.Config{
 		DevDir:   uc.cfg.DevDir,
 		SDKPath:  uc.cfg.SDKPath,
 		ToolsDir: uc.cfg.ToolsDir,
 	})
-	logger.Info(fmt.Sprintf("Tools dir: %s", toolMgr.ToolsDir()))
+	logger.Debug(fmt.Sprintf("Tools dir: %s", toolMgr.ToolsDir()))
 	// Downloading the build tools is the point of setup on a clean
 	// machine; a failure here must not end in a false "setup complete".
 	toolsErr := toolMgr.Setup()
 	if toolsErr != nil {
-		logger.Warn(fmt.Sprintf("Build tools incomplete: %v", toolsErr))
+		logger.Warn(fmt.Sprintf("Some build tools are still missing: %v", toolsErr))
 	} else {
-		logger.Success(fmt.Sprintf("Build tools ready in %s", config.DisplayPath(toolMgr.ToolsDir())))
+		logger.Success("Build tools ready")
+		logger.Debug(fmt.Sprintf("Build tools ready in %s", config.DisplayPath(toolMgr.ToolsDir())))
 	}
 
 	if err := uc.downloadSDK(ctx); err != nil {
-		return fmt.Errorf("failed to download SDK: %w", err)
+		return fmt.Errorf("failed to download the Android platform: %w", err)
 	}
 
 	if err := uc.generateDebugKeystore(ctx); err != nil {
-		return fmt.Errorf("failed to generate debug keystore: %w", err)
+		return fmt.Errorf("failed to create the debug signing key: %w", err)
 	}
 
-	logger.Info(fmt.Sprintf("SDK path: %s", uc.cfg.SDKPath))
-	logger.Info(fmt.Sprintf("Keystore path: %s", uc.cfg.Keystore))
-	logger.Info(fmt.Sprintf("Tools dir: %s", toolMgr.ToolsDir()))
+	logger.Debug(fmt.Sprintf("SDK path: %s", uc.cfg.SDKPath))
+	logger.Debug(fmt.Sprintf("Keystore path: %s", uc.cfg.Keystore))
+	logger.Debug(fmt.Sprintf("Tools dir: %s", toolMgr.ToolsDir()))
 
 	if toolsErr != nil {
 		return fmt.Errorf("setup incomplete: %w", toolsErr)
 	}
-	logger.Success("Environment setup complete")
+	logger.Success("Everything is ready")
 	return nil
 }
 
@@ -110,24 +111,25 @@ func (uc *SetupEnvironmentUseCase) VerifyEnvironment() bool {
 	allGood := true
 
 	if _, err := os.Stat(uc.cfg.SDKPath); os.IsNotExist(err) {
-		logger.Warn("SDK not found (run 'tamk setup')")
+		logger.Warn("Android platform not found (run 'tamk setup')")
 		allGood = false
 	} else {
-		logger.Info("SDK found")
+		logger.Info("Android platform ready")
 	}
 
 	if _, err := os.Stat(uc.cfg.Keystore); os.IsNotExist(err) {
-		logger.Warn("Keystore not found (run 'tamk setup')")
+		logger.Warn("Debug signing key not found (run 'tamk setup')")
 		allGood = false
 	} else {
-		logger.Info("Keystore found")
+		logger.Info("Debug signing key ready")
 	}
 
 	if missing := uc.MissingSetupTools(context.Background()); len(missing) > 0 {
 		logger.Warn(tools.MissingGuidance(missing))
 		allGood = false
 	} else {
-		logger.Info("Build tools found: " + strings.Join(setupToolNames, ", "))
+		logger.Info("Build tools ready")
+		logger.Debug("Build tools found: " + strings.Join(setupToolNames, ", "))
 	}
 
 	return allGood
@@ -148,25 +150,25 @@ func (uc *SetupEnvironmentUseCase) ensureDirectories() error {
 
 func (uc *SetupEnvironmentUseCase) downloadSDK(ctx context.Context) error {
 	if _, err := os.Stat(uc.cfg.SDKPath); err == nil {
-		logger.Info("SDK already exists, skipping download")
+		logger.Info("Android platform already downloaded")
 		return nil
 	}
 
 	zipPath := filepath.Join(filepath.Dir(uc.cfg.SDKPath), sdkZipName)
-	err := progress.RunBytes(os.Stderr, "Downloading Android SDK", func(report func(written, total int64)) error {
+	err := progress.RunBytes(os.Stderr, "Downloading the Android platform", func(report func(written, total int64)) error {
 		return download.ToFileWithProgress(ctx, sdkURL, zipPath, 512<<20, report)
 	})
 	if err != nil {
-		return fmt.Errorf("failed to download SDK: %w", err)
+		return fmt.Errorf("failed to download the Android platform: %w", err)
 	}
 	defer os.Remove(zipPath)
 
 	// Extract only android.jar, in-process: no external unzip, no
 	// zip-slip surface, and nothing else from the archive hits the disk.
-	logger.Info("Extracting SDK...")
+	logger.Step("Preparing the Android platform...")
 	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return fmt.Errorf("failed to open SDK zip: %w", err)
+		return fmt.Errorf("failed to open the Android platform archive: %w", err)
 	}
 	defer reader.Close()
 
@@ -198,19 +200,19 @@ func (uc *SetupEnvironmentUseCase) downloadSDK(ctx context.Context) error {
 			os.Remove(tmp.Name())
 			return err
 		}
-		logger.Success("SDK downloaded and extracted")
+		logger.Success("Android platform ready")
 		return nil
 	}
-	return fmt.Errorf("android.jar not found in SDK archive")
+	return fmt.Errorf("the Android platform archive did not contain what tamk needs")
 }
 
 func (uc *SetupEnvironmentUseCase) generateDebugKeystore(ctx context.Context) error {
 	if _, err := os.Stat(uc.cfg.Keystore); err == nil {
-		logger.Info("Debug keystore already exists")
+		logger.Info("Debug signing key already exists")
 		return nil
 	}
 
-	logger.Info("Generating debug keystore...")
+	logger.Step("Creating the debug signing key...")
 
 	ksDir := filepath.Dir(uc.cfg.Keystore)
 	if err := os.MkdirAll(ksDir, 0o700); err != nil {
@@ -238,13 +240,13 @@ func (uc *SetupEnvironmentUseCase) generateDebugKeystore(ctx context.Context) er
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("keytool failed: %w", err)
+		return fmt.Errorf("creating the debug signing key failed: %w", err)
 	}
 
 	if err := os.Chmod(uc.cfg.Keystore, 0o600); err != nil {
-		return fmt.Errorf("failed to set keystore permissions: %w", err)
+		return fmt.Errorf("failed to protect the debug signing key file: %w", err)
 	}
 
-	logger.Success("Debug keystore generated")
+	logger.Success("Debug signing key created")
 	return nil
 }

@@ -73,7 +73,7 @@ func TestBuildError(t *testing.T) {
 		Err:   inner,
 	}
 
-	if be.Error() != "build failed at phase kotlin_compile: kotlinc failed" {
+	if be.Error() != "build failed while compiling code: kotlinc failed" {
 		t.Errorf("BuildError.Error() = %q", be.Error())
 	}
 

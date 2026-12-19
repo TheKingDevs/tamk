@@ -55,14 +55,12 @@ func renderMissingToolsBlock(missing []tools.MissingTool, width int) string {
 	b.WriteString("\n")
 	switch {
 	case len(packages) > 0 && len(downloads) > 0:
-		wrap(&b, "The native tools come from Termux packages — the official "+
-			"desktop binaries cannot run here. The rest are multi-platform "+
-			"jars tamk downloads, pinned, from their official sources.")
+		wrap(&b, "Some come from Termux packages and the rest tamk "+
+			"downloads for you, in the versions it was tested with.")
 	case len(packages) > 0:
-		wrap(&b, "These come from Termux packages — the official desktop "+
-			"binaries cannot run here.")
+		wrap(&b, "These come from Termux packages.")
 	default:
-		wrap(&b, "tamk can download them, pinned, from their official sources.")
+		wrap(&b, "tamk can download them for you, in the versions it was tested with.")
 	}
 	if len(packages) > 0 {
 		b.WriteString("\n")

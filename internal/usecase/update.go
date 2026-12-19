@@ -141,7 +141,7 @@ func (uc *UpdateUseCase) Install(ctx context.Context, info *entity.UpdateInfo) e
 
 func (uc *UpdateUseCase) verifyChecksum(ctx context.Context, info *entity.UpdateInfo, staging string) error {
 	if info.ChecksumURL == "" {
-		logger.Warn("This release publishes no SHA256SUMS.txt; relying on HTTPS and the staged version check")
+		logger.Warn("This release has no checksum file; relying on the secure connection and the version check")
 		return nil
 	}
 	sums, err := uc.updateRepo.FetchText(ctx, info.ChecksumURL)

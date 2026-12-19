@@ -21,18 +21,30 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   the metadata available on the managed path; Termux keeps its
   native `aapt2`/`aapt` packages and only the jars update.
 
-- **Build log names the resolved tool versions**: one line at the
-  start of every build with kotlinc, aapt2, R8/D8, apksigner,
-  zipalign and JDK versions and their origin (managed pin vs PATH),
-  so a build is reproducible from its log. apksigner jar runs also
-  cap JIT tiering (`-XX:TieredStopAtLevel=1`, ~0.8s measured on
-  sign); long-running R8/D8 keep the full JIT.
+- **Clean build log, detail behind `-V`/`--verbose`**: the normal
+  log shows only the human stages (preparing, compiling code,
+  optimizing and protecting code, packaging, signing, ready with a
+  short path, real elapsed time on the long stages) and never names
+  the internal tools. Tool names, versions and origins, paths and
+  the other backstage detail are debug-only, shown with
+  `-V`/`--verbose`, so a verbose log still reproduces which tools
+  ran. The same discipline covers setup, dev rebuilds and install.
+  apksigner jar runs also cap JIT tiering
+  (`-XX:TieredStopAtLevel=1`, ~0.8s measured on sign); long-running
+  R8/D8 keep the full JIT.
+
+- **Masked keystore password prompt**: every password prompt
+  (create, build, dev, shell) now shows one asterisk per character
+  typed, backspace erases it, pasted text works and Ctrl+C cancels
+  cleanly with the terminal restored. The password itself is never
+  echoed; without a terminal the previous plain-line behavior is
+  unchanged.
 
 - **`-p`/`--project` selects the project folder**: `tamk build -p
   MyApp`, `tamk dev -p MyApp` and `tamk install -p MyApp` work
   from outside the project, with a folder name, a relative path or
   an absolute path. `-p` used to be the keystore password
-  shorthand; the password now comes from the hidden prompt, or
+  shorthand; the password now comes from the masked prompt, or
   from the long `--password` flag for scripts. Using the old form
   (`tamk build -p <password>`) fails with a note explaining the
   change, without echoing the value back.

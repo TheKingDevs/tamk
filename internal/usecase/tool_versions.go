@@ -100,7 +100,9 @@ func probeR8(ctx context.Context, r8Tool, probePath string) (version string, met
 }
 
 // logToolVersions probes every resolved tool in parallel, logs the
-// one-line summary and reports whether R8 can emit build metadata.
+// one-line summary at debug level (tool names and versions are
+// backstage detail, shown only with -V/--verbose) and reports
+// whether R8 can emit build metadata.
 func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved buildTools, debug bool, probePath string) bool {
 	type entry struct {
 		label string
@@ -163,7 +165,7 @@ func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved bui
 		}
 		parts[i] = fmt.Sprintf("%s %s (%s)", e.label, versions[i], origin)
 	}
-	logger.Info("Tools: " + strings.Join(parts, " · "))
+	logger.Debug("Tools: " + strings.Join(parts, " · "))
 	return r8Metadata
 }
 

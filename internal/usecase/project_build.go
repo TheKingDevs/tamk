@@ -204,7 +204,7 @@ func dexInputJars(installed []string, kotlincPath string) ([]string, error) {
 	}
 	stdlib := kotlinStdlibJar(kotlincPath)
 	if stdlib == "" {
-		return nil, fmt.Errorf("kotlin-stdlib.jar not found next to kotlinc (%s); the APK would crash on launch without it — reinstall the Kotlin compiler with 'tamk setup'", kotlincPath)
+		return nil, fmt.Errorf("the Kotlin standard library was not found next to the compiler (%s); the app would crash on launch without it — run 'tamk setup' to repair the build tools", kotlincPath)
 	}
 	return append(jars, stdlib), nil
 }
@@ -597,18 +597,18 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 				p := filepath.Join(input.ProjectPath, apkFilename(project, envName))
 				if _, err := os.Stat(p); err != nil {
 					allExist = false
-					logger.Warn(fmt.Sprintf("APK missing: %s, forcing rebuild", p))
+					logger.Warn(fmt.Sprintf("The previous APK (%s) is missing, building it again", config.DisplayPath(p)))
 				}
 			case entity.BuildTargetAAB:
 				p := filepath.Join(input.ProjectPath, aabFilename(project, envName))
 				if _, err := os.Stat(p); err != nil {
 					allExist = false
-					logger.Warn(fmt.Sprintf("AAB missing: %s, forcing rebuild", p))
+					logger.Warn(fmt.Sprintf("The previous app bundle (%s) is missing, building it again", config.DisplayPath(p)))
 				}
 			}
 		}
 		if allExist {
-			logger.Info("Nothing changed, skipping build")
+			logger.Info("Nothing changed: your app is already up to date")
 			result := &entity.BuildResult{Success: true}
 			for _, t := range targets {
 				switch t {
@@ -625,7 +625,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	// Apply Guardian security if enabled
 	if input.Guardian {
 		project.Security = entity.SecurityConfigForLevel(entity.SecurityLevelStandard)
-		logger.Step("Applying Guardian security protection...")
+		logger.Step("Applying extra protection...")
 
 		// WebApp local assets are encrypted by the release
 		// pipeline itself (see webapp_runtime.go), with runtime
@@ -633,11 +633,11 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 		// destroy the project sources and the app could not read
 		// them back, so it no longer applies to WebApps.
 		if project.Type == entity.ProjectTypeWebApp {
-			logger.Info("WebApp local assets are encrypted by the distribution build; Guardian asset encryption skipped")
+			logger.Debug("WebApp local assets are encrypted by the distribution build; Guardian asset encryption skipped")
 		} else {
 			encryptor := &AssetEncryptor{}
 			if err := encryptor.EncryptAssets(input.ProjectPath, input.Password); err != nil {
-				logger.Warn(fmt.Sprintf("Asset encryption failed: %v", err))
+				logger.Warn(fmt.Sprintf("Could not protect the app files: %v", err))
 			}
 		}
 	}
@@ -657,7 +657,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	result := uc.executeBuild(ctx, project, input, env, fingerprints)
 	if result.Success {
 		if err := uc.buildRepo.SaveCache(ctx, input.ProjectPath, &entity.BuildCache{Hash: currentHash}); err != nil {
-			logger.Warn(fmt.Sprintf("Failed to save build cache: %v", err))
+			logger.Debug(fmt.Sprintf("Failed to save build cache: %v", err))
 		}
 	}
 
@@ -696,7 +696,7 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	}
 	apksignerPath, err := uc.tools.ApkSigner(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("apksigner not available: %w", err)
+		return nil, fmt.Errorf("the signing tool is not available, run 'tamk setup': %w", err)
 	}
 
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
@@ -759,7 +759,7 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 			signInput = aligned
 			defer os.Remove(aligned)
 		} else {
-			logger.Debug(fmt.Sprintf("zipalign dev APK failed, signing unaligned: %s", string(out)))
+			logger.Debug(fmt.Sprintf("aligning the dev APK failed, signing unaligned: %s", string(out)))
 		}
 	}
 
@@ -780,7 +780,7 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 		return nil, fmt.Errorf("failed to finalize signed APK: %w", err)
 	}
 
-	logger.Info("Incremental assets build complete")
+	logger.Debug("Incremental assets build complete")
 	return &entity.BuildResult{Success: true, APKPath: devAPK}, nil
 }
 
@@ -859,9 +859,10 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	resZip := filepath.Join(projPath, "res.zip")
 
 	if input.Debug {
-		logger.Warn("Debug build: debuggable and unobfuscated, for your own device only — never distribute it")
+		logger.Warn("Debug build: for your own device only — never distribute it")
 	} else {
-		logger.Step("Distribution build: R8 full-mode obfuscation, resource shrinking and signature check")
+		logger.Step("Building the release version of your app...")
+		logger.Debug("Distribution build: R8 full-mode obfuscation, resource shrinking and signature check")
 	}
 
 	// Determine targets
@@ -938,9 +939,10 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
 
-	// One line with the resolved tool versions and origins: the
-	// same sources produce different DEX under different R8
-	// versions, and the log must say which tools actually ran.
+	// Probe the resolved tool versions and origins: the same
+	// sources produce different DEX under different R8 versions.
+	// The detail is debug-only; the normal log stays clean, with
+	// one plain warning when a tool is older than supported.
 	r8MetadataSupported := uc.logToolVersions(ctx, tools, input.Debug,
 		filepath.Join(scratch, "r8-metadata-probe.json"))
 
@@ -961,7 +963,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	// encrypted local assets in release). None reads another's
 	// output; linking below is the first join point. Errors keep
 	// the serial precedence: app resources, staging, libraries.
-	logger.Step("Compiling resources (AAPT2)...")
+	logger.Step("Preparing resources...")
 	var staged *stagedWebApp
 	var libResZips []string
 	stageErrs := make([]error, 3)
@@ -991,7 +993,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		kotlinDir = staged.kotlinDir
 		assetsDir = staged.assetsDir
 		if staged.encrypted {
-			logger.Step("Local web assets encrypted (AES-256-GCM, opaque names); --debug keeps them readable")
+			logger.Debug("Local web assets encrypted (AES-256-GCM, opaque names); --debug keeps them readable")
 		}
 	}
 
@@ -1015,7 +1017,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		if r8MetadataSupported {
 			plan.r8MetadataPath = filepath.Join(scratch, "r8.json")
 		} else {
-			logger.Warn("The resolved R8 does not support build metadata, so the AAB will not carry r8.json optimization stats; run 'tamk setup' to update the managed build tools")
+			logger.Warn("The app bundle will not include the optimization report the store reads; run 'tamk setup' to update the build tools")
 		}
 	}
 	manifestTree, err := env.mergedManifestTree(projPath)
@@ -1092,7 +1094,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	os.RemoveAll(scratch)
 
 	if !input.Debug {
-		logger.Info(fmt.Sprintf("Mapping files (keep them with this release, never ship them): %s", config.DisplayPath(mappingDir(projPath))))
+		logger.Info(fmt.Sprintf("Keep the mapping files with this release and never put them in the app: %s", config.DisplayPath(mappingDir(projPath))))
 	}
 	if result.APKPath != "" {
 		logger.Success(fmt.Sprintf("APK ready: %s", config.DisplayPath(result.APKPath)))
@@ -1111,7 +1113,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 // (type/name#no_collapse). Works on binary APK and proto (AAB)
 // packages alike.
 func (uc *BuildProjectUseCase) optimizeResources(ctx context.Context, tools buildTools, projPath, inPath, outPath string) error {
-	logger.Step("Optimizing resources (AAPT2)...")
+	logger.Debug("Optimizing resources (AAPT2)...")
 	if err := os.MkdirAll(mappingDir(projPath), 0o755); err != nil {
 		return err
 	}
@@ -1143,7 +1145,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 
 	zipalignPath := tools.zipalign
 
-	logger.Step("Linking resources (AAPT2)...")
+	logger.Debug("Linking resources (AAPT2)...")
 	genDir := filepath.Join(projPath, "gen")
 	if err := os.MkdirAll(genDir, 0o755); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
@@ -1170,15 +1172,16 @@ func (uc *BuildProjectUseCase) buildAPK(
 	if !r.Success {
 		return r
 	}
+	logger.Step("Packaging the app...")
 	if !input.Debug {
-		logger.Step("Converting shrunk resources to binary format (AAPT2)...")
+		logger.Debug("Converting shrunk resources to binary format (AAPT2)...")
 		if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, "convert",
 			"--output-format", "binary", "-o", apkPath, shrunkPath)); err != nil {
 			return failedResult(entity.BuildPhaseAAPT2Link, string(out))
 		}
 	}
 
-	logger.Step("Packaging DEX into APK...")
+	logger.Debug("Packaging DEX into APK...")
 	entries := env.jniEntries()
 	for _, dex := range dexFiles(plan.dexDir) {
 		entries[filepath.Base(dex)] = dex
@@ -1203,7 +1206,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 		}
 	}
 
-	logger.Step("Aligning (zipalign)...")
+	logger.Debug("Aligning (zipalign)...")
 	// -p page-aligns native libraries so they can be mapped directly.
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", apkPath, unsignedPath)); err != nil {
 		return failedResult(entity.BuildPhaseZipalign, string(out))
@@ -1211,7 +1214,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
 
-	logger.Step("Signing APK...")
+	logger.Step("Signing the app...")
 	signArgs := apksignerArgv(tools.apksigner)
 	signArgs = append(signArgs, "sign",
 		"--ks", keystorePath,
@@ -1256,7 +1259,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	finalPath := filepath.Join(projPath, aabFilename(project, buildEnvName(input.Debug)))
 	objDir := filepath.Join(projPath, "obj")
 
-	logger.Step("Linking resources in proto format (AAPT2)...")
+	logger.Debug("Linking resources in proto format (AAPT2)...")
 	genDir := filepath.Join(projPath, "gen")
 	if err := os.MkdirAll(genDir, 0o755); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
@@ -1294,7 +1297,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	//   base/res/...
 	//   base/assets/...
 
-	logger.Step("Assembling AAB module structure...")
+	logger.Step("Packaging the app bundle...")
 	os.RemoveAll(moduleDir)
 	baseDir := filepath.Join(moduleDir, "base")
 	if err := os.MkdirAll(filepath.Join(baseDir, "manifest"), 0o755); err != nil {
@@ -1349,7 +1352,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	}
 
 	// Build AAB via bundletool
-	logger.Step("Building Android App Bundle...")
+	logger.Debug("Building Android App Bundle...")
 	os.Remove(aabPath)
 	bundletoolPath, err := uc.tools.Bundletool(ctx)
 	if err != nil {
@@ -1369,13 +1372,13 @@ func (uc *BuildProjectUseCase) buildAAB(
 	// Play reads them. mapping.txt stays outside the package.
 	if plan.r8MetadataPath != "" && fileExists(plan.r8MetadataPath) {
 		if err := addEntriesToZip(aabPath, map[string]string{r8MetadataEntry: plan.r8MetadataPath}); err != nil {
-			return failedResult(entity.BuildPhaseAABBuild, fmt.Sprintf("embed R8 metadata in AAB: %v", err))
+			return failedResult(entity.BuildPhaseAABBuild, fmt.Sprintf("embed the optimization report in the app bundle: %v", err))
 		}
 	}
 
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
 
-	logger.Step("Signing AAB...")
+	logger.Step("Signing the app bundle...")
 	minSdk := extractMinSdkVersion(plan.manifestPath)
 	signArgs := apksignerArgv(tools.apksigner)
 	signArgs = append(signArgs, "sign",
@@ -1458,7 +1461,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	}
 	if !rCompiled && len(env.aarLibs) > 0 {
 		return failedResult(entity.BuildPhaseKotlinCompile,
-			"javac not found: a JDK (javac) is required to compile generated R classes for library builds; install JDK 21 and set JAVA_HOME or put javac on the PATH")
+			"a JDK 21 is required to compile the library resources; install it and set JAVA_HOME or put it on the PATH")
 	}
 
 	classpathParts := []string{tools.sdk, objDir}
@@ -1479,7 +1482,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		pluginJar := composeCompilerPluginJar(tools.kotlinc)
 		if pluginJar == "" {
 			return failedResult(entity.BuildPhaseKotlinCompile,
-				"Compose compiler plugin not found next to kotlinc (expected lib/compose-compiler-plugin.jar in the Kotlin distribution); reinstall the Kotlin compiler with 'tamk setup'")
+				"the Compose compiler support was not found next to the Kotlin compiler; run 'tamk setup' to repair the build tools")
 		}
 		kotlinArgs = append(kotlinArgs, "-Xplugin="+pluginJar)
 	}
@@ -1501,7 +1504,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		)
 	}
 	kotlinCmd := withJDKEnv(exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...), uc.cfg.ToolsDir)
-	if out, err := uc.executeWithLoading("Compiling Kotlin sources", kotlinCmd); err != nil {
+	if out, err := uc.executeWithLoading("Compiling code", kotlinCmd); err != nil {
 		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", string(out)))
 		return failedResult(entity.BuildPhaseKotlinCompile, string(out))
 	}
@@ -1514,7 +1517,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		return nil
 	})
 	if len(classFiles) == 0 {
-		return failedResult(phase, "no .class files found in "+objDir)
+		return failedResult(phase, "compiling produced no code to package")
 	}
 
 	libJars, err := dexInputJars(env.classesJars(), tools.kotlinc)
@@ -1555,19 +1558,19 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	if !debug {
 		r8Args := append(toolArgv(tools.r8), args...)
 		r8Cmd := exec.CommandContext(ctx, r8Args[0], r8Args[1:]...)
-		if out, err := uc.executeWithLoading("Converting to DEX (R8 full mode: shrink, optimize, obfuscate)", r8Cmd); err != nil {
+		if out, err := uc.executeWithLoading("Optimizing and protecting code", r8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseR8, string(out))
 		}
 	} else {
 		d8Args := append(toolArgv(tools.d8), args...)
 		d8Cmd := exec.CommandContext(ctx, d8Args[0], d8Args[1:]...)
-		if out, err := uc.executeWithLoading("Converting to DEX (D8 debug)", d8Cmd); err != nil {
+		if out, err := uc.executeWithLoading("Preparing code", d8Cmd); err != nil {
 			return failedResult(entity.BuildPhaseD8, string(out))
 		}
 	}
 
 	if len(dexFiles(plan.dexDir)) == 0 {
-		return failedResult(phase, "dexer produced no classes.dex in "+plan.dexDir)
+		return failedResult(phase, "optimizing produced no code to package")
 	}
 	if !debug {
 		for _, dex := range dexFiles(plan.dexDir) {
@@ -1580,7 +1583,8 @@ func (uc *BuildProjectUseCase) compileAndDex(
 			if err := finalizeR8Metadata(plan.r8MetadataPath, plan.dexDir); err != nil {
 				// Never embed malformed or invented stats: drop
 				// the metadata and say so.
-				logger.Warn(fmt.Sprintf("R8 build metadata unusable, AAB will not carry r8.json: %v", err))
+				logger.Warn("The optimization report could not be included in the app bundle")
+				logger.Debug(fmt.Sprintf("R8 build metadata unusable: %v", err))
 				_ = os.Remove(plan.r8MetadataPath)
 				plan.r8MetadataPath = ""
 			}
@@ -1667,7 +1671,7 @@ func (uc *BuildProjectUseCase) injectSecurityTemplates(project *entity.Project, 
 		injected++
 	}
 
-	logger.Info(fmt.Sprintf("Guardian security templates injected to %s: %d templates", securityDir, injected))
+	logger.Debug(fmt.Sprintf("Guardian security templates injected to %s: %d templates", securityDir, injected))
 	return nil
 }
 

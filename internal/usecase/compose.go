@@ -150,7 +150,7 @@ func ensureArtifacts(ctx context.Context, cfg *config.Config, roots []mavenCoord
 	resolver := newMavenResolver()
 	resolver.skip = skipMavenCoordinate
 	var artifacts []resolvedArtifact
-	err := progress.Run(os.Stderr, fmt.Sprintf("Resolving Android libraries (%d roots)", len(roots)), func() error {
+	err := progress.Run(os.Stderr, "Preparing libraries", func() error {
 		var resolveErr error
 		artifacts, resolveErr = resolver.resolve(ctx, roots)
 		return resolveErr
@@ -188,7 +188,7 @@ func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []reso
 	if missing == 0 {
 		return nil
 	}
-	spinner := progress.Start(os.Stderr, "Downloading Android libraries")
+	spinner := progress.Start(os.Stderr, "Downloading libraries")
 	spinner.SetDetail(fmt.Sprintf("0/%d", missing))
 	type job struct{ artifact resolvedArtifact }
 	jobs := make(chan job)
@@ -250,7 +250,7 @@ func downloadArtifacts(ctx context.Context, cfg *config.Config, artifacts []reso
 		spinner.Fail()
 		return firstErr
 	}
-	spinner.DoneMsg(fmt.Sprintf("Downloaded Android libraries (%d)", missing))
+	spinner.DoneMsg(fmt.Sprintf("Downloaded libraries (%d)", missing))
 	return nil
 }
 
@@ -282,7 +282,7 @@ func ensurePlatformJar(ctx context.Context, cfg *config.Config, sdk compileSDK) 
 	}
 	zipPath := filepath.Join(cacheDir(cfg), "sdk", archive.ZipName)
 	url := "https://dl.google.com/android/repository/" + archive.ZipName
-	err := progress.RunBytes(os.Stderr, fmt.Sprintf("Downloading Android platform %s (android.jar)", effective), func(report func(written, total int64)) error {
+	err := progress.RunBytes(os.Stderr, fmt.Sprintf("Downloading Android platform %s", effective), func(report func(written, total int64)) error {
 		return download.ToFileWithProgress(ctx, url, zipPath, 512<<20, report)
 	})
 	if err != nil {

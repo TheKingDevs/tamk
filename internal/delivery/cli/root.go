@@ -63,7 +63,7 @@ func NewRootCmd() *cobra.Command {
 		},
 	}
 
-	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "V", false, "Debug-level logging")
+	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "V", false, "Detailed logs, including build tool names and versions (normal logs stay clean)")
 	// No -p shorthand for the password: -p means --project on the
 	// commands that operate on a project. The password prompt is the
 	// normal way in; --password stays for scripts.
@@ -162,7 +162,9 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 		Short: "Build APK or AAB (hardened distribution build by default; --debug for a debuggable build)",
 		Long: `Build the project in the current folder, or the one -p/--project
 points at from anywhere: tamk build -p MyApp. The keystore password
-is asked at a password prompt that shows one asterisk per character (or passed with --password).`,
+is asked at a password prompt that shows one asterisk per character
+(or passed with --password). The build log shows only the clean
+stages; add -V/--verbose for tool names, versions and other detail.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
@@ -230,7 +232,7 @@ is asked at a password prompt that shows one asterisk per character (or passed w
 	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder to build (folder name or path; default: current folder)")
 	cmd.Flags().StringVar(&buildTarget, "target", "apk", "Build target: apk, aab, or apk,aab")
 	cmd.Flags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
-	cmd.Flags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and obfuscated with R8")
+	cmd.Flags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and protected")
 	cmd.Flags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
 	cmd.Flags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
 	return cmd
@@ -265,7 +267,7 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 	var projectDir string
 	cmd := &cobra.Command{
 		Use:   "dev",
-		Short: "Start development mode with HMR",
+		Short: "Start development mode with live preview",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
@@ -304,7 +306,7 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
 	return &cobra.Command{
 		Use:   "setup",
-		Short: "Install/download build tools, download SDK and generate debug keystore",
+		Short: "Download the build tools and Android platform, and create the debug signing key",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
