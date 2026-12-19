@@ -19,10 +19,14 @@ func NewProjectRepository() *ProjectRepository {
 }
 
 type projectConfig struct {
-	Type    entity.ProjectType `json:"type"`
-	Name    string             `json:"name"`
-	Version string             `json:"version"`
-	Company string             `json:"company"`
+	Type entity.ProjectType `json:"type"`
+	// Template records the named template the project came from
+	// ("simple", "counter", "webLab"); omitted for --type creations
+	// and older projects.
+	Template string `json:"template,omitempty"`
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Company  string `json:"company"`
 	// LegacyAuthor is read-only compatibility: configs written before
 	// the field was renamed carry "author" instead of "company". It
 	// is never written back (omitempty and Save leaves it empty), so
@@ -45,6 +49,7 @@ func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, p
 	project.NormalizeTypeFields()
 	cfg := projectConfig{
 		Type:          project.Type,
+		Template:      project.Template,
 		Name:          project.Name,
 		Version:       project.Version,
 		Company:       project.Company,
@@ -107,6 +112,7 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 	project := &entity.Project{
 		Name:          cfg.Name,
 		Type:          cfg.Type,
+		Template:      cfg.Template,
 		Version:       cfg.Version,
 		Company:       company,
 		PackageName:   cfg.PackageName,

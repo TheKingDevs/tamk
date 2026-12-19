@@ -40,7 +40,14 @@ func NewCreateProjectUseCase(
 }
 
 type CreateProjectInput struct {
-	Name     string
+	Name string
+	// Template is a named template ("simple", "counter", "webLab";
+	// case-insensitive). It implies Type (and UIFramework for
+	// ui_apk) and supplies DefaultName when Name is empty; an
+	// informed Name always wins. Type/UIFramework may be left empty
+	// with a template, but a value that conflicts with the template
+	// is an error, never silently overridden.
+	Template string
 	Type     entity.ProjectType
 	Version  string
 	Company  string
@@ -78,6 +85,28 @@ type CreateProjectOutput struct {
 }
 
 func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProjectInput) (*CreateProjectOutput, error) {
+	// Resolve the named template first, at this single entry point,
+	// so flags and wizard generate the same project from the same
+	// choice: canonical spelling, implied type/framework and the
+	// default name all come from the catalog here.
+	if input.Template != "" {
+		tmpl, ok := entity.LookupNamedTemplate(input.Template)
+		if !ok {
+			return nil, fmt.Errorf("unknown template %q: use %s (see 'tamk templates')", input.Template, entity.NamedTemplateNames())
+		}
+		if input.Type != "" && input.Type != tmpl.Type {
+			return nil, fmt.Errorf("template %s creates a %s project; type %s conflicts (drop the type or pick another template)", tmpl.Name, tmpl.Type, input.Type)
+		}
+		if input.UIFramework != "" && input.UIFramework != tmpl.Framework {
+			return nil, fmt.Errorf("template %s uses the %s framework; framework %s conflicts", tmpl.Name, tmpl.Framework, input.UIFramework)
+		}
+		input.Template = tmpl.Name
+		input.Type = tmpl.Type
+		input.UIFramework = tmpl.Framework
+		if strings.TrimSpace(input.Name) == "" {
+			input.Name = tmpl.DefaultName
+		}
+	}
 	switch input.UIFramework {
 	case "", entity.UIFrameworkXML, entity.UIFrameworkCompose:
 	default:
@@ -108,6 +137,9 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	switch input.Type {
 	case entity.ProjectTypeWebApp:
 		input.UIFramework = ""
+		if input.WebMode == "" {
+			input.WebMode = entity.WebContentInternal
+		}
 	case entity.ProjectTypeUIAPK, entity.ProjectTypeConsole:
 		input.WebURL = ""
 		input.WebMode = ""
@@ -207,6 +239,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	project := &entity.Project{
 		Name:          input.Name,
 		Type:          input.Type,
+		Template:      input.Template,
 		Version:       input.Version,
 		Company:       input.Company,
 		PackageName:   packageName,
@@ -294,7 +327,7 @@ func (uc *CreateProjectUseCase) createWebAppStructure(ctx context.Context, proje
 
 	placeholders := uc.makePlaceholders(project, input)
 
-	mappings, err := uc.tmplRepo.GetMappings(ctx, "webapp", isInternal)
+	mappings, err := uc.mappingsFor(ctx, input, "webapp", isInternal)
 	if err != nil {
 		return err
 	}
@@ -326,12 +359,24 @@ func (uc *CreateProjectUseCase) createUIAPKStructure(ctx context.Context, projec
 
 	placeholders := uc.makePlaceholders(project, input)
 
-	mappings, err := uc.tmplRepo.GetMappings(ctx, "ui_apk", uf == entity.UIFrameworkCompose)
+	mappings, err := uc.mappingsFor(ctx, input, "ui_apk", uf == entity.UIFrameworkCompose)
 	if err != nil {
 		return err
 	}
 
 	return uc.processMappings(ctx, project, projectPath, mappings, placeholders, input.IconImage)
+}
+
+// mappingsFor picks the file set for a creation: a named template's
+// mappings when one was chosen (simple differs from the plain XML
+// starter; counter/webLab reuse theirs), otherwise the plain
+// starter for the type. isInternal carries the webapp internal flag
+// or, for ui_apk, the compose flag, matching GetMappings.
+func (uc *CreateProjectUseCase) mappingsFor(ctx context.Context, input CreateProjectInput, projectType string, isInternal bool) ([]entity.TemplateMapping, error) {
+	if input.Template != "" {
+		return uc.tmplRepo.GetNamedTemplateMappings(ctx, input.Template, isInternal)
+	}
+	return uc.tmplRepo.GetMappings(ctx, projectType, isInternal)
 }
 
 // processMappings applies template mappings to create project files.
@@ -358,7 +403,14 @@ func (uc *CreateProjectUseCase) processMappings(
 
 		dest := m.Dest
 		if strings.HasPrefix(dest, "src/main/kotlin/") {
-			dest = "src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/") + "/MainActivity.kt"
+			// Kotlin sources land in the package directory. The
+			// bare prefix means the activity; a mapping may name
+			// an extra file (the notification lab's receiver).
+			file := strings.TrimPrefix(dest, "src/main/kotlin/")
+			if file == "" {
+				file = "MainActivity.kt"
+			}
+			dest = "src/main/kotlin/" + strings.ReplaceAll(project.PackageName, ".", "/") + "/" + file
 		}
 		content := tmplContent
 		if !m.Binary {

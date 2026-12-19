@@ -16,4 +16,11 @@ type TemplateRepository interface {
 	ApplyPlaceholdersFor(destPath, content string, placeholders map[string]string) string
 	WriteTemplate(ctx context.Context, projectPath, destPath, content string) error
 	GetMappings(ctx context.Context, projectType string, isInternal bool) ([]entity.TemplateMapping, error)
+	// GetNamedTemplateMappings returns the file mappings for a named
+	// template (entity.NamedTemplates). isInternal only matters for
+	// webLab (internal assets vs external URL). Templates that reuse
+	// a plain starter (counter, webLab) return that starter's
+	// mappings; simple returns the notification variant of the XML
+	// starter.
+	GetNamedTemplateMappings(ctx context.Context, template string, isInternal bool) ([]entity.TemplateMapping, error)
 }

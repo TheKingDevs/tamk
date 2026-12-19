@@ -154,8 +154,8 @@ func showBanner() {
 	fmt.Println()
 }
 
-func showSuccessBanner(name, projType, framework, projPath, pkg, iconLabel string) {
-	fmt.Print(renderSuccessScreen(name, projType, framework, projPath, pkg, iconLabel, termWidth()))
+func showSuccessBanner(name, template, projType, framework, projPath, pkg, iconLabel string) {
+	fmt.Print(renderSuccessScreen(name, template, projType, framework, projPath, pkg, iconLabel, termWidth()))
 }
 
 // renderSuccessScreen is the post-password confirmation, with the
@@ -166,7 +166,7 @@ func showSuccessBanner(name, projType, framework, projPath, pkg, iconLabel strin
 // Termux path that used to wrap mid-word across the phone screen.
 // No decorative rule: the old double-line box was wider than the
 // terminal and left "══" residue on the next line.
-func renderSuccessScreen(name, projType, framework, projPath, pkg, iconLabel string, width int) string {
+func renderSuccessScreen(name, template, projType, framework, projPath, pkg, iconLabel string, width int) string {
 	if width <= 0 {
 		width = termWidth()
 	}
@@ -196,7 +196,11 @@ func renderSuccessScreen(name, projType, framework, projPath, pkg, iconLabel str
 	}
 	b.WriteString("\n")
 
-	fields := [][2]string{{"Type", projectTypeLabel(projType, framework)}}
+	fields := [][2]string{}
+	if template != "" {
+		fields = append(fields, [2]string{"Template", template})
+	}
+	fields = append(fields, [2]string{"Type", projectTypeLabel(projType, framework)})
 	if iconLabel != "" {
 		fields = append(fields, [2]string{"Icon", iconLabel})
 	}
@@ -398,7 +402,12 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		}
 	}()
 
-	// Stage 1: project details under the banner.
+	// Stage 1: the template choice under the banner. It comes first
+	// because it decides the default app name offered in the details
+	// stage (notify/Counter/WebLab) and whether a keystore is needed
+	// at all, so the keytool preflight can run before any detail is
+	// asked. Console and the plain starters stay reachable: console
+	// directly, the rest through "custom".
 	showBanner()
 
 	// Every prompt funnels through askQ: the first input error
@@ -418,26 +427,123 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	}
 	closed := func() error {
 		if inputErr != nil {
-			return fmt.Errorf("wizard canceled: %w (run 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
+			return fmt.Errorf("wizard canceled: %w (run 'tamk create --template <simple|counter|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
 		}
 		return nil
 	}
 
-	var name, company, version, webURL, authReturnURL string
+	stageTitle("SELECT TEMPLATE")
+	for i, tmpl := range entity.NamedTemplates {
+		fmt.Printf("  %s %s — %s\n", tint(logger.AnsiCyan, fmt.Sprintf("[%d]", i+1)), tmpl.Name, tmpl.DefaultName)
+		// Wrap the description inside the terminal: on a phone the
+		// simple line is far past the edge and would wrap mid-word
+		// under the menu number.
+		for j, line := range wrapDisplay(tmpl.TypeLabel()+" · "+tmpl.Description, termWidth()-9) {
+			if j == 0 {
+				fmt.Printf("    %s %s\n", tint(logger.AnsiGray, "└─"), tint(logger.AnsiGray, line))
+			} else {
+				fmt.Printf("       %s\n", tint(logger.AnsiGray, line))
+			}
+		}
+		fmt.Println()
+	}
+	fmt.Printf("  %s console\n", tint(logger.AnsiGreen, "[4]"))
+	fmt.Printf("    %s Kotlin CLI scripts and automation\n\n", tint(logger.AnsiGray, "└─"))
+	fmt.Printf("  %s custom\n", tint(logger.AnsiPurple, "[5]"))
+	fmt.Printf("    %s Choose engine and framework yourself\n\n", tint(logger.AnsiGray, "└─"))
+
+	var templateName string
 	var projType entity.ProjectType
+	var uiFw entity.UIFramework
+	custom := false
+	for inputErr == nil {
+		choice := strings.TrimSpace(askQ("Template (1-5 or name)", "1"))
+		switch {
+		case choice == "1" || strings.EqualFold(choice, "simple"):
+			templateName = "simple"
+		case choice == "2" || strings.EqualFold(choice, "counter"):
+			templateName = "counter"
+		case choice == "3" || strings.EqualFold(choice, "webLab"):
+			templateName = "webLab"
+		case choice == "4" || strings.EqualFold(choice, "console"):
+			projType = entity.ProjectTypeConsole
+		case choice == "5" || strings.EqualFold(choice, "custom"):
+			custom = true
+		default:
+			fieldError("Invalid template. Use 1-5 or a name: simple, counter, webLab, console, custom.")
+			continue
+		}
+		break
+	}
+	if err := closed(); err != nil {
+		return err
+	}
+	if templateName != "" {
+		tmpl, _ := entity.LookupNamedTemplate(templateName)
+		projType = tmpl.Type
+		uiFw = tmpl.Framework
+	}
+
+	if custom {
+		// Stage 2 (custom only): only the engine question.
+		clearStage()
+		stageTitle("SELECT ENGINE")
+		fmt.Printf("  %s Standard Console\n", tint(logger.AnsiCyan, "[1]"))
+		fmt.Printf("    %s CLI scripts and automation\n\n", tint(logger.AnsiGray, "└─"))
+		fmt.Printf("  %s Native Android (UI/APK)\n", tint(logger.AnsiGreen, "[2]"))
+		fmt.Printf("    %s Native XML/Kotlin interface\n\n", tint(logger.AnsiGray, "└─"))
+		fmt.Printf("  %s Universal WebApp (HTML/JS)\n", tint(logger.AnsiPurple, "[3]"))
+		fmt.Printf("    %s Hybrid WebView\n\n", tint(logger.AnsiGray, "└─"))
+
+		choice := askQ("Engine (1-3)", "2")
+		if err := closed(); err != nil {
+			return err
+		}
+		switch strings.TrimSpace(choice) {
+		case "1":
+			projType = entity.ProjectTypeConsole
+		case "3":
+			projType = entity.ProjectTypeWebApp
+		default:
+			projType = entity.ProjectTypeUIAPK
+		}
+	}
+
+	// Keystore preflight the moment the engine is known to need one:
+	// before detail questions and before the password prompt, so a
+	// missing JDK (the Termux keytool failure) stops the wizard here
+	// with the install command — or the offer to install it — instead
+	// of after every answer. Console projects never sign an APK. Its
+	// output stays on this stage; the next clear happens only after
+	// it succeeds, and a failure returns with the guidance visible.
+	if projType != entity.ProjectTypeConsole {
+		if err := ensureKeytool(ctx, uc, true); err != nil {
+			return err
+		}
+	}
+
+	// Stage: project details. The name default is the template's
+	// default app name; typing a name always wins, exactly like
+	// --name with --template.
+	clearStage()
+	stageTitle("PROJECT DETAILS")
+	defaultName := "MyApp"
+	if tmpl, ok := entity.LookupNamedTemplate(templateName); ok {
+		defaultName = tmpl.DefaultName
+	}
+	var name, company, version, webURL, authReturnURL string
 	var webMode entity.WebContentMode
 	var iconImage image.Image
 	iconLabel := ""
 	iconSource := ""
 
 	for inputErr == nil {
-		name = askQ("Project name", "MyApp")
+		name = askQ("Project name", defaultName)
 		if _, err := valueobject.NewProjectName(name); err == nil {
 			break
 		}
 		fieldError("Invalid name. Use letters, numbers, hyphens.")
 	}
-
 	if err := closed(); err != nil {
 		return err
 	}
@@ -450,50 +556,13 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		}
 		fieldError("Invalid version. Use MAJOR.MINOR.PATCH (e.g. 1.0.0)")
 	}
-
-	// Stage 2: only the engine question. The details above are done
-	// and leave the screen.
-	clearStage()
-	stageTitle("SELECT ENGINE")
-	fmt.Printf("  %s Standard Console\n", tint(logger.AnsiCyan, "[1]"))
-	fmt.Printf("    %s CLI scripts and automation\n\n", tint(logger.AnsiGray, "└─"))
-	fmt.Printf("  %s Native Android (UI/APK)\n", tint(logger.AnsiGreen, "[2]"))
-	fmt.Printf("    %s Native XML/Kotlin interface\n\n", tint(logger.AnsiGray, "└─"))
-	fmt.Printf("  %s Universal WebApp (HTML/JS)\n", tint(logger.AnsiPurple, "[3]"))
-	fmt.Printf("    %s Hybrid WebView\n\n", tint(logger.AnsiGray, "└─"))
-
 	if err := closed(); err != nil {
 		return err
 	}
-	choice := askQ("Engine (1-3)", "2")
-	if err := closed(); err != nil {
-		return err
-	}
-	switch strings.TrimSpace(choice) {
-	case "1":
-		projType = entity.ProjectTypeConsole
-	case "3":
-		projType = entity.ProjectTypeWebApp
-	default:
-		projType = entity.ProjectTypeUIAPK
-	}
 
-	// Keystore preflight the moment the engine is known to need one:
-	// before framework questions and before the password prompt, so a
-	// missing JDK (the Termux keytool failure) stops the wizard here
-	// with the install command — or the offer to install it — instead
-	// of after every answer. Console projects never sign an APK. Its
-	// output stays on this stage; the next clear happens only after
-	// it succeeds, and a failure returns with the guidance visible.
-	if projType != entity.ProjectTypeConsole {
-		if err := ensureKeytool(ctx, uc, true); err != nil {
-			return err
-		}
-	}
-
-	var uiFw entity.UIFramework
-	if projType == entity.ProjectTypeUIAPK {
-		// Stage 3: only the framework question.
+	if custom && projType == entity.ProjectTypeUIAPK {
+		// Stage: only the framework question. Templates already
+		// imply theirs (simple = xml, counter = compose).
 		clearStage()
 		stageTitle("UI FRAMEWORK")
 		fmt.Printf("  %s XML Layouts (standard)\n", tint(logger.AnsiCyan, "[1]"))
@@ -509,7 +578,8 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 
 	if projType == entity.ProjectTypeWebApp {
 		webURL = "file:///android_asset/index.html"
-		// Stage 3: only the web content question.
+		// Stage: only the web content question (webLab internal or
+		// external, same as a custom WebApp).
 		clearStage()
 		stageTitle("WEB CONTENT TYPE")
 		fmt.Printf("  %s Internal (assets/ folder)\n", tint(logger.AnsiCyan, "[1]"))
@@ -541,7 +611,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 				}
 				fieldError(err.Error())
 			}
-			// Stage 4: only the app icon question.
+			// Stage: only the app icon question.
 			clearStage()
 			var iconErr error
 			iconImage, iconLabel, iconSource, iconErr = askWebAppIcon(ctx, webURL)
@@ -577,6 +647,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 
 	output, err := uc.Execute(ctx, usecase.CreateProjectInput{
 		Name:          name,
+		Template:      templateName,
 		Type:          projType,
 		Version:       version,
 		Company:       company,
@@ -596,7 +667,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	// field on it, so a favicon fallback warning is never lost to
 	// the stage clears in between.
 	clearStage()
-	showSuccessBanner(name, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName, iconLabel)
+	showSuccessBanner(name, templateName, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName, iconLabel)
 
 	return nil
 }
@@ -678,7 +749,52 @@ func loadLocalIcon(path string) (image.Image, error) {
 	return img, nil
 }
 
-func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, name, projTypeStr, version, company, webURL, webModeStr, framework, iconChoice, iconFile, authReturnURL string) error {
+func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, opts createOptions) error {
+	name, projTypeStr, version, company := opts.name, opts.projType, opts.version, opts.company
+	webURL, webModeStr, framework := opts.webURL, opts.webMode, opts.framework
+	iconChoice, iconFile, authReturnURL := opts.icon, opts.iconFile, opts.authReturn
+
+	// A named template implies type/framework and supplies the
+	// default app name. Explicitly typed flags that conflict are
+	// errors (never silently overridden or dropped); flags left at
+	// their defaults take the template's values. The use case
+	// re-checks the same rules, so wizard and flags cannot drift.
+	templateName := ""
+	if opts.template != "" {
+		tmpl, ok := entity.LookupNamedTemplate(opts.template)
+		if !ok {
+			return fmt.Errorf("unknown template %q: use %s (see 'tamk templates')", opts.template, entity.NamedTemplateNames())
+		}
+		templateName = tmpl.Name
+		if opts.flagChanged("type") && projTypeStr != string(tmpl.Type) {
+			return fmt.Errorf("--template %s creates a %s project; --type %s conflicts (drop --type or pick another template)", tmpl.Name, tmpl.Type, projTypeStr)
+		}
+		projTypeStr = string(tmpl.Type)
+		if opts.flagChanged("framework") && framework != string(tmpl.Framework) {
+			if tmpl.Framework == "" {
+				return fmt.Errorf("--framework is not available for --template %s (%s has no UI framework)", tmpl.Name, tmpl.Type)
+			}
+			return fmt.Errorf("--template %s uses the %s framework; --framework %s conflicts (drop --framework or pick another template)", tmpl.Name, tmpl.Framework, framework)
+		}
+		framework = string(tmpl.Framework)
+		if name == "" {
+			name = tmpl.DefaultName
+		}
+		if tmpl.Name != "webLab" {
+			for _, flag := range []string{"url", "web-mode", "icon", "icon-file", "auth-return-url"} {
+				if opts.flagChanged(flag) {
+					return fmt.Errorf("--%s is only available for --template webLab (external mode) or --type webapp", flag)
+				}
+			}
+		} else if webModeStr == "internal" {
+			for _, flag := range []string{"url", "icon", "icon-file", "auth-return-url"} {
+				if opts.flagChanged(flag) {
+					return fmt.Errorf("--%s needs the external web mode: --template webLab --web-mode external --url https://example.com", flag)
+				}
+			}
+		}
+	}
+
 	// Validate the free-form fields before anything with side
 	// effects or warnings: a rejected creation must not first claim
 	// a keystore was created with the default password.
@@ -807,6 +923,7 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 
 	output, err := uc.Execute(ctx, usecase.CreateProjectInput{
 		Name:          name,
+		Template:      templateName,
 		Type:          projType,
 		Version:       version,
 		Company:       company,
@@ -822,6 +939,6 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		return err
 	}
 
-	showSuccessBanner(name, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName, iconLabel)
+	showSuccessBanner(name, templateName, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName, iconLabel)
 	return nil
 }

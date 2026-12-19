@@ -110,6 +110,67 @@ func (r *TemplateRepository) GetMappings(ctx context.Context, projectType string
 	}
 }
 
+// GetNamedTemplateMappings resolves a named template to its file
+// mappings. counter and webLab are the Compose counter and the
+// WebApp starter under a name, so they reuse those mappings whole;
+// simple is the notification variant of the XML starter (its own
+// manifest, layout, strings and activity, same bell icon set), so
+// creating a plain --type ui_apk XML project keeps generating the
+// plain starter and existing projects are untouched.
+func (r *TemplateRepository) GetNamedTemplateMappings(ctx context.Context, template string, isInternal bool) ([]entity.TemplateMapping, error) {
+	tmpl, ok := entity.LookupNamedTemplate(template)
+	if !ok {
+		return nil, fmt.Errorf("unknown template %q: use %s", template, entity.NamedTemplateNames())
+	}
+	switch tmpl.Name {
+	case "simple":
+		return r.getNotifyMappings(), nil
+	case "counter":
+		return r.getUIAPKMappings(true), nil
+	case "webLab":
+		return r.getWebAppMappings(isInternal), nil
+	default:
+		return nil, fmt.Errorf("unknown template %q: use %s", template, entity.NamedTemplateNames())
+	}
+}
+
+// getNotifyMappings is the simple template: the notification lab.
+// Its own manifest (POST_NOTIFICATIONS + action receiver), layout,
+// strings, light/dark theme (styles/colors/attrs + surface
+// drawables) and two Kotlin files (activity + receiver); the
+// launcher icon set and backup/network rules are the XML starter's.
+// The extra drawable is the white bell used as the notification
+// small icon (Android tints small icons, so it must be a
+// silhouette, not the launcher artwork). Every file resolves
+// through the same embed/override precedence as the plain
+// starters, under templates/ui_apk/.
+func (r *TemplateRepository) getNotifyMappings() []entity.TemplateMapping {
+	return append([]entity.TemplateMapping{
+		{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifestNotify.xml.tmpl"},
+		{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_notify.xml.tmpl"},
+		{Dest: "res/values/strings.xml", Template: "xml/strings_notify.xml.tmpl"},
+		{Dest: "res/values/styles.xml", Template: "xml/styles_notify.xml.tmpl"},
+		{Dest: "res/values/colors.xml", Template: "xml/colors_notify.xml.tmpl"},
+		{Dest: "res/values-night/colors.xml", Template: "xml/colors_notify_night.xml.tmpl"},
+		{Dest: "res/values/attrs.xml", Template: "xml/attrs_notify.xml.tmpl"},
+		{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_xml_background.xml.tmpl"},
+		{Dest: "res/drawable/ic_notification.xml", Template: "xml/ic_notification.xml.tmpl"},
+		{Dest: "res/drawable/card_surface.xml", Template: "xml/card_surface_notify.xml.tmpl"},
+		{Dest: "res/drawable/surface_icon.xml", Template: "xml/surface_icon_notify.xml.tmpl"},
+		{Dest: "res/drawable/button_primary.xml", Template: "xml/button_primary_notify.xml.tmpl"},
+		{Dest: "res/drawable/button_secondary.xml", Template: "xml/button_secondary_notify.xml.tmpl"},
+		{Dest: "res/drawable/input_surface.xml", Template: "xml/input_surface_notify.xml.tmpl"},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
+		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+		{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+		{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
+		{Dest: "src/main/kotlin/", Template: "kotlin/MainActivityNotify.kt.tmpl"},
+		{Dest: "src/main/kotlin/NotificationActionReceiver.kt", Template: "kotlin/NotificationActionReceiver.kt.tmpl"},
+		{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
+	}, iconMappings("xml")...)
+}
+
 func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateMapping {
 	mappings := []entity.TemplateMapping{
 		{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifest.xml.tmpl"},

@@ -82,6 +82,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.CompletionOptions.DisableDefaultCmd = true
 
 	cmd.AddCommand(newCreateCmd(createUC))
+	cmd.AddCommand(newTemplatesCmd())
 	cmd.AddCommand(newBuildCmd(buildUC, projRepo))
 	cmd.AddCommand(newDevCmd(devUC, projRepo, cfg))
 	cmd.AddCommand(newSetupCmd(setupUC))
@@ -98,52 +99,99 @@ func NewRootCmd() *cobra.Command {
 
 func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 	var (
-		name       string
-		projType   string
-		version    string
-		company    string
-		webURL     string
-		webMode    string
-		framework  string
-		icon       string
-		iconFile   string
-		authReturn string
+		name          string
+		template      string
+		listTemplates bool
+		projType      string
+		version       string
+		company       string
+		webURL        string
+		webMode       string
+		framework     string
+		icon          string
+		iconFile      string
+		authReturn    string
 	)
+
+	// Every flag that makes creation non-interactive. Plain
+	// 'tamk create' (none of them typed) is the wizard.
+	createFlags := []string{"name", "template", "type", "version", "company", "author", "url", "web-mode", "framework", "icon", "icon-file", "auth-return-url"}
 
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a new project",
 		Long: `Create a new T.A.M.K project. Run without flags for the interactive
-wizard, or pass --name and --type (plus any other create flag) for a
-non-interactive creation.`,
+wizard, pass --template for a named template, or pass --name and
+--type for a plain starter:
+
+  tamk create --template simple            notify app (XML notifications)
+  tamk create --template counter           Counter app (Compose)
+  tamk create --template webLab            WebLab app (WebApp, internal)
+  tamk create --template webLab --web-mode external --url https://example.com
+  tamk create --name MyApp --type ui_apk   plain starter by type
+
+A template implies its type and framework and supplies a default
+app name when --name is omitted (an informed name always wins).
+Template names ignore case: weblab, WEBLAB and webLab are the same
+template. Run 'tamk templates' (or 'tamk create --list-templates')
+for the full list.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if name != "" && projType != "" {
-				return createProjectFromFlags(cmd.Context(), uc, name, projType, version, company, webURL, webMode, framework, icon, iconFile, authReturn)
+			changed := make(map[string]bool, len(createFlags))
+			for _, flag := range createFlags {
+				changed[flag] = cmd.Flags().Changed(flag)
 			}
-			// Any create flag without --name/--type is a script
-			// error, not a wizard invitation: silently dropping the
-			// flags the user typed and asking every question again
-			// (forever, on a closed stdin) is never what they meant.
-			for _, flag := range []string{"name", "type", "version", "company", "author", "url", "web-mode", "framework", "icon", "icon-file", "auth-return-url"} {
-				if cmd.Flags().Changed(flag) {
-					return fmt.Errorf("non-interactive create needs --name and --type (e.g. tamk create --name MyApp --type ui_apk); run plain 'tamk create' for the wizard")
+			if listTemplates {
+				for _, flag := range createFlags {
+					if changed[flag] {
+						return fmt.Errorf("--list-templates only lists the templates; drop --%s or run 'tamk templates'", flag)
+					}
+				}
+				_, err := fmt.Fprint(cmd.OutOrStdout(), renderTemplateList(termWidth()))
+				return err
+			}
+			if template != "" || (name != "" && projType != "") {
+				return createProjectFromFlags(cmd.Context(), uc, createOptions{
+					name:       name,
+					template:   template,
+					projType:   projType,
+					version:    version,
+					company:    company,
+					webURL:     webURL,
+					webMode:    webMode,
+					framework:  framework,
+					icon:       icon,
+					iconFile:   iconFile,
+					authReturn: authReturn,
+					changed:    changed,
+				})
+			}
+			// Any create flag without a complete non-interactive
+			// form is a script error, not a wizard invitation:
+			// silently dropping the flags the user typed and asking
+			// every question again (forever, on a closed stdin) is
+			// never what they meant.
+			for _, flag := range createFlags {
+				if changed[flag] {
+					return fmt.Errorf("non-interactive create needs --template <simple|counter|webLab> or --name and --type (e.g. tamk create --template simple, or tamk create --name MyApp --type ui_apk); run plain 'tamk create' for the wizard")
 				}
 			}
 			return createProjectInteractive(cmd.Context(), uc)
 		},
 	}
 
-	cmd.Flags().StringVarP(&name, "name", "n", "", "Project name")
-	cmd.Flags().StringVarP(&projType, "type", "t", "", "Project type: ui_apk, webapp, console")
+	cmd.Flags().StringVarP(&name, "name", "n", "", "Project name (with --template, defaults to the template's app name)")
+	cmd.Flags().StringVar(&template, "template", "", "Named template: simple, counter, webLab (case-insensitive; see 'tamk templates')")
+	cmd.Flags().BoolVar(&listTemplates, "list-templates", false, "List the named templates and exit")
+	cmd.Flags().StringVarP(&projType, "type", "t", "", "Project type: ui_apk, webapp, console (implied by --template)")
 	cmd.Flags().StringVarP(&version, "version", "v", "1.0.0", "Version (SEMVER)")
 	cmd.Flags().StringVarP(&company, "company", "c", "Developer", "Company responsible for the project (package: com.<company>.<project>)")
 	// Deprecated alias: scripts written before the rename keep working.
 	cmd.Flags().StringVarP(&company, "author", "a", "Developer", "Deprecated alias for --company")
 	_ = cmd.Flags().MarkDeprecated("author", "use --company instead")
-	cmd.Flags().StringVar(&webURL, "url", "", "WebApp URL (for webapp type)")
+	cmd.Flags().StringVar(&webURL, "url", "", "WebApp URL (for webapp type / webLab external mode)")
 	cmd.Flags().StringVar(&webMode, "web-mode", "internal", "Web content mode: internal, external")
-	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose")
+	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose (implied by --template)")
 	cmd.Flags().StringVar(&icon, "icon", "default", "External WebApp icon: default, site (favicon) or local")
 	cmd.Flags().StringVar(&iconFile, "icon-file", "", "Local icon image for --icon local (PNG, JPEG, WebP or ICO)")
 	cmd.Flags().StringVar(&authReturn, "auth-return-url", "", "External WebApp sign-in return link: deep link (myapp://auth/callback) or https app link the site redirects to after Custom Tab sign-in")

@@ -128,16 +128,16 @@ func TestEnsureKeytoolInstallFails(t *testing.T) {
 }
 
 // The full wizard in a JDK-less Termux tree stops right after the
-// engine choice — before framework/password questions — and creates
-// no partial project.
+// template choice — before name/framework/password questions — and
+// creates no partial project.
 func TestWizardPreflightStopsEarlyNoPartialProject(t *testing.T) {
 	f := newTermuxFixture(t, "exit 0")
-	answerWizard(t, "MyApp\nDev\n1.0.0\n2\n", false)
+	answerWizard(t, "1\n", false)
 	err := createProjectInteractive(context.Background(), f.uc)
 	if err == nil || !strings.Contains(err.Error(), "pkg install -y openjdk-21") {
 		t.Fatalf("wizard error = %v, want keytool guidance", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(f.projects, "MyApp")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(f.projects, "notify")); !os.IsNotExist(statErr) {
 		t.Error("partial project directory was created")
 	}
 }

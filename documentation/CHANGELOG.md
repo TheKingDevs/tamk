@@ -8,6 +8,27 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **Named templates in `tamk create`** (`--template`): `simple`
+  creates `notify`, an XML notification lab with a persisted
+  light/dark theme (system by default) and every notification
+  style working for real: basic with editable title/text,
+  BigText, BigPicture, Inbox, progress, actions, direct reply
+  (RemoteInput), grouped with summary, silent and urgent channels
+  and an inexact scheduled reminder that needs no exact-alarm
+  permission — POST_NOTIFICATIONS asked at runtime with an
+  on-screen explanation, tap opens the app, bell icon; `counter` creates
+  `Counter`, the Compose tap counter; `webLab` creates `WebLab`,
+  a WebApp with internal assets or an external URL. A template
+  implies its type/framework and supplies the default app name
+  (an informed `--name` always wins); template names ignore case
+  (`weblab` = `webLab`, recorded canonically in `tamk.config`).
+  `tamk templates` and `tamk create --list-templates` list the
+  catalog, the wizard opens on the template choice (console and
+  the plain `--type` starters stay available), and conflicting
+  `--type`/`--framework` values fail instead of being overridden.
+  Template files ship embedded and keep the `~/.tamk/templates/`
+  override precedence. See documentation/TEMPLATES.md.
+
 - **AAB carries R8 optimization stats (`r8.json`)**: distribution
   AAB builds embed `BUNDLE-METADATA/com.android.tools/r8.json` —
   the obfuscation/optimization/shrinking percentages Play reads —

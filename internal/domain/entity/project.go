@@ -24,8 +24,14 @@ const (
 )
 
 type Project struct {
-	Name        string
-	Type        ProjectType
+	Name string
+	Type ProjectType
+	// Template is the canonical named template the project was
+	// created from ("simple", "counter", "webLab"), recorded in
+	// tamk.config so the origin is visible. Empty for projects
+	// created by --type or before named templates existed; the
+	// build never depends on it.
+	Template    string
 	Version     string
 	Company     string
 	PackageName string
@@ -105,5 +111,17 @@ func (p *Project) NormalizeTypeFields() {
 		p.UIFramework = ""
 		p.MinSDK = 0
 		p.TargetSDK = 0
+	}
+	// A recorded template only survives when it still matches the
+	// type (and framework) it implies, in canonical spelling: a
+	// hand-edited or stale config must not claim an origin the
+	// project does not have, and cleaning it never breaks a build.
+	if p.Template != "" {
+		tmpl, ok := LookupNamedTemplate(p.Template)
+		if !ok || tmpl.Type != p.Type || tmpl.Framework != p.UIFramework {
+			p.Template = ""
+		} else {
+			p.Template = tmpl.Name
+		}
 	}
 }
