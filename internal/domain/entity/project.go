@@ -48,12 +48,17 @@ type Project struct {
 	// user chose) or "default" (the bundled artwork). Empty means a
 	// project created before the origin was recorded; its icon is
 	// never touched automatically. Only a "site" icon follows
-	// web_url edits: when IconSourceURL no longer matches WebURL,
-	// the next build fetches the new site's icon.
-	IconSource    string
-	IconSourceURL string
-	UIFramework   UIFramework
-	KeystorePath  string
+	// web_url edits. Which web_url the current icon belongs to is
+	// local build state (a hash in the project's cache directory),
+	// not config: it would only duplicate web_url here.
+	IconSource   string
+	UIFramework  UIFramework
+	KeystorePath string
+	// LegacyIconSourceURL is the icon origin URL older configs
+	// recorded next to icon_source. It is read on load so the
+	// origin can migrate into the local state file, and it is
+	// never written back: the next config save drops the field.
+	LegacyIconSourceURL string
 
 	MinSDK    int
 	TargetSDK int
@@ -88,7 +93,7 @@ func (p *Project) NormalizeTypeFields() {
 			p.WebMode = WebContentInternal
 			p.AuthReturnURL = ""
 			p.IconSource = ""
-			p.IconSourceURL = ""
+			p.LegacyIconSourceURL = ""
 			if p.WebURL == "" {
 				p.WebURL = "file:///android_asset/index.html"
 			}
@@ -98,7 +103,7 @@ func (p *Project) NormalizeTypeFields() {
 		p.WebMode = ""
 		p.AuthReturnURL = ""
 		p.IconSource = ""
-		p.IconSourceURL = ""
+		p.LegacyIconSourceURL = ""
 		if p.UIFramework != UIFrameworkCompose {
 			p.UIFramework = UIFrameworkXML
 		}
@@ -107,7 +112,7 @@ func (p *Project) NormalizeTypeFields() {
 		p.WebMode = ""
 		p.AuthReturnURL = ""
 		p.IconSource = ""
-		p.IconSourceURL = ""
+		p.LegacyIconSourceURL = ""
 		p.UIFramework = ""
 		p.MinSDK = 0
 		p.TargetSDK = 0

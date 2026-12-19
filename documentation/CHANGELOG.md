@@ -260,14 +260,21 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   off, instead of failing on the first asset edit.
 
 - **A site icon follows `web_url` edits**: an external WebApp
-  created with the site icon records `icon_source` /
-  `icon_source_url` in `tamk.config`; editing `web_url` and
-  rebuilding fetches the new site's icon (same guarded fetch as
-  creation) and records the new origin so later builds do not
-  fetch again. If the new site has no usable icon, the launcher
-  falls back to the default artwork instead of keeping the old
-  site's branding. Local and default icons — and projects created
-  before the origin was recorded — are never overwritten.
+  created with the site icon records `icon_source` in
+  `tamk.config`; which `web_url` the icon belongs to is local
+  state (a hash in `.cache/tamk-icon-state.json`, never
+  versioned), not a second config field duplicating `web_url`.
+  Editing `web_url` and rebuilding fetches the new site's icon
+  (same guarded fetch as creation) and records the new origin so
+  later builds do not fetch again; a missing state file (cloned
+  project, deleted cache) fetches the current site's icon once.
+  Configs that still carry the old `icon_source_url` field load
+  and migrate: the origin moves to the state file and the field
+  disappears on the next save. If the new site has no usable
+  icon, the launcher falls back to the default artwork instead
+  of keeping the old site's branding. Local and default icons —
+  and projects created before the origin was recorded — are
+  never overwritten.
 
 - **XML apps crash-looped on launch on Android 15/16**: the XML
   template read `window.insetsController` in `onCreate` before

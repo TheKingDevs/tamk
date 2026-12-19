@@ -37,11 +37,16 @@ type projectConfig struct {
 	WebMode       string                 `json:"web_mode,omitempty"`
 	AuthReturnURL string                 `json:"auth_return_url,omitempty"`
 	IconSource    string                 `json:"icon_source,omitempty"`
-	IconSourceURL string                 `json:"icon_source_url,omitempty"`
 	UIFramework   string                 `json:"ui_framework,omitempty"`
 	MinSDK        int                    `json:"min_sdk,omitempty"`
 	TargetSDK     int                    `json:"target_sdk,omitempty"`
 	Security      *entity.SecurityConfig `json:"security,omitempty"`
+	// LegacyIconSourceURL is read-only compatibility, like
+	// LegacyAuthor: configs written before the icon origin moved
+	// to local state carry "icon_source_url" duplicating web_url.
+	// It is never written back (omitempty and Save leaves it
+	// empty), so the next save migrates the config without it.
+	LegacyIconSourceURL string `json:"icon_source_url,omitempty"`
 }
 
 func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, path string) error {
@@ -58,7 +63,6 @@ func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, p
 		WebMode:       string(project.WebMode),
 		AuthReturnURL: project.AuthReturnURL,
 		IconSource:    project.IconSource,
-		IconSourceURL: project.IconSourceURL,
 		UIFramework:   string(project.UIFramework),
 		MinSDK:        project.MinSDK,
 		TargetSDK:     project.TargetSDK,
@@ -120,11 +124,11 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 		WebMode:       entity.WebContentMode(cfg.WebMode),
 		AuthReturnURL: cfg.AuthReturnURL,
 		IconSource:    cfg.IconSource,
-		IconSourceURL: cfg.IconSourceURL,
 		UIFramework:   entity.UIFramework(cfg.UIFramework),
 		MinSDK:        cfg.MinSDK,
 		TargetSDK:     cfg.TargetSDK,
 	}
+	project.LegacyIconSourceURL = cfg.LegacyIconSourceURL
 
 	// Drop fields from another engine (older configs leaked web_url
 	// into ui_apk/console projects) instead of failing the build.
