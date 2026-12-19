@@ -205,6 +205,14 @@ object TamkWebRuntime {
             window.isStatusBarContrastEnforced = false
         }
         val lightBars = luminance(color) > 0.5
+        // Install the decor view before reading insetsController:
+        // wrapWithInsets runs before setContentView, and
+        // Window.getInsetsController() dereferences the decor view,
+        // which does not exist until setContentView (or decorView
+        // itself) installs it. Reading it earlier crashes with a
+        // NullPointerException inside PhoneWindow on API 30+; the
+        // Kotlin safe-call does not help because the getter throws.
+        window.decorView
         if (Build.VERSION.SDK_INT >= 30) {
             val appearance = if (lightBars) {
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or

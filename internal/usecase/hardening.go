@@ -40,7 +40,7 @@ import (
 // hardeningVersion is part of the build cache key: bumping it forces a
 // rebuild when the generated rules, manifest or guard change, so an
 // APK built by an older, weaker pipeline is never reused silently.
-const hardeningVersion = "5"
+const hardeningVersion = "6"
 
 const (
 	attrTrue  = "true"

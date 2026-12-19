@@ -903,6 +903,15 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		}
 	}
 
+	// XML projects created before the insetsController ordering fix
+	// carry a MainActivity that crashes on API 30+; stage a fixed
+	// copy instead of editing the project (see xml_activity.go).
+	if stagedDir, err := stageXMLKotlinSources(project, projPath, scratch); err != nil {
+		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+	} else if stagedDir != "" {
+		kotlinDir = stagedDir
+	}
+
 	// Library resources and the merged, hardened manifest are shared
 	// by APK/AAB. The manifest the user wrote is never edited: the
 	// hardened copy lives in the scratch directory.

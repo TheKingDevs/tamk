@@ -106,6 +106,20 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **XML apps crash-looped on launch on Android 15/16**: the XML
+  template read `window.insetsController` in `onCreate` before
+  `setContentView`. `Window.getInsetsController()` dereferences the
+  decor view, which does not exist until `setContentView` (or
+  `decorView` itself) installs it, so the getter threw a
+  NullPointerException inside PhoneWindow on API 30+ — the Kotlin
+  safe-call cannot help because the getter itself throws. API 28
+  never took that branch, so old emulators opened the app while
+  real Android 15/16 devices showed "keeps stopping". The template
+  now sets bar appearance after `setContentView`, the WebApp
+  runtime installs the decor view before reading the controller,
+  and existing XML projects get a fixed staged copy at build time
+  (project files untouched, with a warning naming the move).
+
 - **WebApp bars follow the page background, not an accent
   theme-color**: a vivid green `theme-color` over a near-black site
   painted bright bars across the dark design. The runtime now
