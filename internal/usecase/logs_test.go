@@ -237,3 +237,46 @@ func TestWireConsoleLogging(t *testing.T) {
 		t.Error("wireConsoleLogging must be idempotent")
 	}
 }
+
+// The no-device error names the app whose logs were asked for, and
+// only suggests installing android-tools when adb itself is missing:
+// on the phone adb usually already exists and the missing piece is
+// the wireless-debugging connection.
+func TestErrNoDeviceNamesTargetAndOmitsAndroidToolsWhenAdbExists(t *testing.T) {
+	withAdb := errNoDevice{onAndroid: true, packageName: "com.example.notify", adbFound: true}.Error()
+	if !strings.Contains(withAdb, "com.example.notify") {
+		t.Errorf("error does not name the target package: %q", withAdb)
+	}
+	if strings.Contains(withAdb, "android-tools") {
+		t.Errorf("error suggests android-tools although adb exists: %q", withAdb)
+	}
+	withoutAdb := errNoDevice{onAndroid: true, packageName: "com.example.notify"}.Error()
+	if !strings.Contains(withoutAdb, "android-tools") {
+		t.Errorf("error without adb should keep the android-tools hint: %q", withoutAdb)
+	}
+	desktop := errNoDevice{packageName: "com.example.notify", adbFound: true}.Error()
+	if !strings.Contains(desktop, "com.example.notify") {
+		t.Errorf("desktop error does not name the target package: %q", desktop)
+	}
+}
+
+// --source file with no adb and no readable local file names the
+// package, the local paths that were tried, and why they failed.
+func TestLogsSourceFileNoAdbNamesTriedPaths(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("EXTERNAL_STORAGE", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	uc := NewLogsUseCase(nil)
+	err := uc.Run(t.Context(), LogsOptions{Package: "com.example.notify", Source: "file"})
+	if err == nil {
+		t.Fatal("Run succeeded without adb or a readable log file")
+	}
+	for _, want := range []string{"com.example.notify", "app.log", "adb was not found"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+}

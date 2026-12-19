@@ -120,3 +120,63 @@ func TestParseShellProjectFlag(t *testing.T) {
 		t.Errorf("unknown argument error = %v", err)
 	}
 }
+
+// A bare name that does not exist relative to the cwd resolves in
+// the usual project roots: 'tamk logs --project notify' from the
+// home directory finds ~/projects/kotlin/notify.
+func TestResolveProjectDirBareNameSearchesUsualRoots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TAMK_PROJECT_DIR", "")
+	notify := writeProjectFolder(t, filepath.Join(home, "projects", "kotlin"), "notify")
+	// A same-named folder without tamk.config is not a project and
+	// must not make the match ambiguous.
+	if err := os.MkdirAll(filepath.Join(home, "workspace", "notify"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveProjectDir("notify", home)
+	if err != nil || got != notify {
+		t.Errorf("resolveProjectDir(notify) from home = %q, %v; want %q", got, err, notify)
+	}
+	// A relative hit still wins over the roots search.
+	local := writeProjectFolder(t, home, "notify")
+	got, err = resolveProjectDir("notify", home)
+	if err != nil || got != local {
+		t.Errorf("resolveProjectDir(notify) with local folder = %q, %v; want %q", got, err, local)
+	}
+}
+
+// Two projects with the same bare name in different roots are an
+// error listing both candidates, never a silent pick.
+func TestResolveProjectDirBareNameAmbiguous(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TAMK_PROJECT_DIR", "")
+	a := writeProjectFolder(t, filepath.Join(home, "projects", "kotlin"), "notify")
+	b := writeProjectFolder(t, filepath.Join(home, "workspace"), "notify")
+	_, err := resolveProjectDir("notify", home)
+	if err == nil || !strings.Contains(err.Error(), a) || !strings.Contains(err.Error(), b) {
+		t.Errorf("ambiguous bare name error = %v; want both %q and %q listed", err, a, b)
+	}
+}
+
+// A bare name found nowhere suggests passing the full path and
+// still never echoes the value (it may be an old password).
+func TestResolveProjectDirBareNameNotFoundSuggestsPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TAMK_PROJECT_DIR", "")
+	_, err := resolveProjectDir("hunter2secret", home)
+	if err == nil || !strings.Contains(err.Error(), "full path") ||
+		strings.Contains(err.Error(), "hunter2secret") {
+		t.Errorf("not-found bare name error = %v", err)
+	}
+	// A value with separators is taken literally, not searched.
+	writeProjectFolder(t, filepath.Join(home, "projects", "kotlin"), "notify")
+	if _, err := resolveProjectDir("kotlin/notify", home); err == nil {
+		t.Error("path with separators resolved through the roots search, want literal failure")
+	}
+}
