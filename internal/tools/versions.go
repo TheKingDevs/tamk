@@ -157,6 +157,27 @@ func versionCore(version string) ([]int, bool) {
 
 var versionToken = regexp.MustCompile(`\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?`)
 
+// namedVersionToken matches the version a tool names as its own:
+// on the same line as the tool name or the word "version". Tool
+// output is not always just the version — on Termux the Kotlin
+// launcher first prints a native-library warning carrying that
+// library's version (jansi-2.4.0-...), and taking the first
+// version-looking token in the output reported the compiler as
+// 2.4.0, below the minimum, sending setup off to re-download a
+// healthy pinned copy.
+var namedVersionToken = regexp.MustCompile(
+	`(?i)(?:kotlinc-jvm|openjdk|aapt2?|apksigner|bundletool|d8|r8|version)[^\d\n]*(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?)`)
+
+// ExtractVersion pulls a tool's version out of its version-probe
+// output: the version it names as its own when there is one, else
+// the first version-looking token, else "".
+func ExtractVersion(output string) string {
+	if match := namedVersionToken.FindStringSubmatch(output); match != nil {
+		return match[1]
+	}
+	return versionToken.FindString(output)
+}
+
 // probeTimeout bounds one version probe. It is generous because
 // a JVM tool's first start on a phone is measured in seconds
 // (the Kotlin launcher alone takes ~6s there even tuned): a
@@ -186,7 +207,7 @@ func probeVersion(ctx context.Context, argv []string, toolsDir string) string {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- argv is a resolved build tool plus a fixed version flag
 	cmd.Env = probeEnv(toolsDir)
 	out, err := cmd.CombinedOutput()
-	if match := versionToken.FindString(string(out)); match != "" {
+	if match := ExtractVersion(string(out)); match != "" {
 		return match
 	}
 	cause := strings.TrimSpace(string(out))

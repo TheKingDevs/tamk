@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -57,8 +56,6 @@ func toolOrigin(tool, toolsDir, tamkHome string) string {
 	return "PATH"
 }
 
-var versionNumber = regexp.MustCompile(`\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?`)
-
 // probeToolVersion is tools.ProbeVersion, kept under the local name
 // the call sites already use.
 func probeToolVersion(ctx context.Context, argv []string) string {
@@ -76,7 +73,7 @@ func probeR8(ctx context.Context, r8Tool, probePath string) (version string, met
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput() // #nosec G204 -- resolved R8 plus fixed probe flags
-	version = versionNumber.FindString(string(out))
+	version = tools.ExtractVersion(string(out))
 	if version == "" {
 		version = "unknown"
 	}
