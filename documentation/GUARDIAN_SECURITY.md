@@ -170,10 +170,10 @@ T.A.M.K uses **direct kotlinc compilation** (no Gradle), which means:
 
 ```bash
 # Basic build with security
-tamk build -p <password> --guardian
+tamk build --guardian
 
 # Verbose output to see security steps
-tamk build -p <password> --guardian -V
+tamk build --guardian -V
 ```
 
 ### Build Output
@@ -420,10 +420,10 @@ fun onSecurityThreat(threat: SecurityThreat) {
 
 ```bash
 # Development (fast, no security)
-tamk build -p senha
+tamk build
 
 # Production (secure)
-tamk build -p senha --guardian
+tamk build --guardian
 ```
 
 ### 2. Protect Sensitive Data
@@ -449,15 +449,15 @@ tamk build -p senha --guardian
 ```bash
 # Test with Frida attached
 frida-server &
-tamk build -p senha --guardian
+tamk build --guardian
 # Should detect Frida
 
 # Test on rooted device
-tamk build -p senha --guardian
+tamk build --guardian
 # Should detect root
 
 # Test with debugger
-tamk build -p senha --guardian
+tamk build --guardian
 # Should detect debugger
 ```
 

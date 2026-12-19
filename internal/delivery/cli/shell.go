@@ -16,7 +16,6 @@ import (
 	repoFS "github.com/TheKingDevs/tamk/internal/repository/filesystem"
 	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/internal/usecase"
-	"github.com/TheKingDevs/tamk/pkg/errors"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
@@ -144,7 +143,7 @@ func (s *shellState) exec(input string) error {
 	case "build":
 		return s.doBuild(args)
 	case "dev":
-		return s.doDev()
+		return s.doDev(args)
 	case "setup":
 		return s.doSetup()
 	case "update":
@@ -152,7 +151,7 @@ func (s *shellState) exec(input string) error {
 	case "run":
 		return s.doRun(args)
 	case "install":
-		return s.doInstall()
+		return s.doInstall(args)
 	default:
 		return fmt.Errorf("unknown command: %s (type 'help' for available commands)", cmd)
 	}
@@ -166,10 +165,10 @@ func (s *shellState) showHelp() error {
 	entries := []entry{
 		{"help", "Show this help message"},
 		{"create", "Create a new project via interactive wizard"},
-		{"build", "Build APK from current directory project (asks for the keystore password)"},
-		{"dev", "Start development mode with HMR"},
+		{"build [-p <project>]", "Build APK (asks for the keystore password; -p selects the project folder)"},
+		{"dev [-p <project>]", "Start development mode with HMR"},
 		{"run <code>", "Execute Kotlin/Java snippet"},
-		{"install", "Serve APK download via local HTTP server"},
+		{"install [-p <project>]", "Serve APK download via local HTTP server"},
 		{"setup", "Download SDK and generate debug keystore"},
 		{"update", "Check for T.A.M.K updates"},
 		{"version", "Show version and environment info"},
@@ -237,23 +236,59 @@ func (s *shellState) doCreate() error {
 	return createProjectInteractive(ctx, s.createUC)
 }
 
+// parseShellProjectFlag extracts -p/--project (and, for build,
+// --password/--debug) from shell command arguments, with the same
+// meaning as the CLI flags: -p selects the project folder, never
+// the password. Unknown arguments are an error instead of being
+// silently ignored.
+func parseShellProjectFlag(args []string, allowPasswordAndDebug bool) (project, pwd string, debugBuild bool, err error) {
+	pwd = password
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		value := func() (string, bool) {
+			if i+1 < len(args) {
+				i++
+				return args[i], true
+			}
+			return "", false
+		}
+		switch {
+		case arg == "-p" || arg == "--project":
+			v, ok := value()
+			if !ok {
+				return "", "", false, fmt.Errorf("%s needs a project folder: %s", arg, projectFlagMigrationNote)
+			}
+			project = v
+		case strings.HasPrefix(arg, "--project="):
+			project = strings.TrimPrefix(arg, "--project=")
+		case allowPasswordAndDebug && arg == "--password":
+			v, ok := value()
+			if !ok {
+				return "", "", false, fmt.Errorf("--password needs a value (or leave it out and answer the prompt)")
+			}
+			pwd = v
+		case allowPasswordAndDebug && strings.HasPrefix(arg, "--password="):
+			pwd = strings.TrimPrefix(arg, "--password=")
+		case allowPasswordAndDebug && arg == "--debug":
+			debugBuild = true
+		default:
+			return "", "", false, fmt.Errorf("unknown argument %q: use -p/--project <folder>%s", arg, map[bool]string{true: ", --debug, or --password", false: ""}[allowPasswordAndDebug])
+		}
+	}
+	return project, pwd, debugBuild, nil
+}
+
 func (s *shellState) doBuild(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	if !s.projRepo.Exists(ctx, s.cwd) {
-		return fmt.Errorf("no project found in %s: %w", s.cwd, errors.ErrProjectNotFound)
+	project, pwd, debugBuild, err := parseShellProjectFlag(args, true)
+	if err != nil {
+		return err
 	}
-
-	pwd := password
-	debugBuild := false
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-p" && i+1 < len(args) {
-			pwd = args[i+1]
-		}
-		if args[i] == "--debug" {
-			debugBuild = true
-		}
+	projPath, err := resolveProjectDir(project, s.cwd)
+	if err != nil {
+		return err
 	}
 
 	if err := ensureToolsResolved(ctx,
@@ -269,7 +304,7 @@ func (s *shellState) doBuild(args []string) error {
 	}
 
 	result, err := s.buildUC.FullBuild(ctx, usecase.BuildInput{
-		ProjectPath: s.cwd,
+		ProjectPath: projPath,
 		Debug:       debugBuild,
 		Password:    pwd,
 	})
@@ -283,12 +318,17 @@ func (s *shellState) doBuild(args []string) error {
 	return nil
 }
 
-func (s *shellState) doDev() error {
+func (s *shellState) doDev(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	if !s.projRepo.Exists(ctx, s.cwd) {
-		return fmt.Errorf("no project found in %s: %w", s.cwd, errors.ErrProjectNotFound)
+	project, _, _, err := parseShellProjectFlag(args, false)
+	if err != nil {
+		return err
+	}
+	projPath, err := resolveProjectDir(project, s.cwd)
+	if err != nil {
+		return err
 	}
 
 	fmt.Println("\033[33mStarting dev mode (press Ctrl+C to stop and return to shell)...\033[0m")
@@ -300,7 +340,7 @@ func (s *shellState) doDev() error {
 	} else {
 		s.devUC.SetPasswordPrompt(nil)
 	}
-	if err := s.devUC.Start(ctx, s.cwd, password); err != nil {
+	if err := s.devUC.Start(ctx, projPath, password); err != nil {
 		return err
 	}
 	defer s.devUC.Stop(ctx)
@@ -353,12 +393,21 @@ func (s *shellState) doRun(args []string) error {
 	return nil
 }
 
-func (s *shellState) doInstall() error {
+func (s *shellState) doInstall(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	project, _, _, err := parseShellProjectFlag(args, false)
+	if err != nil {
+		return err
+	}
+	projPath, err := resolveProjectDir(project, s.cwd)
+	if err != nil {
+		return err
+	}
+
 	installUC := usecase.NewInstallUseCase()
-	if _, err := installUC.Serve(ctx, s.cwd, 9090); err != nil {
+	if _, err := installUC.Serve(ctx, projPath, 9090); err != nil {
 		return err
 	}
 
@@ -366,8 +415,10 @@ func (s *shellState) doInstall() error {
 	return nil
 }
 
-// maskSecrets removes password values from a command line before it is
-// kept in shell history.
+// maskSecrets removes password values from a command line before it
+// is kept in shell history. The -p value is masked too: -p means
+// --project now, but a password typed after it out of old habit
+// must not land in history either.
 func maskSecrets(input string) string {
 	parts := strings.Fields(input)
 	for i, part := range parts {

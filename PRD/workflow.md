@@ -191,7 +191,7 @@ Sistema de gerenciamento de ferramentas com suporte multiplataforma:
 |:--|:--|:--|
 | `tamk version` | Mostra versão + ambiente | ✅ |
 | `tamk create` | Wizard interativo de criação | ✅ |
-| `tamk build -p SENHA` | Build completo de APK | ✅ |
+| `tamk build` | Build completo de APK | ✅ |
 | `tamk run [arquivo]` | Executa Kotlin/Java nativamente | ✅ |
 | `tamk dev` | Modo dev com HMR | ✅ |
 | `tamk setup` | Download SDK + keystore + tools | ✅ |

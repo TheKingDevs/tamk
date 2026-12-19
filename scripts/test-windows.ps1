@@ -101,5 +101,5 @@ Write-Host "Next steps:" -ForegroundColor Yellow
 Write-Host "  1. Install Android SDK build-tools"
 Write-Host "  2. Install Kotlin compiler"
 Write-Host "  3. Run: tamk-windows-amd64.exe setup"
-Write-Host "  4. Run: tamk-windows-amd64.exe build -p YOUR_PASSWORD"
+Write-Host "  4. Run: tamk-windows-amd64.exe build"
 Write-Host ""

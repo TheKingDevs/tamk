@@ -18,7 +18,6 @@ import (
 	repoFS "github.com/TheKingDevs/tamk/internal/repository/filesystem"
 	"github.com/TheKingDevs/tamk/internal/tools"
 	"github.com/TheKingDevs/tamk/internal/usecase"
-	"github.com/TheKingDevs/tamk/pkg/errors"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
@@ -67,7 +66,13 @@ func NewRootCmd() *cobra.Command {
 	}
 
 	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "V", false, "Debug-level logging")
-	cmd.PersistentFlags().StringVarP(&password, "password", "p", "", "Keystore password")
+	// No -p shorthand for the password: -p means --project on the
+	// commands that operate on a project. The hidden prompt is the
+	// normal way in; --password stays for scripts.
+	cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the hidden prompt; a flag value is visible in shell history and process lists)")
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return flagErrorWithMigration(err)
+	})
 	cmd.PersistentFlags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
 	cmd.PersistentFlags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and obfuscated with R8")
 	cmd.PersistentFlags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
@@ -132,17 +137,23 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
 
 func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectRepository) *cobra.Command {
 	var buildTarget string
+	var projectDir string
 
 	cmd := &cobra.Command{
 		Use:   "build",
-		Short: "Build APK or AAB from current project (hardened distribution build by default; --debug for a debuggable build)",
+		Short: "Build APK or AAB (hardened distribution build by default; --debug for a debuggable build)",
+		Long: `Build the project in the current folder, or the one -p/--project
+points at from anywhere: tamk build -p MyApp. The keystore password
+is asked at a hidden prompt (or passed with --password).`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			ctx := cmd.Context()
-			if !projRepo.Exists(ctx, cwd) {
-				return fmt.Errorf("no project found in current directory: %w", errors.ErrProjectNotFound)
+			projPath, err := resolveProjectDir(projectDir, cwd)
+			if err != nil {
+				return err
 			}
-			if project, err := projRepo.Load(ctx, cwd); err == nil {
+			if project, err := projRepo.Load(ctx, projPath); err == nil {
 				if project.Type == entity.ProjectTypeConsole {
 					return fmt.Errorf("console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'")
 				}
@@ -171,7 +182,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 			}
 
 			result, err := uc.FullBuild(ctx, usecase.BuildInput{
-				ProjectPath: cwd,
+				ProjectPath: projPath,
 				Password:    pwd,
 				Targets:     targets,
 				Guardian:    guardian,
@@ -190,6 +201,7 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 			return nil
 		},
 	}
+	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder to build (folder name or path; default: current folder)")
 	cmd.Flags().StringVar(&buildTarget, "target", "apk", "Build target: apk, aab, or apk,aab")
 	cmd.Flags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
 	return cmd
@@ -221,15 +233,18 @@ func parseBuildTargets(s string) ([]entity.BuildTarget, error) {
 }
 
 func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.Command {
-	return &cobra.Command{
+	var projectDir string
+	cmd := &cobra.Command{
 		Use:   "dev",
 		Short: "Start development mode with HMR",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			if !projRepo.Exists(ctx, cwd) {
-				return fmt.Errorf("no project found in current directory: %w", errors.ErrProjectNotFound)
+			projPath, err := resolveProjectDir(projectDir, cwd)
+			if err != nil {
+				return err
 			}
 
 			// Interactive session: ask the keystore password once
@@ -243,7 +258,7 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 			} else {
 				uc.SetPasswordPrompt(nil)
 			}
-			if err := uc.Start(ctx, cwd, password); err != nil {
+			if err := uc.Start(ctx, projPath, password); err != nil {
 				return err
 			}
 			defer uc.Stop(ctx)
@@ -252,6 +267,8 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 			return nil
 		},
 	}
+	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder to run dev mode for (folder name or path; default: current folder)")
+	return cmd
 }
 
 func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
@@ -308,7 +325,8 @@ func newRunCmd(tools tools.ToolManager) *cobra.Command {
 
 func newInstallCmd(projRepo *repoFS.ProjectRepository) *cobra.Command {
 	installUC := usecase.NewInstallUseCase()
-	return &cobra.Command{
+	var projectDir string
+	cmd := &cobra.Command{
 		Use:   "install [port]",
 		Short: "Serve APK download via local HTTP server",
 		Long:  `Start a local HTTP server to download the APK on your Android device.`,
@@ -327,11 +345,12 @@ func newInstallCmd(projRepo *repoFS.ProjectRepository) *cobra.Command {
 				port = parsed
 			}
 
-			if !projRepo.Exists(ctx, cwd) {
-				return fmt.Errorf("no project found in current directory: %w", errors.ErrProjectNotFound)
+			projPath, err := resolveProjectDir(projectDir, cwd)
+			if err != nil {
+				return err
 			}
 
-			_, err := installUC.Serve(ctx, cwd, port)
+			_, err = installUC.Serve(ctx, projPath, port)
 			if err != nil {
 				return err
 			}
@@ -340,6 +359,8 @@ func newInstallCmd(projRepo *repoFS.ProjectRepository) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose APK to serve (folder name or path; default: current folder)")
+	return cmd
 }
 
 func newUpdateCmd(uc *usecase.UpdateUseCase) *cobra.Command {

@@ -89,10 +89,10 @@ tamk version
 | Comando | Descricao |
 | :--- | :--- |
 | `tamk create` | Assistente interativo de criacao de projeto |
-| `tamk build -p senha` | Compila e assina APK |
-| `tamk dev` | Modo desenvolvimento com HMR |
+| `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
+| `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
 | `tamk setup` | Download SDK + geracao debug keystore |
-| `tamk install [porta]` | Servidor HTTP + QR code para instalar APK |
+| `tamk install [porta] [-p projeto]` | Servidor HTTP + QR code para instalar APK |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
 | `tamk shell` | REPL interativo |
@@ -101,7 +101,8 @@ tamk version
 
 | Flag | Descricao |
 | :--- | :--- |
-| `-p, --password SENHA` | Senha da keystore |
+| `-p, --project PASTA` | Pasta do projeto em `build`/`dev`/`install` (nome ou caminho) |
+| `--password SENHA` | Senha da keystore (prefira o prompt; a flag aparece no historico e na lista de processos) |
 | `-V, --verbose` | Logs detalhados (DEBUG) |
 
 ---

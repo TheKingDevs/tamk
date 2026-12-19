@@ -85,7 +85,7 @@ Replace with your HTML or edit the template. Example:
 ## Step 3: Build APK
 
 ```bash
-tamk build -p YOUR_PASSWORD
+tamk build
 ```
 
 The pipeline executes:

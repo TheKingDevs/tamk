@@ -250,7 +250,7 @@ tamk/
 | :--- | :--- | :--- |
 | `tamk version` | `newVersionCmd` | Show version + environment info |
 | `tamk create` | `newCreateCmd` | Create project (wizard or flags) |
-| `tamk build -p SENHA` | `newBuildCmd` | Full APK build (compile + sign + align) |
+| `tamk build [-p <project>]` | `newBuildCmd` | Full APK build (compile + sign + align); password via prompt or `--password` |
 | `tamk dev` | `newDevCmd` | HMR development mode with live reload |
 | `tamk run [ARQUIVO]` | `newRunCmd` | Execute Kotlin/Java snippet |
 | `tamk install [port]` | `newInstallCmd` | Serve APK download via HTTP + QR code |
@@ -298,7 +298,8 @@ tamk/
 
 | Flag | Description |
 | :--- | :--- |
-| `-p, --password SENHA` | Keystore password (prompted if missing) |
+| `-p, --project <folder>` | Project folder for `build`/`dev`/`install` (name or path) |
+| `--password SENHA` | Keystore password (prompted if missing; no shorthand) |
 | `-V, --verbose` | Debug-level logging |
 
 ---
@@ -769,7 +770,7 @@ The Guardian Security System provides multi-layered APK protection without requi
 
 ```bash
 # Build with security protection
-tamk build -p <password> --guardian
+tamk build --guardian
 
 # Verify security features
 jadx -d decompiled app.apk
@@ -873,9 +874,9 @@ tamk create -n RegTestWebLocal -t webapp -v 1.0.0 -a Agent --web-mode internal
 tamk create -n RegTestWebExtern -t webapp -v 1.0.0 -a Agent --web-mode external --url https://example.com
 
 # Build all 3
-cd "$(mktemp -d)"/RegTestUIAPK && tamk build -p test123
-cd "$(mktemp -d)"/RegTestWebLocal && tamk build -p test123
-cd "$(mktemp -d)"/RegTestWebExtern && tamk build -p test123
+cd "$(mktemp -d)"/RegTestUIAPK && tamk build
+cd "$(mktemp -d)"/RegTestWebLocal && tamk build
+cd "$(mktemp -d)"/RegTestWebExtern && tamk build
 ```
 
 **ALL 3 builds MUST succeed. If any fails, the change has a regression.**
