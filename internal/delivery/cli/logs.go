@@ -1,0 +1,126 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/spf13/cobra"
+
+	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/internal/domain/entity"
+	repoFS "github.com/TheKingDevs/tamk/internal/repository/filesystem"
+	"github.com/TheKingDevs/tamk/internal/usecase"
+	"github.com/TheKingDevs/tamk/pkg/logger"
+)
+
+// tamk logs: the installed app's logs, filtered to the project.
+//
+//	tamk logs                  follow the app in the current folder
+//	tamk logs -p MyApp         follow another project
+//	tamk logs --level e        errors and crashes only
+//	tamk logs --no-follow      recent lines, then exit
+//	tamk logs --clear          clear the buffer, then follow
+//	tamk logs --source file    the app's own log file instead
+//	tamk logs --device 192.168.0.10:37123   Wi-Fi / wireless debugging
+//
+// Works for ui_apk (XML and Compose) and WebApp (internal and
+// external): templates and the generated runtime emit structured
+// logs under the "tamk" tag, WebView console and load errors are
+// captured, and crashes print with their stack. See
+// documentation/APP_LOGS.md for what each scenario allows.
+func newLogsCmd(projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.Command {
+	var (
+		projectDir string
+		pkg        string
+		device     string
+		source     string
+		level      string
+		tag        string
+		lines      int
+		noFollow   bool
+		clear      bool
+	)
+	cmd := &cobra.Command{
+		Use:   "logs",
+		Short: "Show the installed app's logs (follow, filter, crash stack)",
+		Long: `Show the logs of the installed app for the project in the current
+folder, or the one -p/--project points at: tamk logs -p MyApp.
+
+By default it prints the recent lines for the app and then follows
+new ones until Ctrl+C, over adb (USB, emulator or Wi-Fi). App logs
+from the templates, WebView console messages and load errors, and
+the crash stack when the app dies all appear, filtered to this app
+across restarts. --level filters by severity, --tag by log tag,
+--clear clears the buffer first, --no-follow prints and exits.
+
+--source file reads the app's own log file (logs/tamk.log in its
+external files directory) instead of logcat, which survives the
+logcat buffer. On the same phone in Termux, Android does not let
+one app read another's logs: pair wireless debugging once and pass
+--device <host:port>. Details in documentation/APP_LOGS.md.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			minLevel, err := usecase.ParseLogLevel(level)
+			if err != nil {
+				return err
+			}
+			switch source {
+			case "auto", "logcat", "file":
+			default:
+				return fmt.Errorf("unknown log source %q (valid: auto, logcat, file)", source)
+			}
+			if lines < 0 {
+				return fmt.Errorf("--lines must be zero or more")
+			}
+
+			packageName := strings.TrimSpace(pkg)
+			if packageName == "" {
+				cwd, _ := os.Getwd()
+				projPath, err := resolveProjectDir(projectDir, cwd)
+				if err != nil {
+					return err
+				}
+				project, err := projRepo.Load(cmd.Context(), projPath)
+				if err != nil {
+					return err
+				}
+				if project.Type == entity.ProjectTypeConsole {
+					return fmt.Errorf("console projects have no installed app to log: run it with 'tamk run' and read its output there")
+				}
+				packageName = project.PackageName
+			}
+			if packageName == "" {
+				return fmt.Errorf("no package name: run inside a project folder, point -p/--project at one, or pass --package <package>")
+			}
+
+			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			uc := usecase.NewLogsUseCase(cfg)
+			return uc.Run(ctx, usecase.LogsOptions{
+				Package:  packageName,
+				Device:   device,
+				Source:   source,
+				MinLevel: minLevel,
+				Tag:      tag,
+				Lines:    lines,
+				Follow:   !noFollow,
+				Clear:    clear,
+				Out:      cmd.OutOrStdout(),
+				Color:    logger.ColorEnabled(),
+			})
+		},
+	}
+	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose app logs to show (folder name or path; default: current folder)")
+	cmd.Flags().StringVar(&pkg, "package", "", "Package name to show logs for, without a project folder")
+	cmd.Flags().StringVar(&device, "device", "", "adb device serial or host:port (Wi-Fi / wireless debugging); default: the only connected device")
+	cmd.Flags().StringVar(&source, "source", "auto", "Log source: auto, logcat or file (the app's own logs/tamk.log)")
+	cmd.Flags().StringVar(&level, "level", "i", "Minimum level: v, d, i, w or e")
+	cmd.Flags().StringVar(&tag, "tag", "", "Only this log tag (for example tamk, AndroidRuntime, chromium)")
+	cmd.Flags().IntVarP(&lines, "lines", "n", 100, "Recent lines to show before following (0 = none)")
+	cmd.Flags().BoolVar(&noFollow, "no-follow", false, "Print recent lines and exit instead of following")
+	cmd.Flags().BoolVar(&clear, "clear", false, "Clear the log buffer (or file) first")
+	return cmd
+}

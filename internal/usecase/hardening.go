@@ -40,7 +40,7 @@ import (
 // hardeningVersion is part of the build cache key: bumping it forces a
 // rebuild when the generated rules, manifest or guard change, so an
 // APK built by an older, weaker pipeline is never reused silently.
-const hardeningVersion = "7"
+const hardeningVersion = "8"
 
 const (
 	attrTrue  = "true"
@@ -164,12 +164,13 @@ func releaseKeepRules(packageName, dictionaryPath, seedsPath, usagePath string) 
 -keepattributes Signature,InnerClasses,EnclosingMethod,AnnotationDefault,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,RuntimeVisibleTypeAnnotations
 -keepattributes !SourceFile,!LineNumberTable,!LocalVariableTable,!LocalVariableTypeTable
 
-# Debug logging is compiled out of distribution builds. w/e stay so
-# genuine failures remain diagnosable in the field.
+# Verbose/debug logging is compiled out of distribution builds.
+# Info and above stay: 'tamk logs' reads them from the installed
+# app, and genuine failures must remain diagnosable in the field.
+# Never log secrets or user data at info level or above.
 -assumenosideeffects class android.util.Log {
     public static *** v(...);
     public static *** d(...);
-    public static *** i(...);
 }
 
 # Aggressive renaming: one flat package, access widening and overload
@@ -1143,6 +1144,7 @@ class TamkGuardApplication : Application() {
             TamkGuard.stop(base)
         }
         super.attachBaseContext(base)
+        TamkLog.init(this)
     }
 }
 
@@ -1156,6 +1158,7 @@ class TamkGuardProvider : ContentProvider() {
         if (!TamkGuard.verifyContext(ctx)) {
             TamkGuard.stop(ctx)
         }
+        TamkLog.init(ctx)
         return true
     }
 

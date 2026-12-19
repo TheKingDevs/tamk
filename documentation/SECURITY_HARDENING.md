@@ -32,7 +32,9 @@ otimizar e ofuscar deixou de ser opcional no build de distribuição.
   aplicadas automaticamente;
 - metadados de depuração removidos: sem `SourceFile`, sem tabela de
   linhas, sem SMAP do Kotlin, sem asserções com nome de parâmetro e
-  sem `Log.v/d/i` (o `Log.w/e` fica para diagnóstico de falha real);
+  sem `Log.v/d` (o `Log.i/w/e` fica para diagnóstico e para o
+  `tamk logs`; nunca logue segredo nem dado do usuário em info ou
+  acima — ver [APP_LOGS.md](APP_LOGS.md));
 - anotações de runtime e assinaturas genéricas são mantidas porque
   Compose, ciclo de vida, SavedState e a ponte JavaScript as leem por
   reflexão. Os metadados do Kotlin são reescritos pelo R8 já com os

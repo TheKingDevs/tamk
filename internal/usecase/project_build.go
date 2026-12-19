@@ -847,6 +847,7 @@ type buildPlan struct {
 	manifestPath   string
 	injectedResZip string
 	guardSrcDir    string
+	logSrcDir      string
 	fingerprints   []string
 	// r8MetadataPath is where R8 writes its build metadata
 	// (r8.json) when the resolved R8 supports it and an AAB target
@@ -1058,6 +1059,13 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		}
 		plan.guardSrcDir = guardSrcDir
 	}
+	// Structured logging is generated into debug and release alike:
+	// 'tamk logs' reads the same tag and file either way.
+	logSrcDir, err := writeAppLogSource(scratch, project.PackageName)
+	if err != nil {
+		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+	}
+	plan.logSrcDir = logSrcDir
 
 	// If Guardian is enabled, copy security templates to project. A
 	// missing or unreadable template fails the build: shipping an APK
@@ -1471,6 +1479,9 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	kotlinArgs := []string{kotlinDir}
 	if plan.guardSrcDir != "" {
 		kotlinArgs = append(kotlinArgs, plan.guardSrcDir)
+	}
+	if plan.logSrcDir != "" {
+		kotlinArgs = append(kotlinArgs, plan.logSrcDir)
 	}
 	if !rCompiled {
 		// No javac: kotlinc still needs R symbols; app R fields are
