@@ -45,16 +45,24 @@ type BuildTool struct {
 	Downloadable bool
 }
 
+// Canonical build tool names, shared by the catalog, resolution and
+// version policy so they can never drift apart.
+const (
+	toolAAPT2     = "aapt2"
+	toolZipalign  = "zipalign"
+	toolApkSigner = "apksigner"
+)
+
 // buildToolCatalog lists every tool a build can need, in the order
 // guidance should present them.
 var buildToolCatalog = []BuildTool{
 	{Name: "keytool", TermuxPackage: TermuxJDKPackage},
 	{Name: "java", TermuxPackage: TermuxJDKPackage},
 	{Name: "javac", TermuxPackage: TermuxJDKPackage},
-	{Name: "aapt2", TermuxPackage: "aapt2", Downloadable: true},
-	{Name: "zipalign", TermuxPackage: "aapt", Downloadable: true},
+	{Name: toolAAPT2, TermuxPackage: toolAAPT2, Downloadable: true},
+	{Name: toolZipalign, TermuxPackage: "aapt", Downloadable: true},
 	{Name: "kotlinc", Downloadable: true},
-	{Name: "apksigner", Downloadable: true},
+	{Name: toolApkSigner, Downloadable: true},
 	{Name: "d8", Downloadable: true},
 	{Name: "r8", Downloadable: true},
 	{Name: "bundletool", Downloadable: true},
@@ -139,16 +147,16 @@ func Names(missing []MissingTool) []string {
 // resolves paths: no downloads, no installs.
 func CheckMissing(ctx context.Context, m ToolManager, names []string) []MissingTool {
 	resolvers := map[string]func(context.Context) (string, error){
-		"keytool":    m.Keytool,
-		"java":       m.Java,
-		"javac":      func(context.Context) (string, error) { return ResolveJavac(m.ToolsDir()) },
-		"aapt2":      m.AAPT2,
-		"zipalign":   m.Zipalign,
-		"kotlinc":    m.KotlinCompiler,
-		"apksigner":  m.ApkSigner,
-		"d8":         m.D8,
-		"r8":         m.R8,
-		"bundletool": m.Bundletool,
+		"keytool":     m.Keytool,
+		"java":        m.Java,
+		"javac":       func(context.Context) (string, error) { return ResolveJavac(m.ToolsDir()) },
+		toolAAPT2:     m.AAPT2,
+		toolZipalign:  m.Zipalign,
+		"kotlinc":     m.KotlinCompiler,
+		toolApkSigner: m.ApkSigner,
+		"d8":          m.D8,
+		"r8":          m.R8,
+		"bundletool":  m.Bundletool,
 	}
 	wanted := make(map[string]bool, len(names))
 	for _, name := range names {

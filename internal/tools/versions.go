@@ -46,16 +46,16 @@ const (
 // is the compiler the bundled libraries and Compose support are
 // paired with, and the JDK floor is the documented requirement.
 var minimumToolVersions = map[string]string{
-	"java":       "21",
-	"keytool":    "21",
-	"javac":      "21",
-	"aapt2":      "2.19",
-	"zipalign":   "35.0.0",
-	"kotlinc":    PinnedKotlinVersion,
-	"apksigner":  "0.9",
-	"d8":         "9.2.0",
-	"r8":         "9.2.0",
-	"bundletool": "1.18.0",
+	"java":        "21",
+	"keytool":     "21",
+	"javac":       "21",
+	toolAAPT2:     "2.19",
+	toolZipalign:  "35.0.0",
+	"kotlinc":     PinnedKotlinVersion,
+	toolApkSigner: "0.9",
+	"d8":          "9.2.0",
+	"r8":          "9.2.0",
+	"bundletool":  "1.18.0",
 }
 
 // MinimumVersion returns the oldest supported version of a tool.

@@ -78,7 +78,7 @@ func (m *systemToolManager) ensureAndroidJar() error {
 // left in the directory could not run under bionic, so it must
 // never shadow the pkg copy.
 func (m *systemToolManager) managedTool(name string) string {
-	if (name == "aapt2" || name == "zipalign") && config.IsTermuxEnv() {
+	if (name == toolAAPT2 || name == toolZipalign) && config.IsTermuxEnv() {
 		return ""
 	}
 	candidates := []string{
@@ -234,21 +234,21 @@ func (m *systemToolManager) Bundletool(_ context.Context) (string, error) {
 }
 
 func (m *systemToolManager) AAPT2(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("aapt2"); ok {
+	if p, ok := m.cache.Get(toolAAPT2); ok {
 		return p, nil
 	}
 
-	p, err := m.resolveTool("aapt2")
+	p, err := m.resolveTool(toolAAPT2)
 	if err != nil {
 		return "", fmt.Errorf("aapt2 not available: %w", err)
 	}
 
-	m.cache.Set("aapt2", p)
+	m.cache.Set(toolAAPT2, p)
 	return p, nil
 }
 
 func (m *systemToolManager) ApkSigner(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("apksigner"); ok {
+	if p, ok := m.cache.Get(toolApkSigner); ok {
 		return p, nil
 	}
 
@@ -257,10 +257,10 @@ func (m *systemToolManager) ApkSigner(_ context.Context) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("apksigner not available: %w", err)
 		}
-		m.cache.Set("apksigner", p)
+		m.cache.Set(toolApkSigner, p)
 		return p, nil
 	}
-	p, err := m.resolveTool("apksigner")
+	p, err := m.resolveTool(toolApkSigner)
 	if err != nil {
 		p, err = m.javaTool("apksigner.jar")
 		if err != nil {
@@ -279,21 +279,21 @@ func (m *systemToolManager) ApkSigner(_ context.Context) (string, error) {
 		p = fmt.Sprintf("%s -jar %s", java, jar)
 	}
 
-	m.cache.Set("apksigner", p)
+	m.cache.Set(toolApkSigner, p)
 	return p, nil
 }
 
 func (m *systemToolManager) Zipalign(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("zipalign"); ok {
+	if p, ok := m.cache.Get(toolZipalign); ok {
 		return p, nil
 	}
 
-	p, err := m.resolveTool("zipalign")
+	p, err := m.resolveTool(toolZipalign)
 	if err != nil {
 		return "", fmt.Errorf("zipalign not available: %w", err)
 	}
 
-	m.cache.Set("zipalign", p)
+	m.cache.Set(toolZipalign, p)
 	return p, nil
 }
 

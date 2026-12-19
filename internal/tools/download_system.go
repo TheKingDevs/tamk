@@ -81,9 +81,9 @@ func buildToolsPlan(goos, goarch string, termux bool) (url string, jarsOnly bool
 // buildToolsFiles is the subset of the build-tools archive tamk needs;
 // extracting everything would also install LLVM/renderscript (~150 MB).
 var buildToolsFiles = map[string]bool{
-	"aapt2":              true,
-	"zipalign":           true,
-	"apksigner":          true,
+	toolAAPT2:            true,
+	toolZipalign:         true,
+	toolApkSigner:        true,
 	"d8":                 true,
 	"dexdump":            true,
 	"lib/apksigner.jar":  true,
@@ -106,7 +106,7 @@ var buildToolsJarFiles = map[string]bool{
 }
 
 // allDownloadableTools is every tool Setup tries to provide.
-var allDownloadableTools = []string{"aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+var allDownloadableTools = []string{toolAAPT2, toolZipalign, "kotlinc", toolApkSigner, "d8", "r8", "bundletool"}
 
 // DownloadMissingTools downloads the named tools that tamk can fetch
 // on this platform into the managed tools directory, with measured
@@ -154,8 +154,8 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 	// Termux, full subset on desktop); aapt2/zipalign only where
 	// the archive's native binaries actually run.
 	_, jarsOnly, planErr := buildToolsPlan(runtime.GOOS, runtime.GOARCH, config.IsTermuxEnv())
-	needsBuildTools := want["apksigner"] || want["d8"] || want["r8"] ||
-		(!jarsOnly && (want["aapt2"] || want["zipalign"]))
+	needsBuildTools := want[toolApkSigner] || want["d8"] || want["r8"] ||
+		(!jarsOnly && (want[toolAAPT2] || want[toolZipalign]))
 	if needsBuildTools {
 		if planErr != nil {
 			failures = append(failures, planErr.Error())
@@ -221,13 +221,13 @@ func catalogToolsOf(names []string) []MissingTool {
 // paths with spaces survive.
 func (m *systemToolManager) resolvedToolVersion(ctx context.Context, name string) string {
 	resolvers := map[string]func(context.Context) (string, error){
-		"aapt2":      m.AAPT2,
-		"zipalign":   m.Zipalign,
-		"kotlinc":    m.KotlinCompiler,
-		"apksigner":  m.ApkSigner,
-		"d8":         m.D8,
-		"r8":         m.R8,
-		"bundletool": m.Bundletool,
+		toolAAPT2:     m.AAPT2,
+		toolZipalign:  m.Zipalign,
+		"kotlinc":     m.KotlinCompiler,
+		toolApkSigner: m.ApkSigner,
+		"d8":          m.D8,
+		"r8":          m.R8,
+		"bundletool":  m.Bundletool,
 	}
 	resolve, ok := resolvers[name]
 	if !ok {
@@ -237,12 +237,12 @@ func (m *systemToolManager) resolvedToolVersion(ctx context.Context, name string
 	if err != nil {
 		return "unknown"
 	}
-	if name == "zipalign" {
+	if name == toolZipalign {
 		return ZipalignVersion(tool)
 	}
 	argv := toolReferenceArgv(tool)
 	switch name {
-	case "aapt2", "apksigner", "bundletool":
+	case toolAAPT2, toolApkSigner, "bundletool":
 		argv = append(argv, "version")
 	case "kotlinc":
 		argv = append(argv, "-version")

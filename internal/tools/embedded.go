@@ -308,7 +308,7 @@ func (m *embeddedToolManager) extractZip(data []byte, targetDir string) error {
 }
 
 func (m *embeddedToolManager) AAPT2(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("aapt2"); ok {
+	if p, ok := m.cache.Get(toolAAPT2); ok {
 		return p, nil
 	}
 
@@ -323,12 +323,12 @@ func (m *embeddedToolManager) AAPT2(_ context.Context) (string, error) {
 		return "", fmt.Errorf("aapt2 not found: %w", err)
 	}
 
-	m.cache.Set("aapt2", p)
+	m.cache.Set(toolAAPT2, p)
 	return p, nil
 }
 
 func (m *embeddedToolManager) ApkSigner(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("apksigner"); ok {
+	if p, ok := m.cache.Get(toolApkSigner); ok {
 		return p, nil
 	}
 
@@ -349,12 +349,12 @@ func (m *embeddedToolManager) ApkSigner(_ context.Context) (string, error) {
 	}
 
 	p := fmt.Sprintf("%s -jar %s", javaPath, jarPath)
-	m.cache.Set("apksigner", p)
+	m.cache.Set(toolApkSigner, p)
 	return p, nil
 }
 
 func (m *embeddedToolManager) Zipalign(_ context.Context) (string, error) {
-	if p, ok := m.cache.Get("zipalign"); ok {
+	if p, ok := m.cache.Get(toolZipalign); ok {
 		return p, nil
 	}
 
@@ -369,7 +369,7 @@ func (m *embeddedToolManager) Zipalign(_ context.Context) (string, error) {
 		return "", fmt.Errorf("zipalign not found: %w", err)
 	}
 
-	m.cache.Set("zipalign", p)
+	m.cache.Set(toolZipalign, p)
 	return p, nil
 }
 
