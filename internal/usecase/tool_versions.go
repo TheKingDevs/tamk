@@ -71,7 +71,9 @@ func probeToolVersion(ctx context.Context, argv []string) string {
 // probe doubles as the R8 version probe so it costs one JVM start.
 func probeR8(ctx context.Context, r8Tool, probePath string) (version string, metadataSupported bool) {
 	argv := append(toolArgv(r8Tool), "--build-metadata-output", probePath, "--version")
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// Generous bound: a JVM first start on a phone takes seconds,
+	// and a tight timeout misreports a healthy tool as unknown.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput() // #nosec G204 -- resolved R8 plus fixed probe flags
 	version = versionNumber.FindString(string(out))
@@ -122,12 +124,18 @@ func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved bui
 		}})
 	}
 
+	// Probes run two at a time: most are JVM starts, and five at
+	// once on a phone thrash CPU and memory until healthy tools
+	// time out and report unknown.
 	versions := make([]string, len(entries))
+	sem := make(chan struct{}, 2)
 	var wg sync.WaitGroup
 	for i, e := range entries {
 		wg.Add(1)
 		go func(i int, e toolVersionEntry) {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			versions[i] = e.probe()
 		}(i, e)
 	}

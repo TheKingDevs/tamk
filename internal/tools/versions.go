@@ -157,7 +157,14 @@ func versionCore(version string) ([]int, bool) {
 
 var versionToken = regexp.MustCompile(`\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?`)
 
-// ProbeVersion runs argv with a short timeout and extracts the
+// probeTimeout bounds one version probe. It is generous because
+// a JVM tool's first start on a phone is measured in seconds
+// (the Kotlin launcher alone takes ~6s there even tuned): a
+// tight timeout misreports a slow-but-healthy tool as broken and
+// sends setup off to re-download it.
+const probeTimeout = 45 * time.Second
+
+// ProbeVersion runs argv with a bounded timeout and extracts the
 // first version-looking token from its output, or unknownVersion. It
 // never fails the caller: an unprobeable tool is unknown, not old.
 // The probe runs with the environment a build would give the tool
@@ -173,8 +180,9 @@ func probeVersion(ctx context.Context, argv []string, toolsDir string) string {
 	if len(argv) == 0 || argv[0] == "" {
 		return unknownVersion
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
+	argv = probeArgv(argv)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- argv is a resolved build tool plus a fixed version flag
 	cmd.Env = probeEnv(toolsDir)
 	out, err := cmd.CombinedOutput()
@@ -189,6 +197,23 @@ func probeVersion(ctx context.Context, argv []string, toolsDir string) string {
 	return unknownVersion
 }
 
+// probeArgv tunes a direct java invocation for a version probe:
+// a small heap and C1-only JIT, which together roughly halve JVM
+// startup on a phone and keep parallel probes from thrashing
+// memory. Script launchers get the same tuning through JAVA_OPTS
+// in probeEnv. A heap the caller already chose is left alone.
+func probeArgv(argv []string) []string {
+	if filepath.Base(argv[0]) != "java" && filepath.Base(argv[0]) != "java.exe" {
+		return argv
+	}
+	for _, arg := range argv[1:] {
+		if strings.HasPrefix(arg, "-Xmx") {
+			return argv
+		}
+	}
+	return append([]string{argv[0], "-Xmx256m", "-XX:TieredStopAtLevel=1"}, argv[1:]...)
+}
+
 // probeEnv is the environment a version probe runs with: the
 // inherited one, plus what the build itself guarantees the tool —
 // JAVA_HOME pointing at the resolved JDK when it was not set (the
@@ -197,6 +222,11 @@ func probeVersion(ctx context.Context, argv []string, toolsDir string) string {
 // prefix bin directory on the PATH when they were scrubbed out.
 func probeEnv(toolsDir string) []string {
 	env := os.Environ()
+	if os.Getenv("JAVA_OPTS") == "" {
+		// Same startup tuning as probeArgv, for script
+		// launchers that start java themselves.
+		env = append(env, "JAVA_OPTS=-Xmx256m -XX:TieredStopAtLevel=1")
+	}
 	var prepend []string
 	if home := JDKHome(toolsDir); home != "" {
 		if os.Getenv("JAVA_HOME") == "" {

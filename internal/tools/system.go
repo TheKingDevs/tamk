@@ -24,6 +24,10 @@ type systemToolManager struct {
 	// warning is said once per tool, not once per resolution.
 	warnMu         sync.Mutex
 	warnedFallback map[string]bool
+	// probeCache holds version probe results for setup's two
+	// probe rounds; see probeToolCached.
+	probeMu    sync.Mutex
+	probeCache map[string]toolProbe
 }
 
 func newSystemManager(cfg Config) *systemToolManager {
@@ -83,6 +87,7 @@ func (m *systemToolManager) repairManagedTools() error {
 		logger.Info("Repaired the downloaded build tools for this device")
 		logger.Debug("Repaired managed scripts: " + strings.Join(repaired, ", "))
 		m.cache.Clear()
+		m.clearProbeCache()
 	}
 	return err
 }

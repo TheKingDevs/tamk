@@ -146,9 +146,10 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 	if len(want) == 0 {
 		return nil
 	}
-	// Whatever downloads now must win over resolutions cached
-	// earlier in this process.
+	// Whatever downloads now must win over resolutions and
+	// version probes cached earlier in this process.
 	defer m.cache.Clear()
+	defer m.clearProbeCache()
 
 	var failures []string
 
@@ -177,7 +178,10 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 	}
 
 	if len(failures) > 0 {
-		return fmt.Errorf("could not download every build tool: %s", strings.Join(failures, "; "))
+		// The raw failure (URL, DNS, socket detail) is
+		// verbose-only; the error the user acts on is plain.
+		logger.Debug("Build tool download failures: " + strings.Join(failures, "; "))
+		return fmt.Errorf("could not download every build tool; check your connection and run 'tamk setup' again")
 	}
 	return nil
 }
@@ -274,22 +278,55 @@ type toolProbe struct {
 	resolved bool
 }
 
-// probeAllTools probes every named tool in parallel: each probe
-// can be a JVM start, and setup must not pay for them in series on
-// a phone. Results align with names.
+// probeAllTools probes every named tool two at a time: each probe
+// can be a JVM start, setup must not pay for them in series on a
+// phone, and five at once thrash CPU and memory until healthy
+// tools time out and report unknown. Results align with names,
+// and each result is cached on the manager so setup's second
+// probe round (validation after provisioning) only re-probes
+// what a download or repair actually changed.
 func (m *systemToolManager) probeAllTools(ctx context.Context, names []string) []toolProbe {
 	probes := make([]toolProbe, len(names))
+	sem := make(chan struct{}, 2)
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Add(1)
 		go func(i int, name string) {
 			defer wg.Done()
-			version, managed, resolved := m.probeResolvedTool(ctx, name)
-			probes[i] = toolProbe{version, managed, resolved}
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			probes[i] = m.probeToolCached(ctx, name)
 		}(i, name)
 	}
 	wg.Wait()
 	return probes
+}
+
+// probeToolCached is probeResolvedTool with the manager's probe
+// cache; clearProbeCache drops it whenever tools change under the
+// manager (a download, a repair).
+func (m *systemToolManager) probeToolCached(ctx context.Context, name string) toolProbe {
+	m.probeMu.Lock()
+	if probe, ok := m.probeCache[name]; ok {
+		m.probeMu.Unlock()
+		return probe
+	}
+	m.probeMu.Unlock()
+	version, managed, resolved := m.probeResolvedTool(ctx, name)
+	probe := toolProbe{version, managed, resolved}
+	m.probeMu.Lock()
+	if m.probeCache == nil {
+		m.probeCache = make(map[string]toolProbe)
+	}
+	m.probeCache[name] = probe
+	m.probeMu.Unlock()
+	return probe
+}
+
+func (m *systemToolManager) clearProbeCache() {
+	m.probeMu.Lock()
+	m.probeCache = nil
+	m.probeMu.Unlock()
 }
 
 func toolReferenceArgv(tool string) []string {
