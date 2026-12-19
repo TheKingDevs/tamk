@@ -30,6 +30,11 @@ import androidx.compose.ui.unit.dp
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Structured logging for 'tamk logs' (logcat tag "tamk"
+        // plus logs/tamk.log in the app files). Never log user
+        // data or credentials: anyone with adb can read it.
+        TamkLog.init(this)
+        TamkLog.i("app", "started")
         // Edge-to-edge on every version (enforced for targetSdk
         // 35+ on Android 15+): bars stay transparent, icon contrast
         // follows the theme, and safeDrawingPadding below keeps the

@@ -160,6 +160,8 @@ func (s *shellState) exec(input string) error {
 		return s.doRun(args)
 	case "install":
 		return s.doInstall(args)
+	case "logs":
+		return s.doLogs(args)
 	default:
 		return fmt.Errorf("unknown command: %s (type 'help' for available commands)", cmd)
 	}
@@ -178,6 +180,7 @@ func (s *shellState) showHelp() error {
 		{"dev [-p <project>]", "Start development mode with live preview"},
 		{"run <code>", "Execute Kotlin/Java snippet"},
 		{"install [-p <project>]", "Serve APK download via local HTTP server"},
+		{"logs [-p <project>]", "Show the installed app's logs (Ctrl+C stops following)"},
 		{"setup", "Download build tools and create the debug signing key"},
 		{"update", "Check for T.A.M.K updates"},
 		{"version", "Show version and environment info"},
@@ -430,6 +433,80 @@ func (s *shellState) doInstall(args []string) error {
 
 	<-ctx.Done()
 	return nil
+}
+
+// doLogs mirrors `tamk logs` inside the shell: same -p meaning,
+// same filters, Ctrl+C stops following and returns to the shell.
+func (s *shellState) doLogs(args []string) error {
+	opts := usecase.LogsOptions{
+		Source: "auto", MinLevel: usecase.LogInfo, Lines: 100,
+		Follow: true, Out: os.Stdout, Color: logger.ColorEnabled(),
+	}
+	project := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		value := func() (string, error) {
+			if i+1 < len(args) {
+				i++
+				return args[i], nil
+			}
+			return "", fmt.Errorf("%s needs a value", arg)
+		}
+		var err error
+		switch {
+		case arg == "-p" || arg == "--project":
+			project, err = value()
+		case strings.HasPrefix(arg, "--project="):
+			project = strings.TrimPrefix(arg, "--project=")
+		case arg == "--level":
+			var v string
+			if v, err = value(); err == nil {
+				opts.MinLevel, err = usecase.ParseLogLevel(v)
+			}
+		case arg == "--tag":
+			opts.Tag, err = value()
+		case arg == "--source":
+			opts.Source, err = value()
+		case arg == "--device":
+			opts.Device, err = value()
+		case arg == "-n" || arg == "--lines":
+			var v string
+			if v, err = value(); err == nil {
+				var n int
+				if _, scanErr := fmt.Sscanf(v, "%d", &n); scanErr != nil || n < 0 {
+					err = fmt.Errorf("--lines must be zero or more")
+				} else {
+					opts.Lines = n
+				}
+			}
+		case arg == "--no-follow":
+			opts.Follow = false
+		case arg == "--clear":
+			opts.Clear = true
+		default:
+			return fmt.Errorf("unknown argument %q: use -p/--project <folder>, --level, --tag, --source, --device, -n/--lines, --clear or --no-follow", arg)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	switch opts.Source {
+	case "auto", "logcat", "file":
+	default:
+		return fmt.Errorf("unknown log source %q (valid: auto, logcat, file)", opts.Source)
+	}
+	projPath, err := resolveProjectDir(project, s.cwd)
+	if err != nil {
+		return err
+	}
+	proj, err := s.projRepo.Load(context.Background(), projPath)
+	if err != nil {
+		return err
+	}
+	opts.Package = proj.PackageName
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return usecase.NewLogsUseCase(s.cfg).Run(ctx, opts)
 }
 
 // maskSecrets removes password values from a command line before it

@@ -211,8 +211,8 @@ func TestHardenManifestStartupLayers(t *testing.T) {
 	}
 	wantGuards := map[string]string{
 		"":                       "com.example.app.tamk.guard",
-		":sync":                  "com.example.app.tamk.guard._sync",
-		"com.example.app.remote": "com.example.app.tamk.guard.com_example_app_remote",
+		":sync":                  "com.example.app.tamk.guard._3async",
+		"com.example.app.remote": "com.example.app.tamk.guard.com_2eexample_2eapp_2eremote",
 	}
 	if len(guards) != len(wantGuards) {
 		t.Fatalf("guard providers = %v, want one per process %v", guards, wantGuards)

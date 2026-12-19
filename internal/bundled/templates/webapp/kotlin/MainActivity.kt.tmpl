@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
-import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -34,6 +33,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Structured logging for 'tamk logs' (logcat tag "tamk"
+        // plus logs/tamk.log in the app files). Never log user
+        // data or credentials: anyone with adb can read it.
+        TamkLog.init(this)
+        TamkLog.i("app", "started")
         webView = WebView(this).apply {
             settings.apply {
                 javaScriptEnabled = true
@@ -87,13 +91,13 @@ class MainActivity : Activity() {
                     description: String?,
                     failingUrl: String?
                 ) {
-                    Log.e(TAG, "Error loading $failingUrl: $description")
+                    TamkWebRuntime.logWebError(failingUrl, description)
                 }
             }
 
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
-                    msg?.let { Log.d(TAG, "JS: ${it.message()}") }
+                    TamkWebRuntime.logConsole(msg)
                     return true
                 }
             }
@@ -216,7 +220,6 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private const val TAG = "TAMK"
         private const val ACTION_REFRESH_ASSET = "tamk.ACTION_REFRESH_ASSET"
         private const val ACTION_REFRESH_ALL = "tamk.ACTION_REFRESH_ALL"
         private const val EXTRA_ASSET_PATH = "asset_path"

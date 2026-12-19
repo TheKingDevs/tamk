@@ -89,6 +89,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newSetupCmd(setupUC))
 	cmd.AddCommand(newRunCmd(toolMgr))
 	cmd.AddCommand(newInstallCmd(projRepo))
+	cmd.AddCommand(newLogsCmd(projRepo, cfg))
 	cmd.AddCommand(newUpdateCmd(updateUC))
 	cmd.AddCommand(newVersionCmd())
 	cmd.AddCommand(newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, runUC, projRepo))

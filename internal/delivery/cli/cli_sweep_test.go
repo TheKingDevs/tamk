@@ -37,6 +37,10 @@ func TestCLISweepInvalidInvocationsFail(t *testing.T) {
 		{"install", "notaport"},
 		{"install", "0"},
 		{"install", "99999"},
+		{"logs", "extra"},
+		{"logs", "--level", "bogus"},
+		{"logs", "--source", "bogus"},
+		{"logs", "--lines", "-1"},
 		{"libs", "bogus"},
 		{"libs", "list", "extra"},
 		{"libs", "classpath", "extra"},
@@ -73,6 +77,8 @@ func TestCLISweepValidInvocations(t *testing.T) {
 		{"completion", "bash"},
 		{"create", "--help"},
 		{"build", "--help"},
+		{"logs", "--help"},
+		{"help", "logs"},
 	} {
 		cmd := NewRootCmd()
 		var out bytes.Buffer

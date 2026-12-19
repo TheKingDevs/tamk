@@ -40,7 +40,7 @@ import (
 // hardeningVersion is part of the build cache key: bumping it forces a
 // rebuild when the generated rules, manifest or guard change, so an
 // APK built by an older, weaker pipeline is never reused silently.
-const hardeningVersion = "7"
+const hardeningVersion = "9"
 
 const (
 	attrTrue  = "true"
@@ -164,12 +164,13 @@ func releaseKeepRules(packageName, dictionaryPath, seedsPath, usagePath string) 
 -keepattributes Signature,InnerClasses,EnclosingMethod,AnnotationDefault,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,RuntimeVisibleTypeAnnotations
 -keepattributes !SourceFile,!LineNumberTable,!LocalVariableTable,!LocalVariableTypeTable
 
-# Debug logging is compiled out of distribution builds. w/e stay so
-# genuine failures remain diagnosable in the field.
+# Verbose/debug logging is compiled out of distribution builds.
+# Info and above stay: 'tamk logs' reads them from the installed
+# app, and genuine failures must remain diagnosable in the field.
+# Never log secrets or user data at info level or above.
 -assumenosideeffects class android.util.Log {
     public static *** v(...);
     public static *** d(...);
-    public static *** i(...);
 }
 
 # Aggressive renaming: one flat package, access widening and overload
@@ -402,8 +403,12 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 	// the guard first: initOrder ties at the maximum would let a
 	// library (or injected) provider run first depending on sort
 	// stability, which is exactly the window this closes.
+	isGuard := func(child *manifestNode) bool {
+		return child.Name == "provider" &&
+			expandClassName(packageName, child.attr("android:name")) == guardProviderClass(packageName)
+	}
 	for _, child := range app.Children {
-		if child.Name != "provider" || child.attr("android:name") == guardProviderClass(packageName) {
+		if child.Name != "provider" || isGuard(child) {
 			continue
 		}
 		if order, err := strconv.Atoi(child.attr("android:initOrder")); err == nil && order >= guardInitOrder {
@@ -413,11 +418,19 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 	// One guard provider per process the manifest uses: a component
 	// in a secondary process starts that process without the main
 	// process providers, so the check must be declared there too.
+	// A guard declared by an earlier hardening pass is refreshed
+	// to the current attributes instead of being left stale.
 	processes := manifestProcesses(app, packageName)
 	existing := map[string]bool{}
 	for _, child := range app.Children {
-		if child.Name == "provider" && child.attr("android:name") == guardProviderClass(packageName) {
-			existing[child.attr("android:process")] = true
+		if isGuard(child) {
+			process := child.attr("android:process")
+			existing[process] = true
+			child.setAttr("android:name", guardProviderClass(packageName))
+			child.setAttr("android:authorities", guardAuthoritiesFor(packageName, process))
+			child.setAttr("android:exported", attrFalse)
+			child.setAttr("android:initOrder", strconv.Itoa(guardInitOrder))
+			child.setAttr("android:directBootAware", attrTrue)
 		}
 	}
 	var guards []*manifestNode
@@ -504,13 +517,18 @@ func guardAuthoritiesFor(packageName, process string) string {
 	if process == "" {
 		return guardAuthorities(packageName)
 	}
+	// Injective encoding: a plain "replace with _" would give
+	// ":sync" and "_sync" the same authority, and Android
+	// refuses to install an APK with a duplicate authority.
 	var b strings.Builder
 	for _, r := range process {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 			b.WriteRune(r)
+		case r == '_':
+			b.WriteString("__")
 		default:
-			b.WriteByte('_')
+			fmt.Fprintf(&b, "_%02x", r)
 		}
 	}
 	return guardAuthorities(packageName) + "." + b.String()
@@ -1143,6 +1161,7 @@ class TamkGuardApplication : Application() {
             TamkGuard.stop(base)
         }
         super.attachBaseContext(base)
+        TamkLog.init(this)
     }
 }
 
@@ -1156,6 +1175,7 @@ class TamkGuardProvider : ContentProvider() {
         if (!TamkGuard.verifyContext(ctx)) {
             TamkGuard.stop(ctx)
         }
+        TamkLog.init(ctx)
         return true
     }
 

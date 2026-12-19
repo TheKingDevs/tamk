@@ -8,6 +8,26 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **`tamk logs`**: the installed app's logs, filtered to the
+  project (`-p/--project`, or `--package`), following in real time
+  over adb (USB, emulator, Wi-Fi/wireless debugging via
+  `--device host:port`), with `--level`, `--tag`, `-n/--lines`,
+  `--no-follow` and `--clear`. Templates and the generated runtime
+  emit structured logs under the fixed `tamk` tag in debug and
+  release builds alike, WebView console messages and load errors
+  are captured (query strings never logged), and crashes print
+  with their stack across restarts. The same lines land in a
+  rotating `logs/tamk.log` in the app external files directory,
+  readable with `--source file` after the logcat buffer rotates.
+  Messages are sanitized first (URL queries dropped, common secret
+  assignments redacted, lines truncated). On the same phone in
+  Termux, Android's per-uid logcat isolation blocks direct access,
+  so the command explains that and points at wireless debugging
+  paired to the same phone. Release builds now keep `Log.i` and
+  above (only verbose/debug are compiled out). See
+  documentation/APP_LOGS.md.
+
+
 - **Signature check at every startup layer**: the distribution
   build now verifies the signing certificate at the earliest point
   each Android version allows, so code added to a re-signed copy

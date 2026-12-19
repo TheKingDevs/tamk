@@ -61,6 +61,8 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -138,6 +140,7 @@ object TamkWebRuntime {
      * explicitly so behavior does not change per version.
      */
     fun wrapWithInsets(activity: Activity, webView: WebView): View {
+        TamkLog.init(activity.applicationContext)
         val window = activity.window
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
@@ -193,6 +196,45 @@ object TamkWebRuntime {
     /** Drops the container reference; call from onDestroy. */
     fun release() {
         container = null
+    }
+
+    /**
+     * One WebView console message, captured for 'tamk logs' at the
+     * matching level: console.log/info at info (kept in release
+     * builds, unlike Log.d), warn at warn, error at error. The
+     * message and source are sanitized by TamkLog (URL queries
+     * dropped, secret assignments redacted, lines truncated), so a
+     * page logging a tokenized URL does not persist the token.
+     */
+    fun logConsole(msg: ConsoleMessage?) {
+        if (msg == null) return
+        val level = when (msg.messageLevel()) {
+            ConsoleMessage.MessageLevel.ERROR -> Log.ERROR
+            ConsoleMessage.MessageLevel.WARNING -> Log.WARN
+            ConsoleMessage.MessageLevel.DEBUG -> Log.DEBUG
+            else -> Log.INFO
+        }
+        TamkLog.console(level, msg.message(), msg.sourceId(), msg.lineNumber())
+    }
+
+    /**
+     * One failed page load. Only the scheme, host and path are
+     * logged, never the query string, which routinely carries
+     * session and reset tokens.
+     */
+    fun logWebError(failingUrl: String?, description: String?) {
+        val safe = try {
+            val uri = Uri.parse(failingUrl ?: "")
+            val host = uri.host
+            if (host.isNullOrEmpty()) {
+                uri.scheme ?: "page"
+            } else {
+                (uri.scheme ?: "https") + "://" + host + (uri.path ?: "")
+            }
+        } catch (e: Exception) {
+            "page"
+        }
+        TamkLog.w("web", "load error " + safe + ": " + (description ?: ""))
     }
 
     /**

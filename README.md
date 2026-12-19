@@ -96,6 +96,7 @@ tamk version
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
 | `tamk setup` | Baixa as ferramentas de build e a plataforma Android e cria a chave de assinatura de debug |
 | `tamk install [porta] [-p projeto]` | Servidor HTTP + QR code para instalar APK |
+| `tamk logs [-p projeto]` | Logs do app instalado: seguir em tempo real, filtro por nivel/tag, crash com stack (`--source file`, `--device host:porta`; ver documentation/APP_LOGS.md) |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
 | `tamk shell` | REPL interativo |

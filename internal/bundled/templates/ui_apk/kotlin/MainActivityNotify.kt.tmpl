@@ -65,6 +65,11 @@ class MainActivity : Activity() {
         darkTheme = effectiveDarkTheme()
         setTheme(if (darkTheme) R.style.AppTheme_Dark else R.style.AppTheme)
         super.onCreate(savedInstanceState)
+        // Structured logging for 'tamk logs' (logcat tag "tamk"
+        // plus logs/tamk.log in the app files). Never log user
+        // data or credentials: anyone with adb can read it.
+        TamkLog.init(this)
+        TamkLog.i("app", "started")
         setContentView(R.layout.activity_main)
 
         setupSystemBars()

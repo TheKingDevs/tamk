@@ -353,6 +353,7 @@ func wireMainActivity(source, webURL string) (string, bool) {
 		patched = webURLLiteralRe.ReplaceAllLiteralString(patched,
 			`val webUrl = "`+kotlinStringEscap.Replace(webURL)+`"`)
 		patched = wireAuthReturn(patched)
+		patched = wireConsoleLogging(patched)
 		return patched, true
 	}
 	// Older template: every anchor must be present, otherwise the
@@ -399,7 +400,26 @@ func wireMainActivity(source, webURL string) (string, bool) {
 	// The dev refresh fetch now goes to the virtual asset origin.
 	patched = assetFetchPathRe.ReplaceAllLiteralString(patched, `val assetPath = "/$path"`)
 	patched = wireAuthReturn(patched)
+	patched = wireConsoleLogging(patched)
 	return patched, true
+}
+
+// wireConsoleLogging routes the template's WebView console and
+// load-error logging through the runtime capture for 'tamk logs'.
+// The old template logged console at Log.d (compiled out of
+// release builds, so invisible exactly when debugging a shipped
+// app) and logged the full failing URL, query string included.
+// Anchored on the exact template lines and idempotent; a
+// customized activity keeps its own logging.
+func wireConsoleLogging(source string) string {
+	patched := source
+	patched = strings.Replace(patched,
+		`msg?.let { Log.d(TAG, "JS: ${it.message()}") }`,
+		`TamkWebRuntime.logConsole(msg)`, 1)
+	patched = strings.Replace(patched,
+		`Log.e(TAG, "Error loading $failingUrl: $description")`,
+		`TamkWebRuntime.logWebError(failingUrl, description)`, 1)
+	return patched
 }
 
 // wireAuthReturn adds the sign-in return handling to a
