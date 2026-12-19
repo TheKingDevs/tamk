@@ -237,16 +237,9 @@ func catalogToolsOf(names []string) []MissingTool {
 	return missing
 }
 
-// resolvedToolVersion probes the version of the copy of name that
-// resolution would run, or unknownVersion when it cannot be resolved or
-// probed.
-func (m *systemToolManager) resolvedToolVersion(ctx context.Context, name string) string {
-	version, _, _ := m.probeResolvedTool(ctx, name)
-	return version
-}
-
-// probeResolvedTool is resolvedToolVersion plus where the copy
-// came from and whether it resolved at all. Jar-form references
+// probeResolvedTool probes the version of the copy of name that
+// resolution would run, plus where the copy came from and whether
+// it resolved at all. Jar-form references
 // ("<java> -jar <jar>", "<java> -cp <jar> <class>") are split on
 // their separators so paths with spaces survive, and the probe
 // runs with the environment a build would give the tool.
