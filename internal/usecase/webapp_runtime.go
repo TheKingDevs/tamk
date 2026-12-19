@@ -113,8 +113,16 @@ func webAppRoots() []mavenCoordinate {
 // gives the page a file origin; serving the same files through
 // shouldInterceptRequest under a reserved host keeps relative
 // CSS/JS/image/font URLs, anchors and same-origin fetch/XHR working
-// while letting a release build ship the assets encrypted.
-const assetOriginHost = "appassets.tamk.local"
+// while letting a release build ship the assets encrypted. The host
+// is neutral (it names no tool) and under the reserved .invalid TLD,
+// which never resolves: the origin exists only inside the intercept,
+// and a request that somehow escapes it cannot reach a real server.
+const assetOriginHost = "appassets.invalid"
+
+// encryptedAssetDir is where sealed local web assets land inside the
+// package (assets/<dir>/), with opaque blob names. Neutral on
+// purpose: the distribution package must not label its own layout.
+const encryptedAssetDir = "app-web"
 
 // authHosts are the sign-in hosts that must never load inside the
 // embedded WebView. Google blocks its OAuth authorization endpoint in
@@ -506,7 +514,7 @@ type webAssetEntry struct {
 }
 
 // encryptWebAssets writes every file under srcDir into destDir as an
-// AES-256-GCM blob with an opaque name under tamk-web/, plus an
+// AES-256-GCM blob with an opaque name under app-web/, plus an
 // encrypted manifest mapping the original relative path to its blob
 // and MIME type. Plaintext is gzip-compressed before encryption so
 // the package does not grow the way raw ciphertext would. Dotfiles
@@ -518,7 +526,7 @@ type webAssetEntry struct {
 // as the signature guard: a decompiled APK must not hand over the
 // HTML/CSS/JS readable at a glance.
 func encryptWebAssets(srcDir, destDir string, key []byte) error {
-	blobDir := filepath.Join(destDir, "tamk-web")
+	blobDir := filepath.Join(destDir, encryptedAssetDir)
 	if err := os.MkdirAll(blobDir, 0o755); err != nil {
 		return err
 	}

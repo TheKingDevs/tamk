@@ -56,7 +56,7 @@ the crash stack when the app dies all appear, filtered to this app
 across restarts. --level filters by severity, --tag by log tag,
 --clear clears the buffer first, --no-follow prints and exits.
 
---source file reads the app's own log file (logs/tamk.log in its
+--source file reads the app's own log file (logs/app.log in its
 external files directory) instead of logcat, which survives the
 logcat buffer. On the same phone in Termux, Android does not let
 one app read another's logs: pair wireless debugging once and pass
@@ -116,7 +116,7 @@ one app read another's logs: pair wireless debugging once and pass
 	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose app logs to show (folder name or path; default: current folder)")
 	cmd.Flags().StringVar(&pkg, "package", "", "Package name to show logs for, without a project folder")
 	cmd.Flags().StringVar(&device, "device", "", "adb device serial or host:port (Wi-Fi / wireless debugging); default: the only connected device")
-	cmd.Flags().StringVar(&source, "source", "auto", "Log source: auto, logcat or file (the app's own logs/tamk.log)")
+	cmd.Flags().StringVar(&source, "source", "auto", "Log source: auto, logcat or file (the app's own logs/app.log)")
 	cmd.Flags().StringVar(&level, "level", "i", "Minimum level: v, d, i, w or e")
 	cmd.Flags().StringVar(&tag, "tag", "", "Only this log tag (for example tamk, AndroidRuntime, chromium)")
 	cmd.Flags().IntVarP(&lines, "lines", "n", 100, "Recent lines to show before following (0 = none)")

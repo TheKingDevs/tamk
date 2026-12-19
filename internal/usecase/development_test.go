@@ -229,14 +229,14 @@ func TestStageDevAssetsEncrypted(t *testing.T) {
 	if err := stageDevAssets(dir, assetsDir, dest, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dest, "tamk-web", "manifest.bin")); err != nil {
+	if _, err := os.Stat(filepath.Join(dest, encryptedAssetDir, "manifest.bin")); err != nil {
 		t.Fatalf("encrypted manifest missing: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "index.html")); !os.IsNotExist(err) {
 		t.Fatal("plain index.html staged into an encrypted dev APK")
 	}
 	blob := webAssetBlobName(key, "index.html")
-	sealed, err := os.ReadFile(filepath.Join(dest, "tamk-web", blob))
+	sealed, err := os.ReadFile(filepath.Join(dest, encryptedAssetDir, blob))
 	if err != nil {
 		t.Fatal(err)
 	}

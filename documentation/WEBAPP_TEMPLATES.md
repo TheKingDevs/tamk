@@ -154,9 +154,11 @@ baixam nada por causa disso.
 WebApp interno: no build padrão (endurecido), HTML/CSS/JS/imagens/
 fontes de `src/main/assets/` **não saem legíveis** no APK. Cada
 arquivo é comprimido e cifrado com AES-256-GCM, gravado com nome
-opaco em `assets/tamk-web/`, e o manifesto que mapeia caminho →
+opaco em `assets/app-web/`, e o manifesto que mapeia caminho →
 arquivo também vai cifrado. Em tempo de execução a página carrega de
-uma origem virtual (`https://appassets.tamk.local/`) e o runtime
+uma origem virtual (`https://appassets.invalid/` — host neutro,
+num TLD reservado que nunca resolve: a origem só existe dentro da
+interceptação) e o runtime
 descriptografa sob demanda via `shouldInterceptRequest`: navegação
 entre páginas locais, âncoras, CSS/JS/imagens/fontes e
 `fetch`/XHR para arquivos locais continuam funcionando, com origem

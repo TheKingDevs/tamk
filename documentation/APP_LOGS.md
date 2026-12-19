@@ -75,9 +75,13 @@ próprio aparelho, que é o caminho que funciona de verdade sem root.
 ## O arquivo de log do app
 
 Além do logcat, o `TamkLog` grava as mesmas linhas em
-`logs/tamk.log` na pasta externa do app
-(`Android/data/<pacote>/files/logs/tamk.log`), com rotação em
-512 KiB (o anterior vira `tamk.log.1`). Ele sobrevive ao buffer do
+`logs/app.log` na pasta externa do app
+(`Android/data/<pacote>/files/logs/app.log`), com rotação em
+512 KiB (o anterior vira `app.log.1`). O nome é neutro de
+propósito: o pacote de distribuição não rotula a ferramenta. Um
+app instalado de um build antigo ainda tem `logs/tamk.log`, e o
+`tamk logs --source file` lê esse arquivo legado até o app ser
+reconstruído. Ele sobrevive ao buffer do
 logcat e ao crash, então `--source file` mostra o que aconteceu
 mesmo depois de o app morrer e o buffer girar. O arquivo nasce
 quando o app abre pela primeira vez com um build atual; se ele não

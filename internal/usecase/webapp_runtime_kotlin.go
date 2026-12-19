@@ -714,7 +714,7 @@ object TamkWebRuntime {
 
     private fun decryptBlob(context: Context, name: String): ByteArray? {
         return try {
-            val sealed = context.assets.open("tamk-web/" + name).use { it.readBytes() }
+            val sealed = context.assets.open("app-web/" + name).use { it.readBytes() }
             if (sealed.size <= 12) return null
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(

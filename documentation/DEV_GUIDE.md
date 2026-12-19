@@ -204,10 +204,10 @@ console.log(Android.getDeviceInfo());
 
 ### BroadcastReceiver para Refresh
 
-O template já inclui `BroadcastReceiver` para `tamk.ACTION_REFRESH_ASSET` e `tamk.ACTION_REFRESH_ALL`. Use:
+O template já inclui `BroadcastReceiver` para `<pacote>.ACTION_REFRESH_ASSET` e `<pacote>.ACTION_REFRESH_ALL` (actions escopadas pelo pacote do app). Use:
 
 ```bash
-adb shell am broadcast -a tamk.ACTION_REFRESH_ALL
+adb shell am broadcast -a com.exemplo.meuapp.ACTION_REFRESH_ALL
 ```
 
 ---

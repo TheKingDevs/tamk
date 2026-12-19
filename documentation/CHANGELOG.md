@@ -6,6 +6,33 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Changed
+
+- **No readable generated names in distribution builds**: the
+  signature-check classes (component factory, Application, provider
+  and the verifier) are now generated with illegible names in the
+  flat obfuscated package, derived per application package, instead
+  of shipping as readable `TamkGuard*` classes next to a package of
+  dictionary names. Manifest components in the application package
+  (activities, services, receivers, providers, a custom
+  Application, backup agent, alias targets) are declared in the
+  shipped manifest under illegible names too, with R8 forced to the
+  same names, so `MainActivity` and friends no longer appear
+  readable in the manifest or the DEX. The provider authority and
+  the wrapped-factory meta-data are neutral/encoded, injected
+  hardening resources have opaque names, and the build fails if a
+  readable generated name survives in the DEX or the manifest, or if
+  a project keep rule pins a component name the manifest already
+  renamed. This makes the check harder to find and remove; it does
+  not make it impossible. Debug builds stay readable on purpose.
+  Neutral names elsewhere in the distribution package: the app log
+  file is `logs/app.log` (the legacy `logs/tamk.log` is still read
+  by `tamk logs --source file`), sealed WebApp assets live under
+  `assets/app-web/` served from `https://appassets.invalid/` (the
+  origin change resets WebView local storage for existing installs),
+  and the WebApp template refresh actions are scoped to the
+  application package. See documentation/SECURITY_HARDENING.md.
+
 ### Added
 
 - **`tamk logs`**: the installed app's logs, filtered to the

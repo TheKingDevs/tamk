@@ -23,13 +23,31 @@ otimizar e ofuscar deixou de ser opcional no build de distribuição.
 - otimização e renomeação agressiva: classes, métodos e campos viram
   nomes curtos e ilegíveis tirados de um dicionário de caracteres
   parecidos (`l`, `I`, `1`, `O`, `0`), tudo num pacote só;
-- só mantém o nome do que o Android instancia pelo nome no manifesto
-  (Activity, Application, Service, Receiver, Provider), dos métodos
+- nenhum nome legível nosso sai no pacote: os componentes que o
+  manifesto nomeia no pacote do app (Activity, Application própria,
+  Service, Receiver, Provider, backup agent, alvo de alias) são
+  declarados no manifesto já com nome ilegível derivado do pacote, e
+  o R8 é forçado aos mesmos nomes (`-applymapping`), porque o R8
+  sozinho não renomeia classe nomeada no manifesto. Intents
+  explícitas e referências em código são reescritas pelo R8 para o
+  nome novo. As classes geradas da verificação de assinatura
+  (factory, Application, provider e o verificador) nascem com nomes
+  ilegíveis no mesmo pacote ofuscado, derivados do pacote do app —
+  cada app tem nomes diferentes e nenhum deles entrega a função. O
+  logger e o runtime WebApp gerados são renomeados pelo R8 como o
+  resto do código, e o build **falha** se algum nome legível gerado
+  sobreviver no DEX ou no manifesto. Só mantém o nome dos métodos
   `@JavascriptInterface` da ponte WebView, de `CREATOR` de Parcelable
   e de `values()`/`valueOf()` de enums. Regras geradas pelo aapt2
   cobrem `android:onClick` e views customizadas dos layouts, e as
   regras que cada biblioteca AAR publica (`proguard.txt`) são
-  aplicadas automaticamente;
+  aplicadas automaticamente. Resíduos honestos: componente de
+  biblioteca mantém o nome que as regras dela mandam (ex.:
+  `androidx.startup.InitializationProvider`), o nome da classe de
+  uma view customizada escrita no layout e o nome do método
+  `android:onClick` continuam legíveis (o inflater e o clique os
+  buscam pelo nome escrito no layout), e a tag de log fixa `tamk`
+  continua, porque é o contrato do `tamk logs`;
 - metadados de depuração removidos: sem `SourceFile`, sem tabela de
   linhas, sem SMAP do Kotlin, sem asserções com nome de parâmetro e
   sem `Log.v/d` (o `Log.i/w/e` fica para diagnóstico e para o
@@ -162,16 +180,27 @@ ofuscação para quem tiver o APK.
 ## Build de depuração
 
 `--debug` gera `<app>-<versão>-debug.apk`: depurável, sem
-encolhimento, sem renomeação, sem verificação de assinatura. Serve
-para depurar no seu aparelho. **Nunca distribua um build `--debug`**:
-ele entrega o código legível e aceita depurador.
+encolhimento, sem renomeação, sem verificação de assinatura. Os
+nomes ficam legíveis de propósito no debug — é o build para você
+depurar no seu aparelho, com stack trace e breakpoint nos nomes
+reais. **Nunca distribua um build `--debug`**: ele entrega o código
+legível e aceita depurador.
 
 ## Regras próprias e exceções
 
 - Se o seu código usa reflexão ou serialização que o R8 não enxerga,
   crie um `proguard-rules.pro` na raiz do projeto com os `-keep`
   necessários. Ele é aplicado por último, depois das regras do tamk,
-  do aapt2 e das bibliotecas.
+  do aapt2 e das bibliotecas. Uma exceção: **não** fixe o nome de um
+  componente do manifesto (`-keep class ...MainActivity`) nem busque
+  componente pelo nome original em string
+  (`Class.forName("...MainActivity")`) — o manifesto de distribuição
+  declara o componente com nome ilegível, então nome fixado e
+  manifesto discordariam e o app não abriria. Nesse caso o build
+  falha nomeando o componente, em vez de entregar um APK quebrado;
+  remova o keep do nome e, se a reflexão precisa de membros, use
+  `-keepclassmembers,allowobfuscation`. Para traduzir nome ilegível
+  de volta, use o `mapping.txt` daquela versão.
 - Se você busca recurso pelo nome com `getIdentifier()`, o nome
   colapsado quebra a busca. Exima esses recursos num `resources.cfg`
   na raiz do projeto, uma linha por recurso:
@@ -188,7 +217,11 @@ O que esta proteção faz de verdade:
 
 - remove os nomes e a estrutura que tornam a leitura barata: o código
   descompilado vira ruído, sem nomes de classe/método, sem arquivo
-  fonte, sem linhas, sem metadados legíveis;
+  fonte, sem linhas, sem metadados legíveis — inclusive no manifesto
+  e nas classes geradas da verificação, que não aparecem mais como
+  placa apontando onde a conferência mora. Isso **dificulta achar e
+  remover** a verificação; não a torna impossível de achar para quem
+  segue o caminho de inicialização no código ofuscado;
 - encolhe o pacote removendo o que não é usado;
 - fecha as portas fáceis do manifesto (backup, cleartext, depurável);
 - detecta adulteração reassinada com outra chave e recusa rodar.
