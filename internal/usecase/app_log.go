@@ -94,6 +94,8 @@ object TamkLog {
 
     private val urlQuery: Pattern =
         Pattern.compile("(https?://[^\\s?#]+)[?#][^\\s]*")
+    private val urlUserInfo: Pattern =
+        Pattern.compile("(?i)(https?://)[^/@\\s]+@")
     private val secretAssignment: Pattern = Pattern.compile(
         "(?i)(password|passwd|pwd|token|secret|api[-_]?key|authorization|cookie)" +
             "(\\s*[:=]\\s*)[^\\s,;]+"
@@ -220,7 +222,14 @@ object TamkLog {
                 try {
                     Log.e(TAG, "[crash] uncaught exception in thread " +
                         sanitize(thread.name) + ": " + sanitize(error.toString()))
-                    Log.e(TAG, stack)
+                    // Sanitized line by line, like the file record:
+                    // an exception message can carry a tokenized URL
+                    // or a secret assignment into the stack text.
+                    for (line in stack.split('\n')) {
+                        if (line.isNotEmpty()) {
+                            Log.e(TAG, "[crash] " + sanitize(line))
+                        }
+                    }
                 } catch (_: Throwable) {
                 }
                 // Synchronous: the process is about to die, an
@@ -257,9 +266,13 @@ object TamkLog {
     }
 
     private fun sanitize(raw: String): String {
-        var text = urlQuery.matcher(raw).replaceAll("$1?...")
+        // Bearer first: "Authorization: Bearer <token>" must lose
+        // the token, not just the word Bearer (the assignment rule
+        // alone redacts the first value word and leaves the rest).
+        var text = bearerToken.matcher(raw).replaceAll("Bearer ***")
+        text = urlUserInfo.matcher(text).replaceAll("$1***@")
+        text = urlQuery.matcher(text).replaceAll("$1?...")
         text = secretAssignment.matcher(text).replaceAll("$1$2***")
-        text = bearerToken.matcher(text).replaceAll("Bearer ***")
         text = text.replace('\n', ' ').replace('\r', ' ')
         if (text.length > MAX_MESSAGE) {
             text = text.substring(0, MAX_MESSAGE) + "..."

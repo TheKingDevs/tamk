@@ -151,9 +151,70 @@ func TestAppLogSource(t *testing.T) {
 	}
 	// Sanitization is part of the contract: URL queries dropped,
 	// secret assignments and Bearer tokens redacted.
-	for _, want := range []string{"urlQuery", "secretAssignment", "bearerToken", "***"} {
+	for _, want := range []string{"urlQuery", "urlUserInfo", "secretAssignment", "bearerToken", "***"} {
 		if !strings.Contains(src, want) {
 			t.Errorf("app log source missing sanitizer %q", want)
+		}
+	}
+	// Order matters: "Authorization: Bearer <token>" must lose
+	// the token. Running the assignment rule first redacts the
+	// word Bearer and leaves the token behind.
+	bearer := strings.Index(src, "bearerToken.matcher(raw)")
+	assignment := strings.Index(src, "secretAssignment.matcher(text)")
+	if bearer < 0 || assignment < 0 || bearer > assignment {
+		t.Error("sanitize must redact Bearer tokens before secret assignments")
+	}
+	// The crash stack reaches logcat sanitized, never raw.
+	if strings.Contains(src, "Log.e(TAG, stack)") {
+		t.Error("crash stack must not reach logcat unsanitized")
+	}
+}
+
+func TestLogFilterCrashInterleaved(t *testing.T) {
+	// Real logcat interleaves other processes inside a stack
+	// trace; the block must survive foreign lines, and a foreign
+	// crash interleaved with ours stays suppressed.
+	f := NewLogFilter("com.example.app", LogInfo, "")
+	lines := []string{
+		"12-19 14:03:00.000  4242  4242 E AndroidRuntime: FATAL EXCEPTION: main",
+		"12-19 14:03:00.001  7777  7777 E AndroidRuntime: FATAL EXCEPTION: main",
+		"12-19 14:03:00.002  4242  4242 E AndroidRuntime: Process: com.example.app, PID: 4242",
+		"12-19 14:03:00.003  7777  7777 E AndroidRuntime: Process: com.other.app, PID: 7777",
+		"12-19 14:03:00.004  1000  1000 I ActivityManager: unrelated system line",
+		"12-19 14:03:00.005  4242  4242 E AndroidRuntime: java.lang.RuntimeException: boom",
+		"12-19 14:03:00.006  7777  7777 E AndroidRuntime: java.lang.RuntimeException: nope",
+		"12-19 14:03:00.007  4242  4242 E AndroidRuntime: \tat com.example.app.MainActivity.onCreate(MainActivity.kt:20)",
+	}
+	var shown []LogEntry
+	for _, line := range lines {
+		shown = append(shown, f.Accept(entry(t, line))...)
+	}
+	if len(shown) != 4 {
+		t.Fatalf("interleaved crash shown %d lines, want 4: %v", len(shown), shown)
+	}
+	for _, e := range shown {
+		if e.PID != 4242 {
+			t.Errorf("foreign crash line shown: %v", e)
+		}
+	}
+	// --tag names one tag only: the AndroidRuntime block obeys it.
+	tagged := NewLogFilter("com.example.app", LogInfo, "tamk")
+	for _, line := range lines {
+		if got := tagged.Accept(entry(t, line)); len(got) != 0 {
+			t.Errorf("crash block shown under --tag tamk: %v", got)
+		}
+	}
+}
+
+func TestLogPackageValidation(t *testing.T) {
+	for _, bad := range []string{"", "com.example;rm", "com.example$(id)", "com..example", "1com.example", "com.example/x"} {
+		if logPackageRe.MatchString(bad) {
+			t.Errorf("package %q must be refused", bad)
+		}
+	}
+	for _, good := range []string{"com.example.app", "com.example.my_app2", "android"} {
+		if !logPackageRe.MatchString(good) {
+			t.Errorf("package %q must be accepted", good)
 		}
 	}
 }

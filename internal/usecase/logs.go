@@ -147,17 +147,26 @@ type LogFilter struct {
 	MinLevel LogLevel
 	Tag      string
 
-	mu           sync.Mutex
-	pids         map[int]bool
-	pendingCrash []LogEntry // FATAL header waiting for its Process line
-	crashActive  bool       // inside this app's crash block
-	crashForeign bool       // inside another app's crash block
+	mu sync.Mutex
+	// pids this app has run as; kept after death so the crash
+	// block and death lines still attribute correctly.
+	pids map[int]bool
+	// Crash blocks are tracked by pid, not by position: logcat
+	// interleaves other processes' lines inside a stack trace,
+	// and a position-based state machine loses the rest of the
+	// block at the first foreign line.
+	pendingCrash map[int]LogEntry // FATAL header waiting for its Process line
+	crashPIDs    map[int]bool     // pids inside this app's crash block
+	foreignPIDs  map[int]bool     // pids inside another app's crash block
 }
 
 func NewLogFilter(packageName string, minLevel LogLevel, tag string) *LogFilter {
 	return &LogFilter{
 		Package: packageName, MinLevel: minLevel, Tag: tag,
-		pids: map[int]bool{},
+		pids:         map[int]bool{},
+		pendingCrash: map[int]LogEntry{},
+		crashPIDs:    map[int]bool{},
+		foreignPIDs:  map[int]bool{},
 	}
 }
 
@@ -181,14 +190,8 @@ func (f *LogFilter) Accept(e LogEntry) []LogEntry {
 	if e.Tag == "AndroidRuntime" {
 		return f.acceptCrashLine(e)
 	}
-	// Any non-runtime line ends a crash block.
-	f.crashActive = false
-	f.crashForeign = false
-	if len(f.pendingCrash) > 0 {
-		// Header never confirmed: it was not followed by a
-		// Process line, drop it rather than guess.
-		f.pendingCrash = nil
-	}
+	// Non-runtime lines do not end a crash block: logcat
+	// interleaves them inside stack traces.
 
 	if e.Level < f.MinLevel {
 		return nil
@@ -232,38 +235,43 @@ func (f *LogFilter) learnPID(e LogEntry) {
 }
 
 func (f *LogFilter) acceptCrashLine(e LogEntry) []LogEntry {
+	// --tag names one tag only; the crash block is AndroidRuntime
+	// and obeys the same rule as every other line.
+	tagOK := f.Tag == "" || f.Tag == "AndroidRuntime"
 	if strings.HasPrefix(e.Message, "FATAL EXCEPTION") {
-		f.pendingCrash = []LogEntry{e}
-		f.crashActive = false
-		f.crashForeign = false
+		f.pendingCrash[e.PID] = e
+		delete(f.crashPIDs, e.PID)
+		delete(f.foreignPIDs, e.PID)
 		return nil
 	}
 	if m := crashProcRe.FindStringSubmatch(e.Message); m != nil {
+		header, hadHeader := f.pendingCrash[e.PID]
+		delete(f.pendingCrash, e.PID)
 		if m[1] == f.Package {
 			if pid, err := strconv.Atoi(m[2]); err == nil {
 				f.pids[pid] = true
 			}
-			f.crashActive = true
-			f.crashForeign = false
-			out := append(f.pendingCrash, e)
-			f.pendingCrash = nil
-			if e.Level < f.MinLevel {
+			f.crashPIDs[e.PID] = true
+			delete(f.foreignPIDs, e.PID)
+			if !tagOK || e.Level < f.MinLevel {
 				return nil
 			}
-			return out
+			if hadHeader {
+				return []LogEntry{header, e}
+			}
+			return []LogEntry{e}
 		}
-		f.pendingCrash = nil
-		f.crashActive = false
-		f.crashForeign = true
+		f.foreignPIDs[e.PID] = true
+		delete(f.crashPIDs, e.PID)
 		return nil
 	}
-	if f.crashActive {
-		if e.Level < f.MinLevel {
+	if f.crashPIDs[e.PID] {
+		if !tagOK || e.Level < f.MinLevel {
 			return nil
 		}
 		return []LogEntry{e}
 	}
-	if f.crashForeign {
+	if f.foreignPIDs[e.PID] {
 		return nil
 	}
 	// Runtime lines outside a crash block (VM shutdown notices and
@@ -378,7 +386,7 @@ func (uc *LogsUseCase) findADB() string {
 			filepath.Join(root, "platform-tools", name),
 			filepath.Join(root, name),
 		} {
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() { // #nosec G703 -- SDK roots from the user environment, stat only
 				return candidate
 			}
 		}
@@ -483,8 +491,17 @@ func (e errNoDevice) Error() string {
 	return "no adb device or emulator is connected: connect the phone by USB with USB debugging on, start an emulator, or use Wi-Fi with 'tamk logs --device <host:port>' after pairing wireless debugging on the phone"
 }
 
+// logPackageRe is the shell-safe package shape: the name reaches
+// `adb shell` command lines (pm path, pidof, the log file path),
+// where adb joins argv into one shell string, so anything outside
+// a plain dotted identifier is refused before it can break out.
+var logPackageRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$`)
+
 // Run executes the logs command.
 func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
+	if !logPackageRe.MatchString(opts.Package) {
+		return fmt.Errorf("invalid package name %q", opts.Package)
+	}
 	if opts.Out == nil {
 		opts.Out = os.Stdout
 	}
@@ -534,7 +551,7 @@ func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
 func readableLocalLogFile(packageName string) string {
 	for _, path := range appLogFileLocalPaths(packageName) {
 		if f, err := os.Open(path); err == nil { // #nosec G304 -- fixed app log path derived from the package name
-			f.Close()
+			_ = f.Close() // readability probe, nothing written
 			return path
 		}
 	}
@@ -781,6 +798,6 @@ func (uc *LogsUseCase) runLocalFile(ctx context.Context, opts LogsOptions, path 
 				}
 			}
 		}
-		f.Close()
+		_ = f.Close() // read-only tail, close error is not actionable
 	}
 }
