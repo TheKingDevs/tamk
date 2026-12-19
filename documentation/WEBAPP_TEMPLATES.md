@@ -58,6 +58,14 @@ Para o seu site controlar as barras, declare no HTML:
 <meta name="theme-color" content="#0b0f14" />
 ```
 
+Não some padding de safe-area no CSS do site
+(`padding: env(safe-area-inset-top)` e afins): o contêiner nativo
+já aplica os insets reais das barras, do recorte e do teclado ao
+redor da WebView, então o `env()` do CSS contaria o mesmo espaço
+duas vezes e empurraria o conteúdo para baixo sem necessidade. O
+site deve se desenhar como se a área visível fosse exatamente a
+janela — porque, dentro do contêiner, ela é.
+
 ## Login com Google: Custom Tab, nunca WebView
 
 O Google bloqueia o login/OAuth dele dentro de WebView embutida
