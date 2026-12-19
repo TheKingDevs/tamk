@@ -24,6 +24,11 @@
         <item name="appAccent">#0F766E</item>
         <item name="appOnAccent">#FFFFFF</item>
         <item name="appOutline">#DEE5E2</item>
+        <!-- No action bar in either theme: MainActivity applies
+             AppTheme/AppTheme.Dark directly, so the no-title items
+             must live here, not only in the .NoActionBar child. -->
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
     </style>
 
     <style name="AppTheme.NoActionBar" parent="AppTheme">
