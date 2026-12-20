@@ -27,6 +27,7 @@ tamk device connect --method usb
 tamk device connect --method emulator
 tamk device connect 192.168.0.10:37123                 # Wi-Fi
 tamk device pair 192.168.0.10:40231                    # parear (código no prompt)
+tamk device pair --from-connected 1                    # pedir o código ao aparelho já conectado
 tamk device connect 192.168.0.10:37123 --pair 192.168.0.10:40231
 tamk device remove 1           # mesmo que --remove 1
 tamk device disconnect 192.168.0.10:37123
@@ -139,6 +140,52 @@ processos), ele vai para o adb pelo stdin, nunca é logado nem
 gravado em arquivo. O código muda toda vez que a tela de
 pareamento abre; se o pareamento falhar, confira se o endereço é o
 da tela de pareamento (não o de conexão) e tente com o código novo.
+
+### Atalho opcional: pedir o código ao aparelho já conectado
+
+Quando o aparelho **já está conectado e é confiável** (cabo USB,
+ou Wi-Fi com o qual ele já pareou antes), um adb novo consegue
+pedir a ele que ative o código de pareamento sem fio
+(`adb mdns enable-code`), sem abrir a tela de pareamento na mão
+antes:
+
+```bash
+tamk device pair --from-connected        # o único aparelho pronto
+tamk device pair --from-connected 1      # id ou serial, se houver vários
+```
+
+O fluxo guiado (`tamk device --connect`, respondendo que ainda
+não pareou) oferece o mesmo atalho quando há exatamente um
+aparelho pronto conectado. Serve para encurtar o retorno: parear
+via Wi-Fi com o cabo ainda plugado, deixar um segundo computador
+parear usando o código gerado, ou reativar o pareamento depois
+que a depuração sem fio reiniciou.
+
+Limites, sem promessa falsa:
+
+- **Pré-requisito**: platform-tools **37.0.4 ou mais novo**. Em
+  dezembro de 2026 essa versão ainda é canary (canal de
+  desenvolvimento; a estável é a 37.0.3), então a maioria dos adb
+  instalados — inclusive o `android-tools` do Termux, compilado
+  sem mDNS — ainda não tem o recurso. O tamk detecta isso antes
+  (sonda rápida de capacidade) e cai no fluxo manual com mensagem
+  limpa, sem erro cru do adb e sem travar: num terminal, o
+  `pair --from-connected` continua direto no pareamento manual; no
+  fluxo guiado, ele segue para o passo 1.
+- **Não faz o primeiro pareamento**: um computador em que o
+  aparelho ainda não confia não tem conexão por onde pedir. A
+  primeira vez continua começando na tela **Parear dispositivo
+  com código de pareamento** do aparelho.
+- **Não pareia sozinho**: o atalho só pede ao aparelho que mostre
+  o código. O código aparece no aparelho (tela ou notificação),
+  o tamk não consegue lê-lo, e o pareamento continua pedindo o
+  endereço de pareamento e o código de 6 dígitos digitados aqui
+  (`tamk device pair <IP:porta>` ou o fluxo guiado). Nada de
+  código é gravado ou logado.
+- Sem aparelho pronto conectado, o comando recusa na hora — ele
+  nunca roda o pedido "no escuro" esperando um aparelho aparecer
+  — e um aparelho que não responde estoura um prazo curto e cai
+  no fluxo manual do mesmo jeito.
 
 Android anterior ao 11 não tem pareamento: um aparelho que já
 escuta adb por TCP (ativado antes por USB) conecta direto com

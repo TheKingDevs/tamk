@@ -110,8 +110,18 @@ func TestDeviceConnectInvalidEndpoint(t *testing.T) {
 }
 
 // fakeADBScript installs a scripted adb via TAMK_ADB and a fresh
-// TAMK_HOME, returning the log of adb argv lines it received.
+// TAMK_HOME, returning the log of adb argv lines it received. Its
+// mdns answers are the capable ones: the probe succeeds and
+// enable-code (the -s form) succeeds silently.
 func fakeADBScript(t *testing.T) string {
+	t.Helper()
+	return fakeADBScriptMDNS(t, "echo 'mdns daemon version [adb discovery 0.0.0]'", ":")
+}
+
+// fakeADBScriptMDNS is fakeADBScript with scripted mdns answers:
+// probe is the shell for `adb mdns check`, enable the shell for
+// `adb -s <serial> mdns enable-code`.
+func fakeADBScriptMDNS(t *testing.T, probe, enable string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("scripted adb needs a POSIX shell")
@@ -125,6 +135,8 @@ func fakeADBScript(t *testing.T) string {
 		" pair) read code; echo \"Successfully paired to $2 [guid=adb-XYZ]\" ;;\n" +
 		" connect) echo \"connected to $2\" ;;\n" +
 		" disconnect) echo \"disconnected $2\" ;;\n" +
+		" mdns) " + probe + " ;;\n" +
+		" -s) " + enable + " ;;\n" +
 		" *) echo Success ;;\n" +
 		"esac\n"
 	adb := filepath.Join(dir, "adb")
@@ -216,7 +228,10 @@ func TestDeviceLiteralFlags(t *testing.T) {
 // and a mistyped IP is explained and asked again.
 func TestDeviceGuidedConnectFlow(t *testing.T) {
 	log := fakeADBScript(t)
+	// Not paired yet, decline the pairing-code shortcut offered
+	// for the already connected Wi-Fi device, then the two ports.
 	answerWizard(t, "n\n"+
+		"n\n"+
 		"192.168.1.154:42169\n"+
 		"123456\n"+
 		"192.168.1.154:42169\n"+
@@ -228,6 +243,8 @@ func TestDeviceGuidedConnectFlow(t *testing.T) {
 	}
 	for _, want := range []string{
 		"two different addresses",
+		"already connected and ready",
+		"enable its wireless pairing code",
 		"Step 1 of 2",
 		"Pair device with pairing code",
 		"Paired. Pairing alone does not connect",
@@ -252,6 +269,9 @@ func TestDeviceGuidedConnectFlow(t *testing.T) {
 	if strings.Contains(calls, "connect 192.168.1.154:42169") {
 		t.Errorf("adb connect attempted to the pairing port:\n%s", calls)
 	}
+	if strings.Contains(calls, "enable-code") {
+		t.Errorf("declined shortcut still ran enable-code:\n%s", calls)
+	}
 
 	// After pairing, connecting to the pairing address directly
 	// is refused with the explanation, before adb.
@@ -275,6 +295,8 @@ func TestDeviceHelpShowsBothForms(t *testing.T) {
 		"tamk device list",
 		"tamk device connect --method usb",
 		"tamk device pair",
+		"tamk device pair --from-connected 1",
+		"37.0.4",
 		"TWO different addresses",
 		"pairing port only accepts the code",
 	} {
@@ -297,5 +319,147 @@ func TestDeviceHelpShowsBothForms(t *testing.T) {
 	}
 	if !strings.Contains(out, "tamk install --device 1") {
 		t.Errorf("install help missing the id form:\n%s", out)
+	}
+}
+
+// The explicit shortcut: ask the connected device to enable its
+// pairing code, say honestly what remains by hand, pair nothing.
+func TestDevicePairFromConnected(t *testing.T) {
+	log := fakeADBScript(t)
+	out, err := runTamk(t, "device", "pair", "--from-connected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Asked 192.168.1.154:43017",
+		"enable its wireless pairing code",
+		"tamk cannot read the code",
+		"nothing is paired yet",
+		"tamk device pair <pairing-host:port>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--from-connected output missing %q:\n%s", want, out)
+		}
+	}
+	calls := adbCalls(t, log)
+	if !strings.Contains(calls, "adb -s 192.168.1.154:43017 mdns enable-code") {
+		t.Errorf("enable-code call missing:\n%s", calls)
+	}
+	if strings.Contains(calls, "adb pair") {
+		t.Errorf("shortcut paired by itself:\n%s", calls)
+	}
+	// Help states the prerequisite and the first-pairing limit.
+	out, err = runTamk(t, "device", "pair", "--help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--from-connected", "37.0.4", "first pairing", "read on the phone"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("pair help missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// An adb without mDNS (the exact Termux answer): off a terminal
+// the shortcut is a clean error with the manual path, the raw adb
+// text never shows, and enable-code never runs.
+func TestDevicePairFromConnectedUnsupportedADB(t *testing.T) {
+	log := fakeADBScriptMDNS(t,
+		"echo 'adb: mdns is not supported by this version of adb.'; exit 1", ":")
+	answerWizard(t, "", false)
+	_, err := runTamk(t, "device", "pair", "--from-connected")
+	if err == nil {
+		t.Fatal("--from-connected with an adb without mDNS succeeded")
+	}
+	for _, want := range []string{"37.0.4", "Pair device with pairing code", "tamk device --connect"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "mdns is not supported by this version") {
+		t.Errorf("raw adb error leaked: %v", err)
+	}
+	calls := adbCalls(t, log)
+	if !strings.Contains(calls, "adb mdns check") || strings.Contains(calls, "enable-code") {
+		t.Errorf("probe/enable-code calls wrong:\n%s", calls)
+	}
+}
+
+// On a terminal the same unsupported adb falls back to pairing by
+// hand instead of failing the command.
+func TestDevicePairFromConnectedFallsBackToManual(t *testing.T) {
+	log := fakeADBScriptMDNS(t,
+		"echo 'adb: mdns is not supported by this version of adb.'; exit 1", ":")
+	answerWizard(t, "192.168.1.154:42169\n123456\n192.168.1.154:43017\n", true)
+	out, err := runTamk(t, "device", "pair", "--from-connected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"That shortcut did not work",
+		"37.0.4",
+		"Falling back to pairing by hand",
+		"Paired. Pairing alone does not connect",
+		"Connected to 192.168.1.154:43017",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("fallback output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "mdns is not supported by this version") {
+		t.Errorf("raw adb error leaked:\n%s", out)
+	}
+	calls := adbCalls(t, log)
+	if strings.Contains(calls, "enable-code") || strings.Contains(calls, "123456") {
+		t.Errorf("fallback calls wrong:\n%s", calls)
+	}
+}
+
+// Accepting the shortcut inside the guided flow asks the device,
+// states the code is still read on the phone, and continues with
+// the manual steps; an unsupported adb there falls back the same
+// way instead of breaking the guide.
+func TestDeviceGuidedPairingCodeShortcut(t *testing.T) {
+	log := fakeADBScript(t)
+	answerWizard(t, "n\ny\n192.168.1.154:42169\n123456\n192.168.1.154:43017\n", true)
+	out, err := runTamk(t, "device", "--connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Asked 192.168.1.154:43017",
+		"tamk cannot read the code",
+		"nothing is paired yet",
+		"Step 1 of 2",
+		"Paired. Pairing alone does not connect",
+		"Step 2 of 2",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("guided shortcut output missing %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(adbCalls(t, log), "adb -s 192.168.1.154:43017 mdns enable-code") {
+		t.Errorf("enable-code call missing:\n%s", adbCalls(t, log))
+	}
+
+	log = fakeADBScriptMDNS(t,
+		"echo 'adb: mdns is not supported by this version of adb.'; exit 1", ":")
+	answerWizard(t, "n\ny\n192.168.1.154:42169\n123456\n192.168.1.154:43017\n", true)
+	out, err = runTamk(t, "device", "--connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"That shortcut did not work",
+		"Continuing with pairing by hand below",
+		"Step 1 of 2",
+		"Paired. Pairing alone does not connect",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("guided fallback output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(adbCalls(t, log), "enable-code") {
+		t.Errorf("enable-code ran despite the probe:\n%s", adbCalls(t, log))
 	}
 }

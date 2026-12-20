@@ -47,14 +47,22 @@ type DeviceUseCase struct {
 	// backoff is the wait before the second connect attempt; it
 	// doubles per attempt, capped, so retries stay bounded.
 	backoff time.Duration
+	// mdnsProbeTimeout and enableCodeTimeout bound the optional
+	// pairing-code shortcut (device_enable_code.go): the raw
+	// command waits for a device forever, so it never runs
+	// unbounded.
+	mdnsProbeTimeout  time.Duration
+	enableCodeTimeout time.Duration
 }
 
 func NewDeviceUseCase(cfg *config.Config) *DeviceUseCase {
 	uc := &DeviceUseCase{
-		cfg:      cfg,
-		platform: DetectDevicePlatform(cfg),
-		run:      execADB,
-		backoff:  time.Second,
+		cfg:               cfg,
+		platform:          DetectDevicePlatform(cfg),
+		run:               execADB,
+		backoff:           time.Second,
+		mdnsProbeTimeout:  defaultMDNSProbeTimeout,
+		enableCodeTimeout: defaultEnableCodeTimeout,
 		sleep: func(ctx context.Context, d time.Duration) error {
 			timer := time.NewTimer(d)
 			defer timer.Stop()
