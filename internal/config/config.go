@@ -57,12 +57,27 @@ type Config struct {
 	// installed libraries, caches, keystores and optional template or
 	// catalog overrides. It never holds assets the binary needs in
 	// order to run; those are embedded (internal/bundled).
-	TAMKHome   string
-	DevDir     string
-	ToolsDir   string
-	SDKPath    string
-	Keystore   string
-	ProjectDir string
+	TAMKHome string
+	// DevDir holds the debug signing key (secret/debug.keystore).
+	// It no longer holds the Android platform jar: that has one
+	// canonical home with the managed tools (see SDKPath).
+	DevDir string
+	// DevDirExplicit records that TAMK_DEV_DIR pointed DevDir at a
+	// directory the user chose. Nothing under it is migrated or
+	// removed automatically.
+	DevDirExplicit bool
+	ToolsDir       string
+	// SDKPath is the base android.jar builds compile against. By
+	// default it is the single managed copy extracted from the
+	// binary at ToolsDir/android.jar; TAMK_SDK_PATH (or a jar
+	// placed under an explicit TAMK_DEV_DIR) overrides it.
+	SDKPath string
+	// SDKPathExplicit records that TAMK_SDK_PATH pointed SDKPath
+	// at a file the user chose. That file is never created,
+	// overwritten or removed by tamk.
+	SDKPathExplicit bool
+	Keystore        string
+	ProjectDir      string
 }
 
 func New() *Config {
@@ -77,11 +92,17 @@ func New() *Config {
 	// of it (for example a shared SDK) without splitting the root.
 	if devDir := os.Getenv("TAMK_DEV_DIR"); devDir != "" {
 		cfg.DevDir = devDir
+		cfg.DevDirExplicit = true
+		// A jar the user placed under their own development
+		// directory keeps winning, exactly as before; when none
+		// is there the managed copy is used and nothing is
+		// written into the user's directory.
 		cfg.SDKPath = filepath.Join(devDir, "sdk", "android.jar")
 		cfg.Keystore = filepath.Join(devDir, "secret", "debug.keystore")
 	}
 	if sdk := os.Getenv("TAMK_SDK_PATH"); sdk != "" {
 		cfg.SDKPath = sdk
+		cfg.SDKPathExplicit = true
 	}
 	if ks := os.Getenv("TAMK_KEYSTORE"); ks != "" {
 		cfg.Keystore = ks
@@ -144,9 +165,16 @@ func (c *Config) resolvePaths() {
 	}
 
 	c.DevDir = filepath.Join(c.TAMKHome, "development")
-	c.SDKPath = filepath.Join(c.DevDir, "sdk", "android.jar")
 	c.Keystore = filepath.Join(c.DevDir, "secret", "debug.keystore")
 	c.ToolsDir = filepath.Join(c.TAMKHome, "tools", runtime.GOOS)
+	// One canonical base android.jar, with the other managed
+	// tools, extracted from the binary. Setup used to download a
+	// second, byte-identical copy into development/sdk/; that
+	// duplicate (and its platform archive download) is gone, and
+	// the tools layer migrates the old copy away when it is
+	// provably the same file. Newer platform jars a library
+	// requires live separately under cache/sdk/ and are untouched.
+	c.SDKPath = filepath.Join(c.ToolsDir, "android.jar")
 }
 
 // validStateRoot rejects TAMK_HOME values that would scatter state

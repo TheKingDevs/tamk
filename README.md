@@ -95,7 +95,7 @@ tamk version
 | `tamk templates` | Lista os templates nomeados (nome, app padrao, tipo, descricao) |
 | `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
-| `tamk setup` | Baixa as ferramentas de build e a plataforma Android e cria a chave de assinatura de debug |
+| `tamk setup` | Baixa as ferramentas de build, prepara a plataforma Android embutida e cria a chave de assinatura de debug |
 | `tamk install [porta] [-p projeto]` | Instala o APK: pagina QR na rede local (padrao), ou direto no aparelho conectado com `--adb`/`--device id-ou-serial-ou-host:porta`/`--method usb\|wifi\|emulator\|local` |
 | `tamk logs [-p projeto]` | Logs do app instalado: so linhas do app por padrao (`--all` alarga para processo + sistema), seguir em tempo real, filtro por nivel/tag, crash com stack (`--source file`, `--device id-ou-serial-ou-host:porta`, `--method usb\|wifi\|emulator\|local`; sem `--device`, usa o aparelho lembrado; ver documentation/APP_LOGS.md) |
 | `tamk device` | Aparelhos conhecidos e conexao, uma forma por acao: sem flag mostra o status, `--list` (ids e estados reais), `--connect` (fluxo guiado Wi-Fi com as duas portas, ou `--connect <endereco|id>`, `--connect --method usb|emulator`), `--remove <id>`, e os subcomandos `pair` (codigo so no prompt mascarado; `pair --from-connected` pede o codigo ao aparelho ja conectado, com adb novo, e cai no manual sem ele), `disconnect`, `use`, `methods` (matriz metodo x sistema); metodo nao suportado no sistema informa o recomendado (ver documentation/DEVICE_CONNECTION.md) |
@@ -309,9 +309,6 @@ MeuWebApp/
 │   │   └── .gitignore
 │   └── kotlin/com/company/name/
 │       └── MainActivity.kt
-├── development/
-│   ├── sdk/android.jar
-│   └── secret/debug.keystore
 └── app-final.apk
 ```
 

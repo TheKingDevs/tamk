@@ -286,7 +286,7 @@ main() {
     echo -e "${GREEN}${BOLD}✓ INSTALLATION COMPLETE${NC}"
     echo ""
     echo -e "  ${BOLD}Next steps:${NC}"
-    echo -e "    ${GREEN}tamk setup${NC}     Download SDK + keystore"
+    echo -e "    ${GREEN}tamk setup${NC}     Build tools + debug keystore"
     echo -e "    ${GREEN}tamk create${NC}    Create a project"
     echo -e "    ${GREEN}tamk build${NC}     Build APK"
     echo ""

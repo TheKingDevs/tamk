@@ -66,7 +66,7 @@ tamk/                                    # Project root
 │       ├── project_build.go           # Full + incremental APK build
 │       ├── development.go             # HMR dev mode orchestrator
 │       ├── install.go                 # HTTP server + QR code for APK install
-│       ├── environment_setup.go       # SDK download + debug keystore
+│       ├── environment_setup.go       # Build tools + embedded android.jar + debug keystore
 │       ├── update.go                  # Update check + apply
 │       └── zip.go                     # Archive helper (zipDir)
 │
@@ -114,7 +114,6 @@ tamk/                                    # Project root
 │   └── VERSIONING.txt                 # Versioning scheme
 │
 ├── tests/                             # Test resources
-├── development/                       # Development environment (SDK cache)
 ├── setup-install.sh                   # Termux installation script
 └── tamk                               # Shell launcher wrapper
 ```
@@ -145,9 +144,6 @@ MeuWebApp/
 │   │   └── .gitignore                 # Assets
 │   └── kotlin/com/company/appname/
 │       └── MainActivity.kt            # WebView + HMR bridge
-├── development/
-│   ├── sdk/android.jar                # Isolated SDK
-│   └── secret/debug.keystore          # Debug fallback
 ├── assets/cache/                      # Build temp files
 ├── .build_cache                       # Hash cache (incremental build)
 ├── {name}-{version}-release.apk       # Signed APK
@@ -162,8 +158,7 @@ MeuWebApp/
 ├── tamk.config                         # web_url=https://example.com
 ├── secret/project.keystore            # Keystore
 ├── res/                               # Android resources (no web assets)
-├── src/main/kotlin/.../MainActivity.kt # WebView loading URL
-└── development/                       # Local SDK
+└── src/main/kotlin/.../MainActivity.kt # WebView loading URL
 ```
 
 ### UI APK
@@ -178,8 +173,7 @@ MeuApp/
 │   ├── values/strings.xml
 │   ├── values/styles.xml
 │   └── drawable/ic_launcher*.xml
-├── src/main/kotlin/.../MainActivity.kt  # Native Activity
-└── development/
+└── src/main/kotlin/.../MainActivity.kt  # Native Activity
 ```
 
 ### Console

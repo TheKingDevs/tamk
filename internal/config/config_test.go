@@ -28,6 +28,49 @@ func TestTAMKHomeDefaultIsHomeDotTamk(t *testing.T) {
 	if want := filepath.Join(home, ".tamk", "development"); cfg.DevDir != want {
 		t.Errorf("DevDir = %q, want %q", cfg.DevDir, want)
 	}
+	// The base android.jar has one canonical home, with the
+	// managed tools; development/ only holds the debug keystore.
+	if want := filepath.Join(home, ".tamk", "tools", runtime.GOOS, "android.jar"); cfg.SDKPath != want {
+		t.Errorf("SDKPath = %q, want canonical %q", cfg.SDKPath, want)
+	}
+	if want := filepath.Join(home, ".tamk", "development", "secret", "debug.keystore"); cfg.Keystore != want {
+		t.Errorf("Keystore = %q, want %q", cfg.Keystore, want)
+	}
+	if cfg.SDKPathExplicit || cfg.DevDirExplicit {
+		t.Errorf("default paths marked explicit: SDKPathExplicit=%v DevDirExplicit=%v",
+			cfg.SDKPathExplicit, cfg.DevDirExplicit)
+	}
+}
+
+// TAMK_SDK_PATH and TAMK_DEV_DIR stay explicit user overrides: the
+// config records that the user pointed at them, so nothing under
+// them is ever migrated, created or overwritten automatically.
+func TestSDKPathOverridesAreExplicit(t *testing.T) {
+	scrubEnv(t)
+	t.Setenv("HOME", t.TempDir())
+
+	devDir := filepath.Join(t.TempDir(), "my-dev")
+	t.Setenv("TAMK_DEV_DIR", devDir)
+	cfg := New()
+	if cfg.DevDir != devDir || !cfg.DevDirExplicit {
+		t.Errorf("DevDir = %q explicit=%v, want %q explicit", cfg.DevDir, cfg.DevDirExplicit, devDir)
+	}
+	if want := filepath.Join(devDir, "sdk", "android.jar"); cfg.SDKPath != want {
+		t.Errorf("SDKPath = %q, want the jar under the explicit dev dir %q", cfg.SDKPath, want)
+	}
+	if want := filepath.Join(devDir, "secret", "debug.keystore"); cfg.Keystore != want {
+		t.Errorf("Keystore = %q, want %q", cfg.Keystore, want)
+	}
+	if cfg.SDKPathExplicit {
+		t.Error("TAMK_DEV_DIR alone must not mark TAMK_SDK_PATH as pinned")
+	}
+
+	own := filepath.Join(t.TempDir(), "own-android.jar")
+	t.Setenv("TAMK_SDK_PATH", own)
+	cfg = New()
+	if cfg.SDKPath != own || !cfg.SDKPathExplicit {
+		t.Errorf("SDKPath = %q explicit=%v, want %q explicit", cfg.SDKPath, cfg.SDKPathExplicit, own)
+	}
 }
 
 func TestTAMKHomeEnvOverride(t *testing.T) {

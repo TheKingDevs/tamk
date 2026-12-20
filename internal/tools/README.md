@@ -68,7 +68,9 @@ type ToolManager interface {
     // KotlinCompiler returns path to kotlinc script/binary
     KotlinCompiler(ctx context.Context) (string, error)
     
-    // SDKJar returns path to android.jar
+    // SDKJar returns the base android.jar: the one managed copy at
+    // tools/<os>/android.jar extracted from the binary, or the file
+    // the user pointed at with TAMK_SDK_PATH / TAMK_DEV_DIR
     SDKJar() (string, error)
     
     // Cleanup removes extracted temporary files

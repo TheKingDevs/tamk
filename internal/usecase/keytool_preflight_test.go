@@ -40,7 +40,12 @@ func testConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg := config.New()
 	cfg.TAMKHome = t.TempDir()
+	cfg.DevDir = filepath.Join(cfg.TAMKHome, "development")
+	cfg.DevDirExplicit = false
 	cfg.ToolsDir = filepath.Join(cfg.TAMKHome, "tools", "android")
+	cfg.SDKPath = filepath.Join(cfg.ToolsDir, "android.jar")
+	cfg.SDKPathExplicit = false
+	cfg.Keystore = filepath.Join(cfg.DevDir, "secret", "debug.keystore")
 	cfg.ProjectDir = t.TempDir()
 	return cfg
 }
@@ -188,14 +193,15 @@ func TestPreflightBuildToolsReportsAllMissing(t *testing.T) {
 func TestSetupPreflightMissingKeytool(t *testing.T) {
 	scrubJDKEnv(t)
 	cfg := testConfig(t)
-	cfg.Keystore = filepath.Join(cfg.TAMKHome, "development", "secret", "debug.keystore")
-	cfg.SDKPath = filepath.Join(cfg.TAMKHome, "development", "sdk", "android.jar")
 	uc := NewSetupEnvironmentUseCase(cfg)
 	err := uc.Execute(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "pkg install -y openjdk-21") {
 		t.Fatalf("setup error = %v, want keytool guidance", err)
 	}
-	if _, statErr := os.Stat(filepath.Dir(cfg.SDKPath)); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(cfg.ToolsDir); !os.IsNotExist(statErr) {
 		t.Error("setup created/downloaded state before the keytool preflight")
+	}
+	if _, statErr := os.Stat(filepath.Join(cfg.DevDir, "sdk")); !os.IsNotExist(statErr) {
+		t.Error("setup recreated the legacy development/sdk directory")
 	}
 }

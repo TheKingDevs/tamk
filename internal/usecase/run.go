@@ -64,7 +64,7 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 	// Get SDK jar path for classpath
 	sdkPath, err := uc.tools.SDKJar()
 	if err != nil {
-		logger.Warn("Android platform not found, compiling without it; run 'tamk setup' to download it")
+		logger.Warn("Android platform not available, compiling without it; run 'tamk setup' to prepare it")
 		logger.Debug(fmt.Sprintf("SDK jar not found: %v", err))
 		sdkPath = ""
 	}

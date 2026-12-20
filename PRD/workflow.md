@@ -41,7 +41,7 @@ T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework para desenvolvimento Andro
 
 ### 5. Setup de Ambiente (`tamk setup`)
 - Extração de ferramentas embutidas para `~/.tamk/tools/{os}/`
-- Download SDK android.jar (platform-30)
+- Extração do android.jar embutido (platform-30) para a cópia única em `~/.tamk/tools/{os}/android.jar`; nenhum download da plataforma
 - Geração de debug keystore
 - Version marker (`.version`) para re-extração apenas na atualização do TAMK
 
@@ -194,7 +194,7 @@ Sistema de gerenciamento de ferramentas com suporte multiplataforma:
 | `tamk build` | Build completo de APK | ✅ |
 | `tamk run [arquivo]` | Executa Kotlin/Java nativamente | ✅ |
 | `tamk dev` | Modo dev com HMR | ✅ |
-| `tamk setup` | Download SDK + keystore + tools | ✅ |
+| `tamk setup` | Tools + android.jar embutido + keystore | ✅ |
 | `tamk install [porta]` | Serve APK via HTTP + QR | ✅ |
 | `tamk update` | Verifica atualizações | ✅ |
 | `tamk shell` | REPL interativo | ✅ |

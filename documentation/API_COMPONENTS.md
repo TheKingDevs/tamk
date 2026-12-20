@@ -82,9 +82,11 @@ func NewSetupEnvironmentUseCase(cfg) *SetupEnvironmentUseCase
 func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error
 ```
 
-| Constant | Value |
-| :--- | :--- |
-| `SDK_URL` | `https://dl.google.com/android/repository/platform-30_r03.zip` |
+The base `android.jar` ships embedded in the binary and lives in
+exactly one managed copy, `tools/{os}/android.jar` under the state
+root; setup extracts it and downloads no platform archive.
+`TAMK_SDK_PATH` (or a jar under an explicit `TAMK_DEV_DIR`)
+overrides it and is never written to.
 
 ### `internal/usecase/update.go`
 
@@ -155,7 +157,7 @@ type Config struct {
     TAMKHome   string       // State root ($TAMK_HOME or $HOME/.tamk)
     DevDir     string       // development/
     ToolsDir   string       // tools/{os}/
-    SDKPath    string       // development/sdk/android.jar
+    SDKPath    string       // tools/{os}/android.jar (one managed copy)
     Keystore   string       // development/secret/debug.keystore
     PkgMgr     string       // Detected package manager
     ProjectDir string       // Project base directory

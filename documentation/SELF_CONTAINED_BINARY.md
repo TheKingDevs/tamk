@@ -108,12 +108,27 @@ and the old copy can be removed.
 The state root is `$HOME/.tamk` by default, regardless of where the
 executable is installed; `TAMK_HOME` overrides it. Every state path
 is derived from that one root (`config.Config`): `development/`
-(SDK `android.jar`, debug keystore), `tools/<os>/` (extracted and
-downloaded build tools), `libs/` (installed libraries and the
+(the debug keystore only), `tools/<os>/` (extracted and
+downloaded build tools, including the one managed copy of the
+base `android.jar`), `libs/` (installed libraries and the
 optional catalog override), `cache/`, `tmp/`, and the optional
 `templates/` overrides. Individual paths can be relocated with
 `TAMK_DEV_DIR`, `TAMK_SDK_PATH`, `TAMK_KEYSTORE`, and
 `TAMK_PROJECT_DIR` without splitting the root.
+
+The base `android.jar` has exactly one managed home,
+`tools/<os>/android.jar`, extracted from the copy embedded in the
+binary; setup downloads no platform archive for it. Older setups
+also downloaded a second, byte-identical copy into
+`development/sdk/` — setup and builds now remove that duplicate
+after proving by SHA-256 that it is the same file, and keep (but
+stop using) a copy that differs, naming it and the
+`TAMK_SDK_PATH` override that would use it again. A jar pointed
+at with `TAMK_SDK_PATH`, or placed under an explicit
+`TAMK_DEV_DIR`, is the user's file: it wins over the managed copy
+and is never created, overwritten or removed. A newer platform
+jar a library requires is a different artifact, cached separately
+under `cache/sdk/`, and is untouched by this deduplication.
 
 Home resolution never accepts an empty value, the filesystem root, or
 — inside Termux — shared storage. `os.UserHomeDir` falls back to

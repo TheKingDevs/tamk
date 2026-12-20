@@ -1,20 +1,16 @@
 package usecase
 
 import (
-	"archive/zip"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/tools"
-	"github.com/TheKingDevs/tamk/pkg/download"
 	"github.com/TheKingDevs/tamk/pkg/logger"
-	"github.com/TheKingDevs/tamk/pkg/progress"
 )
 
 type SetupEnvironmentUseCase struct {
@@ -30,11 +26,7 @@ func NewSetupEnvironmentUseCase(cfg *config.Config) *SetupEnvironmentUseCase {
 var setupToolNames = []string{"keytool", "java", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
 
 func (uc *SetupEnvironmentUseCase) toolManager() tools.ToolManager {
-	return tools.New(tools.Config{
-		DevDir:   uc.cfg.DevDir,
-		SDKPath:  uc.cfg.SDKPath,
-		ToolsDir: uc.cfg.ToolsDir,
-	})
+	return tools.New(tools.ConfigFor(uc.cfg))
 }
 
 // MissingSetupTools returns the setup tools that cannot be resolved
@@ -50,16 +42,13 @@ func (uc *SetupEnvironmentUseCase) DownloadMissingSetupTools(ctx context.Context
 	return uc.toolManager().DownloadMissingTools(ctx, names)
 }
 
-const sdkURL = "https://dl.google.com/android/repository/platform-30_r03.zip"
-const sdkZipName = "platform-30_r03.zip"
-
 func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 	logger.Step("Preparing everything you need...")
 	logger.Debug(fmt.Sprintf("Detected environment: %s", uc.cfg.Env))
 
 	// Keystore preflight before any download: setup generates a debug
 	// keystore at the end, and a missing JDK must surface now with
-	// the install command, not after the SDK download.
+	// the install command, not after the tools download.
 	if _, err := os.Stat(uc.cfg.Keystore); os.IsNotExist(err) {
 		if _, err := tools.ResolveKeytool(uc.cfg.ToolsDir); err != nil {
 			return err
@@ -72,11 +61,7 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 
 	// Extract embedded tools
 	logger.Debug("Extracting embedded tools...")
-	toolMgr := tools.New(tools.Config{
-		DevDir:   uc.cfg.DevDir,
-		SDKPath:  uc.cfg.SDKPath,
-		ToolsDir: uc.cfg.ToolsDir,
-	})
+	toolMgr := uc.toolManager()
 	logger.Debug(fmt.Sprintf("Tools dir: %s", toolMgr.ToolsDir()))
 	// Downloading the build tools is the point of setup on a clean
 	// machine; a failure here must not end in a false "setup complete".
@@ -89,9 +74,18 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 		logger.Debug(fmt.Sprintf("Build tools ready in %s", config.DisplayPath(toolMgr.ToolsDir())))
 	}
 
-	if err := uc.downloadSDK(ctx); err != nil {
-		return fmt.Errorf("failed to download the Android platform: %w", err)
+	// The base Android platform jar ships inside the binary and
+	// lives in exactly one managed copy with the build tools;
+	// resolving it here extracts that copy when needed and
+	// migrates away the duplicate older setups downloaded. There
+	// is no platform archive to download anymore. A jar the user
+	// pointed at is used as-is and never written to.
+	sdkJar, err := toolMgr.SDKJar()
+	if err != nil {
+		return fmt.Errorf("failed to prepare the Android platform: %w", err)
 	}
+	logger.Success("Android platform ready")
+	logger.Debug(fmt.Sprintf("Android platform jar: %s", sdkJar))
 
 	if err := uc.generateDebugKeystore(ctx); err != nil {
 		return fmt.Errorf("failed to create the debug signing key: %w", err)
@@ -108,75 +102,12 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 	return nil
 }
 
+// ensureDirectories creates only the debug keystore's directory.
+// The platform jar's managed directory is the tool manager's to
+// create, and a directory the user pointed TAMK_SDK_PATH into is
+// never created or written by setup.
 func (uc *SetupEnvironmentUseCase) ensureDirectories() error {
-	dirs := []string{
-		filepath.Dir(uc.cfg.SDKPath),
-		filepath.Dir(uc.cfg.Keystore),
-	}
-	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (uc *SetupEnvironmentUseCase) downloadSDK(ctx context.Context) error {
-	if _, err := os.Stat(uc.cfg.SDKPath); err == nil {
-		logger.Info("Android platform already downloaded")
-		return nil
-	}
-
-	zipPath := filepath.Join(filepath.Dir(uc.cfg.SDKPath), sdkZipName)
-	err := progress.RunBytes(os.Stderr, "Downloading the Android platform", func(report func(written, total int64)) error {
-		return download.ToFileWithProgress(ctx, sdkURL, zipPath, 512<<20, report)
-	})
-	if err != nil {
-		return fmt.Errorf("failed to download the Android platform: %w", err)
-	}
-	defer os.Remove(zipPath)
-
-	// Extract only android.jar, in-process: no external unzip, no
-	// zip-slip surface, and nothing else from the archive hits the disk.
-	logger.Step("Preparing the Android platform...")
-	reader, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return fmt.Errorf("failed to open the Android platform archive: %w", err)
-	}
-	defer reader.Close()
-
-	for _, f := range reader.File {
-		if filepath.Base(f.Name) != "android.jar" || strings.Contains(f.Name, "..") {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		tmp, err := os.CreateTemp(filepath.Dir(uc.cfg.SDKPath), ".android-jar-*")
-		if err != nil {
-			rc.Close()
-			return err
-		}
-		_, copyErr := io.Copy(tmp, io.LimitReader(rc, 512<<20))
-		rc.Close()
-		closeErr := tmp.Close()
-		if copyErr != nil {
-			os.Remove(tmp.Name())
-			return copyErr
-		}
-		if closeErr != nil {
-			os.Remove(tmp.Name())
-			return closeErr
-		}
-		if err := os.Rename(tmp.Name(), uc.cfg.SDKPath); err != nil {
-			os.Remove(tmp.Name())
-			return err
-		}
-		logger.Success("Android platform ready")
-		return nil
-	}
-	return fmt.Errorf("the Android platform archive did not contain what tamk needs")
+	return os.MkdirAll(filepath.Dir(uc.cfg.Keystore), 0o755)
 }
 
 func (uc *SetupEnvironmentUseCase) generateDebugKeystore(ctx context.Context) error {

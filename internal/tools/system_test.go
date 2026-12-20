@@ -275,3 +275,32 @@ func TestManagedPinnedToolsWinOverPathAndTermux(t *testing.T) {
 		}
 	}
 }
+
+// Setup's jar step must not extract the managed copy beside a jar
+// the user pointed at: their file is the one source.
+func TestEnsureAndroidJarSkipsManagedCopyForUserJar(t *testing.T) {
+	home := t.TempDir()
+	devDir := filepath.Join(home, "development")
+	toolsDir := filepath.Join(home, "tools", "linux")
+	own := filepath.Join(home, "my-sdk", "android.jar")
+	if err := os.MkdirAll(filepath.Dir(own), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(own, []byte("my-platform"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := newSystemManager(Config{
+		DevDir: devDir, SDKPath: own, SDKPathExplicit: true, ToolsDir: toolsDir,
+	})
+	if err := m.ensureAndroidJar(); err != nil {
+		t.Fatalf("ensureAndroidJar: %v", err)
+	}
+	if _, err := os.Stat(canonicalAndroidJarPath(toolsDir)); !os.IsNotExist(err) {
+		t.Errorf("managed copy extracted beside the user's jar: %v", err)
+	}
+	got, err := m.SDKJar()
+	if err != nil || got != own {
+		t.Errorf("SDKJar = %q, %v; want the user's %q", got, err, own)
+	}
+}
