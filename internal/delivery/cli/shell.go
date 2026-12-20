@@ -185,7 +185,7 @@ func (s *shellState) showHelp() error {
 		{"run <code>", "Execute Kotlin/Java snippet"},
 		{"install [-p <project>] [--adb]", "Install the APK: QR page, or --adb to the connected device"},
 		{"logs [-p <project>]", "Show the installed app's logs (Ctrl+C stops following)"},
-		{"device [list|connect|...]", "Connect a phone/emulator (USB, Wi-Fi, emulator); 'device' alone shows status"},
+		{"device [--list|--connect|--remove <id>]", "Known devices with ids, guided Wi-Fi connect, remove; 'device' alone shows status"},
 		{"setup", "Download build tools and create the debug signing key"},
 		{"update", "Check for and install T.A.M.K updates"},
 		{"version", "Show version and environment info"},
@@ -461,7 +461,7 @@ func (s *shellState) doInstall(args []string) error {
 		case arg == "--adb":
 			viaADB = true
 		default:
-			return fmt.Errorf("unknown argument %q: use -p/--project <folder>, --adb, --device <serial or host:port> or --method <lan|usb|wifi|emulator|local>", arg)
+			return fmt.Errorf("unknown argument %q: use -p/--project <folder>, --adb, --device <id|serial|host:port> or --method <lan|usb|wifi|emulator|local>", arg)
 		}
 		if err != nil {
 			return err
@@ -504,8 +504,8 @@ func (s *shellState) doInstall(args []string) error {
 }
 
 // doDevice runs the same `tamk device` command tree inside the
-// shell, so list/status/methods/connect/pair/disconnect/use behave
-// identically in both surfaces.
+// shell, so --list/--connect/--remove and the subcommand aliases
+// behave identically in both surfaces.
 func (s *shellState) doDevice(args []string) error {
 	cmd := newDeviceCmd(s.cfg)
 	cmd.SetArgs(args)
@@ -564,8 +564,10 @@ func (s *shellState) doLogs(args []string) error {
 			opts.Follow = false
 		case arg == "--clear":
 			opts.Clear = true
+		case arg == "--all":
+			opts.All = true
 		default:
-			return fmt.Errorf("unknown argument %q: use -p/--project <folder>, --level, --tag, --source, --device, --method, -n/--lines, --clear or --no-follow", arg)
+			return fmt.Errorf("unknown argument %q: use -p/--project <folder>, --level, --tag, --source, --device <id>, --method, -n/--lines, --all, --clear or --no-follow", arg)
 		}
 		if err != nil {
 			return err
