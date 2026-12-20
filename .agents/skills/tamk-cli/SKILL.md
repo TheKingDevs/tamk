@@ -1,0 +1,66 @@
+# tamk CLI Surface
+
+The command surface of tamk, as shipped. One canonical form per
+action; when this file and `--help` disagree, `--help` wins and
+this file is the bug.
+
+## Device: one form per action
+
+```bash
+tamk device                    # status and recommended method
+tamk device --list             # known devices, ids, real states
+tamk device --connect          # guided Wi-Fi flow (two ports)
+tamk device --connect 192.168.0.10:37123
+tamk device --connect 1        # reconnect known device 1
+tamk device --connect --method usb
+tamk device --remove 1         # forget known device 1
+tamk device pair 192.168.0.10:40231
+tamk device pair --from-connected 1
+tamk device disconnect 192.168.0.10:37123
+tamk device use emulator-5554
+tamk device methods
+tamk install --device 1        # install to known device 1
+tamk logs --device 1           # its logs
+```
+
+There are no `list`/`status`/`connect`/`remove` subcommands and
+no aliases. Typing a removed spelling answers with the canonical
+form (target included) and a non-zero exit; never re-add an alias
+to make it "work again" — that is the duplication this surface
+removed. New device actions get either a flag on `tamk device`
+or a subcommand, never both.
+
+## Help topics
+
+Subcommand help accepts a hyphen or a space, for every
+subcommand: `tamk help device-use` = `tamk help device use`,
+`tamk help libs-install`, `tamk help completion-bash`.
+`tamk device --help` and `tamk help device` keep working.
+Unknown topics fail with the closest real topic suggested.
+
+## Errors
+
+One format everywhere, CLI and shell: `[ERROR] <what went wrong>`
+plus the correct form and a suggestion when one is close. No
+date/time stamps, no library phrasing (`accepts at most 1
+arg(s)`, `unknown shorthand flag`, `Did you mean this?`), no full
+help dumped as an error. Exit code is non-zero on error.
+`tamk install device 1` and `tamk logs device 1` point at the
+`--device` flag with the typed id. New commands validate
+arguments with the human validators in
+`internal/delivery/cli/errors.go`, not raw library counters.
+
+## Logs
+
+Normal logs are clean stages only; tool names, versions and raw
+output belong behind `-V`/`--verbose`. A repeated failure (Wi-Fi
+connect retries) prints the full reason once, then short lines.
+Nothing prints the same fact twice in one run.
+
+## Shell
+
+`tamk shell` delegates to the same commands as the CLI (create,
+build, dev, install, logs, device, libs, templates, setup, run)
+plus `cd`, `pwd`, `history`, `version`, `update` and
+`help [topic]`. Do not reimplement a command inside the shell;
+delegate, so flags, help and errors cannot drift.

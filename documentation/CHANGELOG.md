@@ -18,6 +18,8 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   recommended method per system, and a method that does not exist
   on the current system is refused naming the alternative and the
   recommended one instead of failing raw or pretending support.
+  (The `list`/`status` subcommand spellings from this entry were
+  removed before release; see Changed.)
   The pairing code is only read at a masked prompt and handed to
   adb on stdin (no flag, never logged or stored); Wi-Fi connect
   retries a bounded number of times with clean reasons, raw adb
@@ -77,13 +79,33 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   pairing code; ports are digits only, and the pairing code is
   exactly six digits with no letters or spaces, re-asked when
   mistyped so no pairing attempt is spent on it. `tamk device
-  list` prints an aligned table (ID, address, method, status,
+  --list` prints an aligned table (ID, address, method, status,
   name) that stacks into labeled blocks on narrow terminals, with
   hints and id instructions on their own lines below; `tamk
   device` is spaced blocks (system, devices, default, next steps)
   and `tamk device methods` fits a phone-width terminal.
 
 ### Changed
+
+- **One canonical form per device action, human errors, shell
+  parity**: `tamk device` no longer duplicates its flag actions as
+  subcommands. Status is plain `tamk device`, listing is
+  `--list`, connecting is `--connect`, removing is `--remove
+  <id>`; `pair`, `disconnect`, `use` and `methods` remain
+  subcommands because they have no flag form. Typing a removed
+  spelling (`device list`, `device connect --method usb`, ...)
+  answers with the canonical form, target included, instead of
+  running or failing raw. Help topics accept a hyphen for every
+  subcommand (`tamk help device-use` = `tamk help device use`).
+  Usage errors across the CLI now say what went wrong and the
+  correct form, with a suggestion when one is close (`tamk i`,
+  `tamk install device 1` pointing at `--device 1`, unknown
+  flags, extra arguments) — never a date/time stamp and never
+  library phrasing. Wi-Fi connect retries print the full reason
+  once and short lines after that. `tamk shell` runs the same
+  commands as the CLI (including `libs`, `templates`,
+  `install --device`, `create --template`) with the same help
+  and error format, instead of its own drifting copies.
 
 - **`tamk install` page**: the download page served to the phone is
   now a real page (HTML/CSS/JS under `internal/bundled/pages/install/`,

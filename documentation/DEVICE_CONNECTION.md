@@ -7,33 +7,37 @@ existe dentro do Termux (o aparelho não faz depuração USB de si
 mesmo), emulador não existe no celular, e a página de instalação
 na rede local instala sem conexão nenhuma, mas não mostra logs.
 
-As formas com flag são a superfície principal:
+Uma forma canônica por ação. As ações do dia a dia são flags do
+próprio `tamk device`; os subcomandos que restam são os que não
+têm forma em flag:
 
 ```bash
+tamk device                    # status: sistema, adb, aparelhos, recomendado
 tamk device --list             # aparelhos conhecidos: id, estado real
 tamk device --connect          # fluxo guiado Wi-Fi (parear, depois conectar)
 tamk device --connect 192.168.0.10:37123
 tamk device --connect 1        # reconectar o aparelho conhecido 1
+tamk device --connect --method usb
+tamk device --connect --method emulator
+tamk device --connect 192.168.0.10:37123 --pair 192.168.0.10:40231
 tamk device --remove 1         # esquecer o aparelho 1
-tamk device                    # status: sistema, adb, aparelhos, recomendado
-```
-
-Os subcomandos dizem o mesmo e continuam como alias:
-
-```bash
-tamk device list               # mesmo que --list
-tamk device methods            # matriz método x sistema
-tamk device connect --method usb
-tamk device connect --method emulator
-tamk device connect 192.168.0.10:37123                 # Wi-Fi
 tamk device pair 192.168.0.10:40231                    # parear (código no prompt)
 tamk device pair --from-connected 1                    # pedir o código ao aparelho já conectado
-tamk device connect 192.168.0.10:37123 --pair 192.168.0.10:40231
-tamk device remove 1           # mesmo que --remove 1
 tamk device disconnect 192.168.0.10:37123
 tamk device use emulator-5554  # lembrar como padrão
 tamk device use --clear        # esquecer o padrão
+tamk device methods            # matriz método x sistema
 ```
+
+As grafias antigas em subcomando das ações com flag (`list`,
+`status`, `connect`, `remove`) não existem mais: digitá-las
+responde com a forma canônica equivalente, já com o alvo que foi
+digitado, em vez de executar ou falhar com erro cru. A ajuda de
+cada subcomando aceita hífen ou espaço: `tamk help device-use` é
+o mesmo que `tamk help device use` (vale para todos os
+subcomandos, ex. `tamk help libs-install`). Dentro do
+`tamk shell`, os mesmos comandos e flags valem, com a mesma
+ajuda (`help device-use`) e o mesmo formato de erro.
 
 Todo aparelho que conecta (ou que o adb vê) vira **conhecido** e
 ganha um **id curto e estável** (`1`, `2`, ...), gravado em
@@ -52,7 +56,7 @@ conexão. Aparelho USB/emulador removido mas ainda conectado
 reaparece no `--list` (com id novo), porque ele continua
 conectado — desplugue ou pare antes se quer esquecer de vez.
 
-Um `connect` que dá certo também vira o padrão lembrado — e o
+Um `--connect` que dá certo também vira o padrão lembrado — e o
 mesmo vale para um `--device`/`--method` explícito em `tamk logs`
 ou `tamk install`, que também é uma escolha de conexão. A partir
 daí, `tamk logs` sem `--device` e `tamk install --adb` usam esse
@@ -86,7 +90,7 @@ Recomendado por sistema:
 Método que não existe no seu sistema não falha com erro cru nem
 finge suporte: o comando diz que não é suportado ali, qual método
 usar no lugar, quais são suportados e qual é o recomendado. Por
-exemplo, `tamk device connect --method usb` no Termux aponta para
+exemplo, `tamk device --connect --method usb` no Termux aponta para
 `wifi`; `tamk logs --method lan` em qualquer sistema explica que a
 página de instalação é um download, não uma conexão de logs, e
 nomeia o recomendado.
@@ -189,11 +193,12 @@ Limites, sem promessa falsa:
 
 Android anterior ao 11 não tem pareamento: um aparelho que já
 escuta adb por TCP (ativado antes por USB) conecta direto com
-`tamk device connect <IP:porta>`.
+`tamk device --connect <IP:porta>`.
 
 A conexão Wi-Fi tenta algumas vezes com espera entre tentativas
-(`--attempts 1..5`, padrão 3), mostrando cada tentativa e o motivo
-em linguagem limpa; detalhe cru do adb só com `-V/--verbose`. Se
+(`--attempts 1..5`, padrão 3): a explicação completa do motivo
+aparece uma vez, na primeira falha, e as tentativas seguintes são
+linhas curtas; detalhe cru do adb só com `-V/--verbose`. Se
 não conectar, o erro lista o que conferir: mesma rede Wi-Fi,
 depuração sem fio ligada, endereço de conexão (não o de
 pareamento) e pareamento feito uma vez.
@@ -202,13 +207,13 @@ pareamento) e pareamento feito uma vez.
 
 - **USB**: cabo conectado, depuração USB ligada (Opções do
   desenvolvedor), aparelho desbloqueado e prompt "Permitir
-  depuração USB?" aceito. `tamk device connect --method usb`
+  depuração USB?" aceito. `tamk device --connect --method usb`
   seleciona e lembra o aparelho; se ele estiver `unauthorized`,
   `offline` ou `no permissions`, o comando mostra o estado real e
   o que fazer (aceitar o prompt, trocar cabo/porta, grupo
   `plugdev`/regras udev no Linux).
 - **Emulador**: inicie o emulador e espere o Android subir;
-  `tamk device connect --method emulator` seleciona o
+  `tamk device --connect --method emulator` seleciona o
   `emulator-XXXX` pronto. O tamk não cria nem inicia emuladores.
 
 Desconectar: `tamk device disconnect <host:porta>` derruba a
