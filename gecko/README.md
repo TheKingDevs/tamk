@@ -1,0 +1,50 @@
+# tamk 2.0.0-beta — experimental Gecko migration
+
+> **Experimental. Not the official tamk release.**
+>
+> This directory is the migration of tamk from Go to the Gecko
+> language, in progress. The official, supported version of tamk
+> remains the Go implementation on the `main` branch until the
+> migration is proven safe. Nothing built from here is a stable or
+> official release, and no release or tag is published from this
+> line without an explicit decision.
+
+## Branch flow
+
+- `main` — official release line, in Go. Untouched by the migration.
+- `test` — where migration slices are attempted and proven.
+- `beta` — only slices that passed on `test` land here, as the base
+  of `tamk-2.0.0-beta`. Still experimental, still not official.
+
+## What is migrated so far
+
+- `src/valueobject/` — the domain value objects (project name,
+  package name and semantic version validation), rewritten in
+  Gecko with the same behavior and the same test cases as the Go
+  originals in `internal/domain/valueobject/`.
+- `src/main.gk` — the beta entry point. It announces the
+  experimental status in `version` and `help`, and exposes the
+  migrated validation as a real command:
+
+```bash
+tamk-beta version
+tamk-beta validate <project-name> <package-name> <version>
+```
+
+Everything else — project creation, builds, devices, logs — still
+lives only in the official Go release.
+
+## Building
+
+Requires the Gecko toolchain (`gecko` and `gpm`). No Go
+installation is needed to build or run this project.
+
+```bash
+cd gecko
+gecko test
+gecko build -o tamk-beta .
+./tamk-beta version
+```
+
+The migration plan, inventory and slice status live in
+`../documentation/GECKO_MIGRATION.md`.

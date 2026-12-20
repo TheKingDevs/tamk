@@ -1,0 +1,25 @@
+package valueobject
+
+import regexp from "regexp"
+
+var packagePattern = regexp.MustCompile(`^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$`)
+
+/**
+ * PackageName is a validated Android package name, such as
+ * "com.example.app": lowercase segments separated by dots, each
+ * segment starting with a letter.
+ */
+export interface PackageName {
+  value: string
+}
+
+export func NewPackageName(name: string): (PackageName, error) {
+  if (!packagePattern.MatchString(name)) {
+    return PackageName{}, error(`invalid package name ${name}`, ErrInvalidPackageName)
+  }
+  return PackageName{value: name}, null
+}
+
+export func (p: PackageName) String(): string {
+  return p.value
+}

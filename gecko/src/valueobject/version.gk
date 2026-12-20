@@ -1,0 +1,70 @@
+package valueobject
+
+import versionRegexp from "regexp"
+import strconv from "strconv"
+import versionStrings from "strings"
+
+var semverPattern = versionRegexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[a-zA-Z0-9.]+)?$`)
+
+/**
+ * Version is a parsed semantic version: major, minor and patch
+ * numbers plus an optional prerelease suffix, keeping the original
+ * text it was parsed from.
+ */
+export interface Version {
+  major: int
+  minor: int
+  patch: int
+  prerelease: string
+  original: string
+}
+
+export func ParseVersion(v: string): (Version, error) {
+  var matches = semverPattern.FindStringSubmatch(v)
+  if (matches == null) {
+    return Version{}, error(`invalid version ${v}`, ErrInvalidVersion)
+  }
+  var major, majorErr = strconv.Atoi(matches[1])
+  if (majorErr != null) {
+    return Version{}, error(`invalid version ${v}`, ErrInvalidVersion)
+  }
+  var minor, minorErr = strconv.Atoi(matches[2])
+  if (minorErr != null) {
+    return Version{}, error(`invalid version ${v}`, ErrInvalidVersion)
+  }
+  var patch, patchErr = strconv.Atoi(matches[3])
+  if (patchErr != null) {
+    return Version{}, error(`invalid version ${v}`, ErrInvalidVersion)
+  }
+  var prerelease = ""
+  if (matches[4] != "") {
+    prerelease = versionStrings.TrimPrefix(matches[4], "-")
+  }
+  return Version{
+    major: major,
+    minor: minor,
+    patch: patch,
+    prerelease: prerelease,
+    original: v,
+  }, null
+}
+
+export func (v: Version) String(): string {
+  if (v.prerelease != "") {
+    return `${v.major}.${v.minor}.${v.patch}-${v.prerelease}`
+  }
+  return `${v.major}.${v.minor}.${v.patch}`
+}
+
+export func (v: Version) GreaterThan(other: Version): bool {
+  if (v.major != other.major) {
+    return v.major > other.major
+  }
+  if (v.minor != other.minor) {
+    return v.minor > other.minor
+  }
+  if (v.patch != other.patch) {
+    return v.patch > other.patch
+  }
+  return false
+}

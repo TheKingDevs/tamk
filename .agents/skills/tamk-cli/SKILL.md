@@ -79,3 +79,14 @@ build, dev, install, logs, device, libs, templates, setup, run)
 plus `cd`, `pwd`, `history`, `version`, `update` and
 `help [topic]`. Do not reimplement a command inside the shell;
 delegate, so flags, help and errors cannot drift.
+
+## Gecko migration branches
+
+`main` is the official Go release. `test` is where Go-to-Gecko
+migration slices are proven; `beta` receives only proven slices as
+the experimental `tamk-2.0.0-beta` base. Nothing on `test`/`beta`
+is official or stable, no release/tag is published from them
+without an explicit decision, and every beta surface (README,
+docs, binary `version`/`help`) carries the experimental warning.
+Plan and slice status: `documentation/GECKO_MIGRATION.md`; the
+Gecko project lives in `gecko/`.

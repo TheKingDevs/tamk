@@ -1,0 +1,11 @@
+package valueobject
+
+// Sentinel errors for the validated domain value objects. Callers match
+// them through the cause chain of the error each constructor returns.
+export var ErrInvalidProjectName = error("invalid project name")
+
+export var ErrInvalidVersion = error("invalid version (expected SEMVER)")
+
+export var ErrInvalidPackageName = error("invalid Android package name")
+
+export var ErrReservedName = error("name is reserved")

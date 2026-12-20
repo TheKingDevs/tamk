@@ -80,3 +80,9 @@ venv/
 dist/
 build/
 tamk
+
+# Gecko migration (experimental, test/beta branches)
+gecko/tamk-beta
+gecko/tamk-beta-*
+gecko/.gecko/
+gecko/bin/

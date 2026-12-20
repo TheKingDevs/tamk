@@ -1,0 +1,101 @@
+package valueobject
+
+import errors from "errors"
+import { describe, expect, it } from "gecko/test"
+
+func TestPackageName() {
+  describe("NewPackageName", () => {
+      it("accepts valid package names", () => {
+          var valid = ["com.example.app", "com.google.android", "io.github.user.project", "com.company.myapp"]
+          for (name of valid) {
+            var p, err = NewPackageName(name)
+            expect(err).toBeNull()
+            expect(p.String()).toBe(name)
+          }
+        })
+      it("rejects invalid package names", () => {
+          var invalid = ["", "com", "com.example.123", "com.Example.App", "com.example.app."]
+          for (name of invalid) {
+            var _, err = NewPackageName(name)
+            expect(err).not.toBeNull()
+            expect(errors.Is(err, ErrInvalidPackageName)).toBe(true)
+          }
+        })
+    })
+}
+
+func TestProjectName() {
+  describe("NewProjectName", () => {
+      it("accepts valid project names", () => {
+          var n, err = NewProjectName("MyApp")
+          expect(err).toBeNull()
+          expect(n.String()).toBe("MyApp")
+          var dashed, dashedErr = NewProjectName("hello-world")
+          expect(dashedErr).toBeNull()
+          expect(dashed.String()).toBe("hello-world")
+          var underscored, underscoredErr = NewProjectName("test_app")
+          expect(underscoredErr).toBeNull()
+          expect(underscored.String()).toBe("test_app")
+        })
+      it("rejects invalid project names", () => {
+          var invalid = ["a", "", "../../victim", "..", "a/b", "a b", "-leading", `a"b`]
+          for (name of invalid) {
+            var _, err = NewProjectName(name)
+            expect(err).not.toBeNull()
+          }
+        })
+      it("rejects reserved names case-insensitively", () => {
+          var _, err = NewProjectName("android")
+          expect(errors.Is(err, ErrReservedName)).toBe(true)
+          var _, upperErr = NewProjectName("COM")
+          expect(errors.Is(upperErr, ErrReservedName)).toBe(true)
+        })
+      it("rejects names over 50 characters", () => {
+          var long = ""
+          for (i = 0; i < 60; i++) {
+            long = long + "a"
+          }
+          var _, err = NewProjectName(long)
+          expect(err).not.toBeNull()
+        })
+    })
+}
+
+func TestVersion() {
+  describe("ParseVersion", () => {
+      it("parses valid versions", () => {
+          var v, err = ParseVersion("1.0.0")
+          expect(err).toBeNull()
+          expect(v.major).toBe(1)
+          expect(v.minor).toBe(0)
+          expect(v.patch).toBe(0)
+          var big, bigErr = ParseVersion("2026.3.0")
+          expect(bigErr).toBeNull()
+          expect(big.major).toBe(2026)
+          var beta, betaErr = ParseVersion("2.0.0-beta")
+          expect(betaErr).toBeNull()
+          expect(beta.prerelease).toBe("beta")
+          expect(beta.String()).toBe("2.0.0-beta")
+          var alpha, alphaErr = ParseVersion("1.0.0-alpha.1")
+          expect(alphaErr).toBeNull()
+          expect(alpha.String()).toBe("1.0.0-alpha.1")
+        })
+      it("rejects invalid versions", () => {
+          var invalid = ["", "1", "1.0", "abc", "1.0.0.0", "v1.0.0", "01.0.0"]
+          for (text of invalid) {
+            var _, err = ParseVersion(text)
+            expect(err).not.toBeNull()
+            expect(errors.Is(err, ErrInvalidVersion)).toBe(true)
+          }
+        })
+      it("compares with GreaterThan", () => {
+          var a, _ = ParseVersion("2.0.0")
+          var b, _ = ParseVersion("1.0.0")
+          expect(a.GreaterThan(b)).toBe(true)
+          expect(b.GreaterThan(a)).toBe(false)
+          expect(a.GreaterThan(a)).toBe(false)
+          var c, _ = ParseVersion("1.0.1")
+          expect(c.GreaterThan(b)).toBe(true)
+        })
+    })
+}

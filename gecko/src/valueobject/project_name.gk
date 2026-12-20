@@ -1,0 +1,43 @@
+package valueobject
+
+import nameRegexp from "regexp"
+import strings from "strings"
+
+var namePattern = nameRegexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{1,49}$`)
+
+var reservedNames = map[string]bool{
+  "android": true, "com": true, "org": true, "java": true,
+  "kotlin": true, "assets": true, "res": true, "src": true,
+  "build": true, "test": true, "main": true, "secret": true, "tamk": true,
+}
+
+/**
+ * ProjectName is a validated project name. The name becomes a
+ * directory name and is embedded in generated source, so the
+ * allowlist is strict: path separators, dots, spaces and quotes are
+ * rejected instead of silently stripped.
+ */
+export interface ProjectName {
+  original: string
+  clean: string
+}
+
+export func NewProjectName(name: string): (ProjectName, error) {
+  if (len(name) < 2) {
+    return ProjectName{}, error("project name too short", ErrInvalidProjectName)
+  }
+  if (len(name) > 50) {
+    return ProjectName{}, error("name must be at most 50 characters")
+  }
+  if (!namePattern.MatchString(name)) {
+    return ProjectName{}, error(`invalid project name ${quote(name)}: use 2-50 letters, digits, '-' or '_', starting with a letter or digit`, ErrInvalidProjectName)
+  }
+  if (reservedNames[strings.ToLower(name)]) {
+    return ProjectName{}, error(`name '${name}' is reserved`, ErrReservedName)
+  }
+  return ProjectName{original: name, clean: name}, null
+}
+
+export func (n: ProjectName) String(): string {
+  return n.clean
+}
