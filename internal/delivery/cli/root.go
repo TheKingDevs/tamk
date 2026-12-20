@@ -89,8 +89,9 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newDevCmd(devUC, projRepo, cfg))
 	cmd.AddCommand(newSetupCmd(setupUC))
 	cmd.AddCommand(newRunCmd(toolMgr))
-	cmd.AddCommand(newInstallCmd(projRepo))
+	cmd.AddCommand(newInstallCmd(projRepo, cfg))
 	cmd.AddCommand(newLogsCmd(projRepo, cfg))
+	cmd.AddCommand(newDeviceCmd(cfg))
 	cmd.AddCommand(newUpdateCmd(updateUC))
 	cmd.AddCommand(newVersionCmd())
 	cmd.AddCommand(newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, runUC, projRepo))
@@ -413,18 +414,62 @@ func newRunCmd(tools tools.ToolManager) *cobra.Command {
 	}
 }
 
-func newInstallCmd(projRepo *repoFS.ProjectRepository) *cobra.Command {
-	installUC := usecase.NewInstallUseCase()
-	var projectDir string
+func newInstallCmd(projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.Command {
+	installUC := usecase.NewInstallUseCase(cfg)
+	var projectDir, device, methodName string
+	var viaADB bool
 	cmd := &cobra.Command{
 		Use:   "install [port]",
-		Short: "Serve APK download via local HTTP server",
-		Long:  `Start a local HTTP server to download the APK on your Android device.`,
-		Args:  cobra.MaximumNArgs(1),
+		Short: "Install the APK: QR page on the local network, or straight to a connected device",
+		Long: `Install the built APK of the project in the current folder, or the
+one -p/--project points at: tamk install -p MyApp.
+
+By default tamk serves a download page on the local network with a
+QR code (the lan method): scan it with the phone, no adb needed, on
+every system including Termux. The optional [port] chooses the page
+port (default 9090).
+
+With --adb, --device or an adb --method, the APK goes straight to a
+connected device instead: USB, an emulator, or Wi-Fi (wireless
+debugging, including to this same phone from Termux). --device
+takes a serial from 'tamk device list' or a Wi-Fi host:port, which
+is connected first. Without --device, the remembered device from
+'tamk device connect' is used, else the only ready one.
+
+  tamk install                          QR page (local network)
+  tamk install 8080                     QR page on port 8080
+  tamk install --adb                    remembered / only device
+  tamk install --device emulator-5554   that emulator
+  tamk install --device 192.168.0.10:37123   Wi-Fi device
+  tamk install --method usb             the USB device
+  tamk install --method local           Termux: open the page on this phone
+
+A method that does not exist on this system (for example usb in
+Termux, or local on a computer) says so and names the method to
+use instead. 'tamk device methods' shows the full matrix.`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
+
+			method, err := usecase.ParseDeviceMethod(methodName)
+			if err != nil {
+				return err
+			}
+			// Unsupported here fails first, before any project or
+			// port handling, with the recommended alternative.
+			if err := installUC.Devices().CheckMethod(method, usecase.PurposeInstall); err != nil {
+				return err
+			}
+			toDevice := viaADB || device != "" ||
+				method == usecase.MethodUSB || method == usecase.MethodWiFi || method == usecase.MethodEmulator
+			if toDevice && (method == usecase.MethodLAN || method == usecase.MethodLocal) {
+				return fmt.Errorf("--method %s serves the install page and takes no --device/--adb; drop one side (for a connected device use --method usb, wifi or emulator)", method)
+			}
+			if toDevice && len(args) > 0 {
+				return fmt.Errorf("the [port] argument belongs to the QR page; installing to a device takes no port. Drop %q, or drop --device/--adb/--method to serve the page", args[0])
+			}
 
 			port := 9090
 			if len(args) > 0 {
@@ -440,16 +485,29 @@ func newInstallCmd(projRepo *repoFS.ProjectRepository) *cobra.Command {
 				return err
 			}
 
-			_, err = installUC.Serve(ctx, projPath, port)
-			if err != nil {
-				return err
+			if toDevice {
+				serial, err := installUC.InstallOnDevice(ctx, projPath, device, method, cmd.OutOrStdout())
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Installed on %s. See its logs with 'tamk logs'.\n", serial)
+				return nil
 			}
 
+			if method == usecase.MethodLocal {
+				fmt.Fprintln(cmd.OutOrStdout(), "Same-phone install: open the URL below in this phone's browser and install the download.")
+			}
+			if _, err := installUC.Serve(ctx, projPath, port); err != nil {
+				return err
+			}
 			<-ctx.Done()
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose APK to serve (folder name or path; default: current folder)")
+	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose APK to install (folder name or path; default: current folder)")
+	cmd.Flags().StringVar(&device, "device", "", "Install straight to this device: a serial from 'tamk device list' or a Wi-Fi host:port")
+	cmd.Flags().StringVar(&methodName, "method", "", "Install method: lan (QR page, default), usb, wifi, emulator, or local (Termux, same phone)")
+	cmd.Flags().BoolVar(&viaADB, "adb", false, "Install to the connected device (the remembered one, else the only ready one) instead of serving the QR page")
 	return cmd
 }
 

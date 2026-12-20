@@ -1,0 +1,479 @@
+package usecase
+
+import (
+	"fmt"
+	"net"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/TheKingDevs/tamk/internal/config"
+)
+
+// Device connection: `tamk device`, shared by `tamk install` and
+// `tamk logs`.
+//
+// There is no single way to reach an Android device, and the right
+// way depends on where tamk itself is running:
+//
+//   - usb: adb over a cable. Desktop only; a phone cannot USB-debug
+//     itself, so Termux has no usb method.
+//   - wifi: adb over Wi-Fi. On Android 11+ this is wireless
+//     debugging: pair once with the pairing code the phone shows,
+//     then connect to the (different) connect address. Older
+//     devices that already listen for adb over TCP connect the same
+//     way, without pairing. Works from a computer and from Termux
+//     on the same phone, which makes it the Termux path for logs.
+//   - emulator: an emulator the desktop adb already sees
+//     (emulator-5554 and friends). Desktop only.
+//   - lan: the `tamk install` HTTP page with a QR code. Install
+//     only: it is a download the phone opens, not a connection, so
+//     it cannot show logs. Works everywhere, including Termux.
+//   - local: tamk running in Termux on the same phone it installs
+//     to. Install opens the lan page on that same phone; logs can
+//     only read the app's own log file when Android lets this
+//     process read it (scoped storage usually blocks it), so wifi
+//     stays the reliable logs path on the phone.
+//
+// A method that does not exist on the current system is reported as
+// such, with the method to use instead and the recommended one for
+// the system. Nothing pretends to support what it cannot do, and
+// nothing is downloaded in silence when adb is missing: the command
+// names the package to install on that system.
+//
+// The pairing code is only ever read at a masked prompt and handed
+// to adb on its stdin: never in argv (visible in process lists),
+// never logged, never persisted. The one piece of state kept is the
+// selected device (serial or host:port) in $TAMK_HOME/device.json,
+// so `tamk logs` and `tamk install --adb` reach the device the user
+// connected without retyping its address.
+
+// DevicePlatform is where tamk is running, for method support.
+type DevicePlatform string
+
+const (
+	PlatformLinux   DevicePlatform = "linux"
+	PlatformMacOS   DevicePlatform = "darwin"
+	PlatformWindows DevicePlatform = "windows"
+	PlatformTermux  DevicePlatform = "termux"
+	PlatformUnknown DevicePlatform = "unknown"
+)
+
+func (p DevicePlatform) Label() string {
+	switch p {
+	case PlatformLinux:
+		return "Linux"
+	case PlatformMacOS:
+		return "macOS"
+	case PlatformWindows:
+		return "Windows"
+	case PlatformTermux:
+		return "Termux (Android)"
+	default:
+		return "this system"
+	}
+}
+
+// DetectDevicePlatform resolves the platform from the config and
+// the runtime. A linux/arm64 build inside Termux is Termux, not
+// desktop Linux: the method matrix differs completely there.
+func DetectDevicePlatform(cfg *config.Config) DevicePlatform {
+	if (cfg != nil && cfg.IsTermux()) || config.IsTermuxEnv() || runtime.GOOS == "android" {
+		return PlatformTermux
+	}
+	switch runtime.GOOS {
+	case "linux":
+		return PlatformLinux
+	case "darwin":
+		return PlatformMacOS
+	case "windows":
+		return PlatformWindows
+	default:
+		return PlatformUnknown
+	}
+}
+
+// DeviceMethod is one way to reach a device.
+type DeviceMethod string
+
+const (
+	MethodUSB      DeviceMethod = "usb"
+	MethodWiFi     DeviceMethod = "wifi"
+	MethodEmulator DeviceMethod = "emulator"
+	MethodLAN      DeviceMethod = "lan"
+	MethodLocal    DeviceMethod = "local"
+)
+
+// DeviceMethods lists every method, in display order.
+var DeviceMethods = []DeviceMethod{MethodUSB, MethodWiFi, MethodEmulator, MethodLAN, MethodLocal}
+
+// DevicePlatforms lists every platform in the matrix, in display
+// order.
+var DevicePlatforms = []DevicePlatform{PlatformLinux, PlatformMacOS, PlatformWindows, PlatformTermux}
+
+func (m DeviceMethod) Label() string {
+	switch m {
+	case MethodUSB:
+		return "USB (adb cable)"
+	case MethodWiFi:
+		return "Wi-Fi (adb, wireless debugging)"
+	case MethodEmulator:
+		return "emulator (adb)"
+	case MethodLAN:
+		return "local network (install page + QR code)"
+	case MethodLocal:
+		return "same phone (Termux on the device itself)"
+	default:
+		return string(m)
+	}
+}
+
+// ParseDeviceMethod accepts the method names and their obvious
+// aliases, so --method wi-fi and --method wireless mean wifi.
+func ParseDeviceMethod(s string) (DeviceMethod, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "usb", "cable":
+		return MethodUSB, nil
+	case "wifi", "wi-fi", "wireless", "tcp", "tcpip":
+		return MethodWiFi, nil
+	case "emulator", "emu", "avd":
+		return MethodEmulator, nil
+	case "lan", "qr", "http", "network":
+		return MethodLAN, nil
+	case "local", "same-device", "same", "termux":
+		return MethodLocal, nil
+	case "":
+		return "", nil
+	default:
+		return "", fmt.Errorf("unknown device method %q (valid: usb, wifi, emulator, lan, local)", s)
+	}
+}
+
+// DevicePurpose is what the user wants the connection for. Support
+// depends on it: lan installs but cannot log, local logs only
+// through the app's file.
+type DevicePurpose string
+
+const (
+	PurposeConnect DevicePurpose = "connect"
+	PurposeInstall DevicePurpose = "install"
+	PurposeLogs    DevicePurpose = "logs"
+)
+
+// MethodSupport is one cell of the method x platform matrix.
+type MethodSupport struct {
+	Supported bool
+	// Note explains a limit or why the method does not exist here.
+	Note string
+}
+
+// DeviceMethodSupport is the matrix: which methods exist on which
+// system, per purpose.
+func DeviceMethodSupport(platform DevicePlatform, method DeviceMethod, purpose DevicePurpose) MethodSupport {
+	desktop := platform == PlatformLinux || platform == PlatformMacOS || platform == PlatformWindows
+	switch method {
+	case MethodUSB:
+		if desktop {
+			return MethodSupport{Supported: true}
+		}
+		if platform == PlatformTermux {
+			return MethodSupport{Note: "a phone cannot USB-debug itself, and Termux has no USB host access to another phone's adb"}
+		}
+		return MethodSupport{Note: "USB adb is supported on Linux, macOS and Windows"}
+	case MethodWiFi:
+		if desktop || platform == PlatformTermux {
+			return MethodSupport{Supported: true, Note: "Android 11+ pairs once with a code; the connect address is a different port"}
+		}
+		return MethodSupport{Note: "Wi-Fi adb is supported on Linux, macOS, Windows and Termux"}
+	case MethodEmulator:
+		if desktop {
+			return MethodSupport{Supported: true}
+		}
+		if platform == PlatformTermux {
+			return MethodSupport{Note: "there is no Android emulator inside Termux on the phone"}
+		}
+		return MethodSupport{Note: "emulators are supported on Linux, macOS and Windows"}
+	case MethodLAN:
+		if purpose == PurposeInstall {
+			return MethodSupport{Supported: true, Note: "the phone downloads the APK from the install page; no adb needed"}
+		}
+		return MethodSupport{Note: "the install page is a download the phone opens, not a connection tamk can log through"}
+	case MethodLocal:
+		if platform != PlatformTermux {
+			return MethodSupport{Note: "same-phone mode is Termux running on the phone it installs to"}
+		}
+		if purpose == PurposeConnect {
+			return MethodSupport{Note: "there is no connection to make to the phone tamk already runs on; install opens the page here, and logs over adb use Wi-Fi to this same phone"}
+		}
+		if purpose == PurposeLogs {
+			return MethodSupport{Supported: true, Note: "only the app's own log file, and only when Android lets Termux read it; Wi-Fi is the reliable logs path"}
+		}
+		return MethodSupport{Supported: true, Note: "open the install page on this same phone"}
+	default:
+		return MethodSupport{Note: "unknown method"}
+	}
+}
+
+// RecommendedDeviceMethod is the method to reach for first on a
+// platform, per purpose. Desktop: the cable is the most reliable
+// connection. Termux: Wi-Fi to the same phone for anything adb,
+// the local install page when all that is needed is installing.
+func RecommendedDeviceMethod(platform DevicePlatform, purpose DevicePurpose) DeviceMethod {
+	if platform == PlatformTermux {
+		if purpose == PurposeInstall {
+			return MethodLocal
+		}
+		return MethodWiFi
+	}
+	if platform == PlatformUnknown && purpose == PurposeInstall {
+		return MethodLAN
+	}
+	return MethodUSB
+}
+
+// methodCommand is the exact command that uses a method, for error
+// messages that must tell the user what to run instead.
+func methodCommand(method DeviceMethod, purpose DevicePurpose) string {
+	switch method {
+	case MethodUSB:
+		return "plug the phone in with USB debugging on, then 'tamk device connect --method usb'"
+	case MethodWiFi:
+		return "'tamk device pair <host:port>' once (pairing address and code from the phone), then 'tamk device connect <host:port>' with the connect address"
+	case MethodEmulator:
+		return "start the emulator, then 'tamk device connect --method emulator'"
+	case MethodLAN:
+		return "'tamk install' and scan the QR code with the phone"
+	case MethodLocal:
+		if purpose == PurposeLogs {
+			return "'tamk logs --source file' for the app's log file, or Wi-Fi for full logs"
+		}
+		return "'tamk install' and open the printed URL on this same phone"
+	default:
+		return "'tamk device methods'"
+	}
+}
+
+// unsupportedMethodError reports a method that does not exist on
+// this system, what to use instead, and the recommended method.
+// It is the only way an unsupported method fails: never a raw adb
+// error, never a pretend success.
+func unsupportedMethodError(platform DevicePlatform, method DeviceMethod, purpose DevicePurpose) error {
+	support := DeviceMethodSupport(platform, method, purpose)
+	recommended := RecommendedDeviceMethod(platform, purpose)
+	msg := fmt.Sprintf("the %s method is not supported on %s for %s", method, platform.Label(), purpose)
+	if support.Note != "" {
+		msg += ": " + support.Note
+	}
+	var supported []string
+	for _, candidate := range DeviceMethods {
+		if DeviceMethodSupport(platform, candidate, purpose).Supported {
+			supported = append(supported, string(candidate))
+		}
+	}
+	msg += fmt.Sprintf(".\nUse %s instead: %s.\nSupported on %s for %s: %s. Recommended: %s. Run 'tamk device methods' for the full matrix",
+		recommended, methodCommand(recommended, purpose), platform.Label(), purpose,
+		strings.Join(supported, ", "), recommended.Label())
+	return fmt.Errorf("%s", msg)
+}
+
+// checkMethod returns the unsupported-method error when the method
+// does not exist here for the purpose, nil when it does.
+func checkMethod(platform DevicePlatform, method DeviceMethod, purpose DevicePurpose) error {
+	if method == "" {
+		return nil
+	}
+	if DeviceMethodSupport(platform, method, purpose).Supported {
+		return nil
+	}
+	return unsupportedMethodError(platform, method, purpose)
+}
+
+// ParseDeviceEndpoint validates a host:port target (the Wi-Fi
+// connect or pairing address). It returns the normalized endpoint
+// as adb should receive it. Schemes, paths, credentials, missing
+// ports and impossible hosts are refused here, in plain language,
+// before adb ever sees them.
+func ParseDeviceEndpoint(s string) (string, error) {
+	raw := strings.TrimSpace(s)
+	if raw == "" {
+		return "", fmt.Errorf("missing address: use host:port, for example 192.168.0.10:37123 (the address the phone shows on its wireless debugging screen)")
+	}
+	if strings.Contains(raw, "://") || strings.ContainsAny(raw, "/\\?#@ \t") {
+		return "", fmt.Errorf("invalid address %q: use plain host:port, for example 192.168.0.10:37123, with no scheme, path or spaces", s)
+	}
+	host, portText, err := net.SplitHostPort(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid address %q: use host:port, for example 192.168.0.10:37123", s)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return "", fmt.Errorf("invalid port in %q: the port is a number between 1 and 65535, as shown on the phone", s)
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" {
+		return "", fmt.Errorf("invalid address %q: the host before the port is empty", s)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsUnspecified() {
+			return "", fmt.Errorf("invalid address %q: %s is not a device address; use the phone's own IP address", s, host)
+		}
+		return net.JoinHostPort(ip.String(), portText), nil
+	}
+	// A dotted all-numeric host is a mistyped IPv4 address, not a
+	// hostname: say so instead of letting DNS fail mysteriously.
+	if strings.Contains(host, ".") && isAllNumericLabels(host) {
+		return "", fmt.Errorf("invalid IP address %q: check the four numbers of the phone's address", s)
+	}
+	if !validHostname(host) {
+		return "", fmt.Errorf("invalid host in %q: use the phone's IP address or a plain hostname", s)
+	}
+	return net.JoinHostPort(host, portText), nil
+}
+
+func isAllNumericLabels(host string) bool {
+	for _, label := range strings.Split(host, ".") {
+		if label == "" {
+			return true
+		}
+		for _, r := range label {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validHostname(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ValidatePairingCode checks the wireless-debugging pairing code
+// shape: exactly six digits, as the phone shows it. Spaces the
+// user typed between digits are dropped. The code itself is never
+// echoed back in an error.
+func ValidatePairingCode(code string) (string, error) {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(code), " ", "")
+	if len(cleaned) != 6 {
+		return "", fmt.Errorf("the pairing code is the 6-digit code on the phone's 'Pair device with pairing code' screen; check it and try again (the code changes every time that screen opens)")
+	}
+	for _, r := range cleaned {
+		if r < '0' || r > '9' {
+			return "", fmt.Errorf("the pairing code is 6 digits only, as shown on the phone; check it and try again")
+		}
+	}
+	return cleaned, nil
+}
+
+// DeviceInfo is one device adb knows about.
+type DeviceInfo struct {
+	Serial  string
+	State   string // device, unauthorized, offline, ...
+	Kind    DeviceMethod
+	Model   string
+	Product string
+	// Selected marks the remembered device (device.json).
+	Selected bool
+}
+
+// Ready reports whether adb can install to and log from it now.
+func (d DeviceInfo) Ready() bool { return d.State == "device" }
+
+// StateHint explains a non-ready state in plain language.
+func (d DeviceInfo) StateHint() string {
+	switch d.State {
+	case "device":
+		return "ready"
+	case "unauthorized":
+		return "unlock the phone and accept the 'Allow USB debugging?' prompt, then retry"
+	case "offline":
+		return "the connection dropped: check the cable or Wi-Fi, toggle wireless debugging off and on, then reconnect"
+	case "no permissions":
+		return "the system refused USB access: on Linux add your user to the plugdev group (or install the android udev rules), replug the phone, then retry"
+	case "recovery", "sideload", "bootloader":
+		return "the device is in " + d.State + " mode, which cannot install or log apps; boot Android normally first"
+	case "connecting", "authorizing":
+		return "still connecting; wait a moment and check 'tamk device list' again"
+	default:
+		return "not ready (state: " + d.State + "); check the phone and retry"
+	}
+}
+
+// classifySerial decides which method a serial belongs to.
+func classifySerial(serial string) DeviceMethod {
+	if strings.HasPrefix(serial, "emulator-") {
+		return MethodEmulator
+	}
+	if _, err := ParseDeviceEndpoint(serial); err == nil {
+		return MethodWiFi
+	}
+	// Wireless debugging also advertises mDNS names such as
+	// adb-XXXX._adb-tls-connect._tcp.
+	if strings.Contains(serial, "_adb") || strings.HasSuffix(serial, "._tcp") {
+		return MethodWiFi
+	}
+	return MethodUSB
+}
+
+// ParseADBDevices parses `adb devices` and `adb devices -l` output.
+func ParseADBDevices(output string) []DeviceInfo {
+	var devices []DeviceInfo
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "List of devices") || strings.HasPrefix(line, "*") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		dev := DeviceInfo{Serial: fields[0]}
+		rest := fields[1:]
+		if len(rest) >= 2 && rest[0] == "no" && rest[1] == "permissions" {
+			dev.State = "no permissions"
+			rest = rest[2:]
+		} else {
+			dev.State = rest[0]
+			rest = rest[1:]
+		}
+		for _, field := range rest {
+			key, value, ok := strings.Cut(field, ":")
+			if !ok {
+				continue
+			}
+			switch key {
+			case "model":
+				dev.Model = strings.ReplaceAll(value, "_", " ")
+			case "product":
+				dev.Product = value
+			}
+		}
+		dev.Kind = classifySerial(dev.Serial)
+		devices = append(devices, dev)
+	}
+	return devices
+}
+
+func deviceListText(devices []DeviceInfo) string {
+	if len(devices) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(devices))
+	for i, d := range devices {
+		parts[i] = d.Serial + " (" + string(d.Kind) + ", " + d.State + ")"
+	}
+	return strings.Join(parts, ", ")
+}

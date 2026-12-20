@@ -40,3 +40,25 @@ func TestRootCmdSilencesCobraErrorPrinting(t *testing.T) {
 		t.Error("root command should silence cobra usage/error printing")
 	}
 }
+
+// The shell mirrors the device command tree and the install flags:
+// unsupported methods and unknown arguments are errors there too,
+// never silently ignored.
+func TestShellDeviceAndInstallArgs(t *testing.T) {
+	s := &shellState{cwd: t.TempDir()}
+	if err := s.exec("device connect --method local"); err == nil {
+		t.Error("shell device connect --method local succeeded on a non-Termux host")
+	}
+	if err := s.exec("device bogus"); err == nil {
+		t.Error("shell device bogus succeeded")
+	}
+	if err := s.exec("install --method bogus"); err == nil {
+		t.Error("shell install --method bogus succeeded")
+	}
+	if err := s.exec("install --bogus"); err == nil {
+		t.Error("shell install --bogus succeeded")
+	}
+	if err := s.exec("logs --method bogus"); err == nil {
+		t.Error("shell logs --method bogus succeeded")
+	}
+}

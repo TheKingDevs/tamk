@@ -25,6 +25,10 @@ import (
 //	tamk logs --clear          clear the buffer, then follow
 //	tamk logs --source file    the app's own log file instead
 //	tamk logs --device 192.168.0.10:37123   Wi-Fi / wireless debugging
+//	tamk logs --method usb                  the USB device
+//
+// Without --device, the remembered device from `tamk device
+// connect` is used, else the only ready one.
 //
 // Works for ui_apk (XML and Compose) and WebApp (internal and
 // external): templates and the generated runtime emit structured
@@ -36,6 +40,7 @@ func newLogsCmd(projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.C
 		projectDir string
 		pkg        string
 		device     string
+		method     string
 		source     string
 		level      string
 		tag        string
@@ -59,12 +64,24 @@ across restarts. --level filters by severity, --tag by log tag,
 --source file reads the app's own log file (logs/app.log in its
 external files directory) instead of logcat, which survives the
 logcat buffer. On the same phone in Termux, Android does not let
-one app read another's logs: pair wireless debugging once and pass
---device <host:port>. Details in documentation/APP_LOGS.md.`,
+one app read another's logs: pair wireless debugging once
+('tamk device pair <host:port>'), connect ('tamk device connect
+<host:port>'), and plain 'tamk logs' reuses that connection.
+
+--device takes a serial or a Wi-Fi host:port (connected first,
+with bounded retries); without it, the remembered device is used,
+else the only ready one. --method pins how the device is reached
+(usb, wifi, emulator, or local for the same-phone log file); a
+method that cannot log on this system (for example lan, which is
+install-only) says so and names the recommended one. Details in
+documentation/APP_LOGS.md and documentation/DEVICE_CONNECTION.md.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			minLevel, err := usecase.ParseLogLevel(level)
 			if err != nil {
+				return err
+			}
+			if _, err := usecase.ParseDeviceMethod(method); err != nil {
 				return err
 			}
 			switch source {
@@ -102,6 +119,7 @@ one app read another's logs: pair wireless debugging once and pass
 			return uc.Run(ctx, usecase.LogsOptions{
 				Package:  packageName,
 				Device:   device,
+				Method:   method,
 				Source:   source,
 				MinLevel: minLevel,
 				Tag:      tag,
@@ -115,7 +133,8 @@ one app read another's logs: pair wireless debugging once and pass
 	}
 	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose app logs to show (folder name or path; default: current folder)")
 	cmd.Flags().StringVar(&pkg, "package", "", "Package name to show logs for, without a project folder")
-	cmd.Flags().StringVar(&device, "device", "", "adb device serial or host:port (Wi-Fi / wireless debugging); default: the only connected device")
+	cmd.Flags().StringVar(&device, "device", "", "Device serial or Wi-Fi host:port (connected first); default: the remembered device, else the only ready one")
+	cmd.Flags().StringVar(&method, "method", "", "How to reach the device: usb, wifi, emulator, or local (same phone, log file only)")
 	cmd.Flags().StringVar(&source, "source", "auto", "Log source: auto, logcat or file (the app's own logs/app.log)")
 	cmd.Flags().StringVar(&level, "level", "i", "Minimum level: v, d, i, w or e")
 	cmd.Flags().StringVar(&tag, "tag", "", "Only this log tag (for example tamk, AndroidRuntime, chromium)")

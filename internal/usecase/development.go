@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -579,11 +578,14 @@ func (uc *DevModeUseCase) installAPK() {
 		return
 	}
 
-	cmd := exec.Command("adb", "install", "-r", apkPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		logger.Error(fmt.Sprintf("Install failed: %s", stageCause(out, err)))
+	// Same resolver as `tamk install --adb` and `tamk logs`: the
+	// remembered device, else the only ready one, with the clean
+	// failure reasons instead of raw adb output.
+	devices := NewDeviceUseCase(uc.cfg)
+	if serial, err := devices.InstallAPK(context.Background(), apkPath, "", "", nil); err != nil {
+		logger.Error(fmt.Sprintf("Install failed: %v", err))
 	} else {
-		logger.Success("App installed")
+		logger.Success(fmt.Sprintf("App installed on %s", serial))
 	}
 }
 

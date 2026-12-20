@@ -33,30 +33,35 @@ Este método usa o Android Debug Bridge (ADB) via Wi-Fi para instalar aplicativo
 
 ### Passo 2: Conectar o Termux ao ADB
 
-No terminal do Termux, execute:
+No terminal do Termux, execute (o código é pedido num prompt
+mascarado — nunca passe o código como argumento, ele cairia no
+histórico do shell e na lista de processos):
 
 ```bash
-# Parear o dispositivo (substitua pelos dados anotados)
-adb pair [IP]:[Porta_do_Pareamento] [Código_de_Pareamento]
+# Parear (endereço da tela "Parear dispositivo com código de pareamento")
+tamk device pair [IP]:[Porta_do_Pareamento]
 
-# Conectar ao dispositivo (use o IP e Porta principal da tela de Depuração Wi-Fi)
-adb connect [IP]:[Porta_Principal]
+# Conectar (IP e porta principal da tela de Depuração Wi-Fi; a porta difere)
+tamk device connect [IP]:[Porta_Principal]
 
 # Verificar se a conexão foi estabelecida
-adb devices
+tamk device list
 ```
 
-Deve aparecer seu dispositivo na lista de dispositivos conectados.
+Deve aparecer seu dispositivo na lista, pronto (`device`). A
+conexão fica lembrada: `tamk install --adb` instala direto nela e
+`tamk logs` mostra os logs. Detalhes e a matriz de métodos por
+sistema em [DEVICE_CONNECTION.md](DEVICE_CONNECTION.md).
 
 ### Passo 3: Instalar o Aplicativo
 
 Com o dispositivo conectado e o arquivo APK localizado (por exemplo, na pasta `/sdcard/Download/`):
 
 ```bash
-# Instalação padrão
-adb install /sdcard/Download/nome-do-seu-app.apk
+# Pelo tamk, direto no aparelho conectado (substitui mantendo os dados)
+tamk install --adb
 
-# Se quiser substituir um app existente mantendo seus dados
+# Ou manualmente com o adb
 adb install -r /sdcard/Download/nome-do-seu-app.apk
 ```
 

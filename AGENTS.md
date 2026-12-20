@@ -249,7 +249,9 @@ tamk/
 | `tamk build [-p <project>]` | `newBuildCmd` | Full APK build (compile + sign + align); password via prompt or `--password` |
 | `tamk dev` | `newDevCmd` | HMR development mode with live reload |
 | `tamk run [ARQUIVO]` | `newRunCmd` | Execute Kotlin/Java snippet |
-| `tamk install [port]` | `newInstallCmd` | Serve APK download via HTTP + QR code |
+| `tamk install [port]` | `newInstallCmd` | Install APK: HTTP + QR page by default, or straight to a connected device (`--adb`/`--device`/`--method`) |
+| `tamk device` | `newDeviceCmd` | Connect phone/emulator (USB, Wi-Fi pairing, emulator, LAN, same-phone); `list`/`status`/`methods`/`connect`/`pair`/`disconnect`/`use`; remembered device feeds `logs` and `install --adb` |
+| `tamk logs` | `newLogsCmd` | Installed app logs (`--device`, `--method`, `--source file`) |
 | `tamk setup` | `newSetupCmd` | Download SDK + generate debug keystore |
 | `tamk update` | `newUpdateCmd` | Check and install updates |
 | `tamk shell` | `newShellCmd` | Interactive development REPL |

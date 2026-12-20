@@ -164,6 +164,8 @@ func (s *shellState) exec(input string) error {
 		return s.doInstall(args)
 	case "logs":
 		return s.doLogs(args)
+	case "device":
+		return s.doDevice(args)
 	default:
 		return fmt.Errorf("unknown command: %s (type 'help' for available commands)", cmd)
 	}
@@ -181,8 +183,9 @@ func (s *shellState) showHelp() error {
 		{"build [-p <project>]", "Build APK (asks for the keystore password; -p selects the project folder)"},
 		{"dev [-p <project>] [--no-ws]", "Start development mode with live preview"},
 		{"run <code>", "Execute Kotlin/Java snippet"},
-		{"install [-p <project>]", "Serve APK download via local HTTP server"},
+		{"install [-p <project>] [--adb]", "Install the APK: QR page, or --adb to the connected device"},
 		{"logs [-p <project>]", "Show the installed app's logs (Ctrl+C stops following)"},
+		{"device [list|connect|...]", "Connect a phone/emulator (USB, Wi-Fi, emulator); 'device' alone shows status"},
 		{"setup", "Download build tools and create the debug signing key"},
 		{"update", "Check for and install T.A.M.K updates"},
 		{"version", "Show version and environment info"},
@@ -424,11 +427,47 @@ func (s *shellState) doRun(args []string) error {
 	return nil
 }
 
+// doInstall mirrors `tamk install`: the QR page by default, or
+// straight to the connected device with --adb/--device/--method.
 func (s *shellState) doInstall(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	project, _, _, err := parseShellProjectFlag(args, false, false)
+	project, device, methodName := "", "", ""
+	viaADB := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		value := func() (string, error) {
+			if i+1 < len(args) {
+				i++
+				return args[i], nil
+			}
+			return "", fmt.Errorf("%s needs a value", arg)
+		}
+		var err error
+		switch {
+		case arg == "-p" || arg == "--project":
+			project, err = value()
+		case strings.HasPrefix(arg, "--project="):
+			project = strings.TrimPrefix(arg, "--project=")
+		case arg == "--device":
+			device, err = value()
+		case strings.HasPrefix(arg, "--device="):
+			device = strings.TrimPrefix(arg, "--device=")
+		case arg == "--method":
+			methodName, err = value()
+		case strings.HasPrefix(arg, "--method="):
+			methodName = strings.TrimPrefix(arg, "--method=")
+		case arg == "--adb":
+			viaADB = true
+		default:
+			return fmt.Errorf("unknown argument %q: use -p/--project <folder>, --adb, --device <serial or host:port> or --method <lan|usb|wifi|emulator|local>", arg)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	method, err := usecase.ParseDeviceMethod(methodName)
 	if err != nil {
 		return err
 	}
@@ -436,14 +475,43 @@ func (s *shellState) doInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-
-	installUC := usecase.NewInstallUseCase()
+	installUC := usecase.NewInstallUseCase(s.cfg)
+	if err := installUC.Devices().CheckMethod(method, usecase.PurposeInstall); err != nil {
+		return err
+	}
+	toDevice := viaADB || device != "" ||
+		method == usecase.MethodUSB || method == usecase.MethodWiFi || method == usecase.MethodEmulator
+	if toDevice && (method == usecase.MethodLAN || method == usecase.MethodLocal) {
+		return fmt.Errorf("--method %s serves the install page and takes no --device/--adb; drop one side", method)
+	}
+	if toDevice {
+		serial, err := installUC.InstallOnDevice(ctx, projPath, device, method, os.Stdout)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Installed on %s. See its logs with 'logs'.\n", serial)
+		return nil
+	}
+	if method == usecase.MethodLocal {
+		fmt.Println("Same-phone install: open the URL below in this phone's browser and install the download.")
+	}
 	if _, err := installUC.Serve(ctx, projPath, 9090); err != nil {
 		return err
 	}
-
 	<-ctx.Done()
+	signal.Reset(syscall.SIGINT, syscall.SIGTERM)
 	return nil
+}
+
+// doDevice runs the same `tamk device` command tree inside the
+// shell, so list/status/methods/connect/pair/disconnect/use behave
+// identically in both surfaces.
+func (s *shellState) doDevice(args []string) error {
+	cmd := newDeviceCmd(s.cfg)
+	cmd.SetArgs(args)
+	cmd.SetOut(os.Stdout)
+	cmd.SetErr(os.Stderr)
+	return cmd.ExecuteContext(context.Background())
 }
 
 // doLogs mirrors `tamk logs` inside the shell: same -p meaning,
@@ -480,6 +548,8 @@ func (s *shellState) doLogs(args []string) error {
 			opts.Source, err = value()
 		case arg == "--device":
 			opts.Device, err = value()
+		case arg == "--method":
+			opts.Method, err = value()
 		case arg == "-n" || arg == "--lines":
 			var v string
 			if v, err = value(); err == nil {
@@ -495,11 +565,14 @@ func (s *shellState) doLogs(args []string) error {
 		case arg == "--clear":
 			opts.Clear = true
 		default:
-			return fmt.Errorf("unknown argument %q: use -p/--project <folder>, --level, --tag, --source, --device, -n/--lines, --clear or --no-follow", arg)
+			return fmt.Errorf("unknown argument %q: use -p/--project <folder>, --level, --tag, --source, --device, --method, -n/--lines, --clear or --no-follow", arg)
 		}
 		if err != nil {
 			return err
 		}
+	}
+	if _, err := usecase.ParseDeviceMethod(opts.Method); err != nil {
+		return err
 	}
 	switch opts.Source {
 	case "auto", "logcat", "file":

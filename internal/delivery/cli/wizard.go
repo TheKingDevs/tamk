@@ -75,14 +75,21 @@ func readLine() (string, error) {
 }
 
 func ask(question, defaultVal string) (string, error) {
+	// No default means no empty "()" in the prompt.
+	suffix := ""
+	if defaultVal != "" {
+		suffix = " (" + defaultVal + ")"
+	}
 	if !logger.ColorEnabled() {
 		// Pipe, log, NO_COLOR or dumb terminal: plain prompt, no
 		// escape codes leaking into captured output.
-		_, _ = os.Stdout.WriteString("  " + question + " (" + defaultVal + ") ❯ ")
+		_, _ = os.Stdout.WriteString("  " + question + suffix + " ❯ ")
 	} else {
-		prompt := logger.AnsiCyan + logger.AnsiBold + question + logger.AnsiReset +
-			" " + logger.AnsiGray + "(" + defaultVal + ")" + logger.AnsiReset +
-			" " + logger.AnsiCyan + "❯" + logger.AnsiReset + " "
+		prompt := logger.AnsiCyan + logger.AnsiBold + question + logger.AnsiReset
+		if suffix != "" {
+			prompt += " " + logger.AnsiGray + "(" + defaultVal + ")" + logger.AnsiReset
+		}
+		prompt += " " + logger.AnsiCyan + "❯" + logger.AnsiReset + " "
 		_, _ = os.Stdout.WriteString(clr + "  " + prompt)
 	}
 	input, err := readLine()

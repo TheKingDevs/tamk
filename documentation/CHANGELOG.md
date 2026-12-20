@@ -6,6 +6,30 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Added
+
+- **`tamk device`**: connect the phone or emulator tamk installs
+  to and logs from, by the method that fits the system it runs on:
+  USB and emulator on Linux/macOS/Windows, Wi-Fi with
+  wireless-debugging pairing (Android 11+) everywhere including
+  Termux on the same phone, the local-network QR install page, and
+  same-phone mode in Termux. `list`/`status` show real device
+  states, `methods` prints the method x system matrix with the
+  recommended method per system, and a method that does not exist
+  on the current system is refused naming the alternative and the
+  recommended one instead of failing raw or pretending support.
+  The pairing code is only read at a masked prompt and handed to
+  adb on stdin (no flag, never logged or stored); Wi-Fi connect
+  retries a bounded number of times with clean reasons, raw adb
+  detail only under `-V/--verbose`; missing adb names the exact
+  install step per system and downloads nothing in silence. A
+  successful connect is remembered (`~/.tamk/device.json`, serial
+  only), so plain `tamk logs` and the new `tamk install --adb`
+  reach that device; `tamk install` and `tamk logs` both accept
+  `--device <serial|host:port>` and `--method
+  <usb|wifi|emulator|lan|local>` with the same meaning, existing
+  flags unchanged. See documentation/DEVICE_CONNECTION.md.
+
 ### Changed
 
 - **`tamk install` page**: the download page served to the phone is
