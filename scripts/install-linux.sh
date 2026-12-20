@@ -220,14 +220,39 @@ detect_distro() {
     ok "Detected: $DISTRO ($PKG_MGR)"
 }
 
+# Fail early when the installed Go is older than go.mod requires:
+# the build would fail later with a toolchain error that names
+# neither the installed version nor the minimum.
+check_go_version() {
+    local root="$1" min ver
+    min=$(sed -n 's/^go \([0-9][0-9.]*\).*/\1/p' "$root/go.mod" 2>/dev/null | head -1)
+    ver=$(go version | sed -n 's/.*go\([0-9][0-9.]*\).*/\1/p')
+    if [[ -z "$min" || -z "$ver" ]]; then
+        return 0
+    fi
+    local IFS=.
+    # shellcheck disable=SC2206
+    local min_parts=($min) ver_parts=($ver)
+    unset IFS
+    local i
+    for i in 0 1 2; do
+        local m="${min_parts[i]:-0}" v="${ver_parts[i]:-0}"
+        if (( v > m )); then
+            break
+        elif (( v < m )); then
+            err "Go $ver is too old: tamk needs Go $min or newer (see go.mod). Update Go, then run this installer again."
+            exit 1
+        fi
+    done
+    ok "Go $ver found (needs $min+)"
+}
+
 check_go() {
     if ! command -v go &>/dev/null; then
         warn "Go not found. Installing..."
         $PKG_INSTALL golang
     fi
-    local ver
-    ver=$(go version | sed -n 's/.*go\([0-9]*\.[0-9]*\).*/\1/p')
-    ok "Go $ver found"
+    check_go_version "$1"
 }
 
 check_path() {
@@ -246,7 +271,7 @@ main() {
     tamk_installer_banner "Termux APK Manager Kit" "Installer · Linux"
 
     detect_distro
-    check_go
+    check_go "$(repo_root)"
     echo ""
 
     local root version bin_dir

@@ -44,7 +44,7 @@ func zipDir(src, dest string) error {
 		if err != nil {
 			return err
 		}
-		fh, err := os.Open(path)
+		fh, err := os.Open(path) // #nosec G122 -- symlinks are skipped earlier in this walk
 		if err != nil {
 			return err
 		}

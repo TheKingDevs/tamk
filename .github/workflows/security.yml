@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths-ignore:
       - '**.md'
-      - 'docs/**'
       - 'documentation/**'
   pull_request:
     branches: [main]
@@ -35,10 +34,15 @@ jobs:
           check-latest: true
           cache: true
 
+      # .gosec.json excludes the noise categories for this codebase
+      # (unhandled-error duplicates errcheck; file/dir permission
+      # floors fight deliberate project-file modes; taint rules flag
+      # every path/argv derived from the user's own project, which
+      # is the product). Everything else fails the job: no -no-fail.
       - name: Run Gosec
         uses: securego/gosec@5eb1d104ef85ff2c905c877eb600e8c1dee33a22 # v2.30.0
         with:
-          args: -no-fail -fmt sarif -out results.sarif ./...
+          args: -conf .gosec.json -fmt sarif -out results.sarif ./...
 
       - name: Upload SARIF
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -60,5 +64,5 @@ jobs:
 
       - name: Run govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...

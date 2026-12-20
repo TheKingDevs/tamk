@@ -39,7 +39,7 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port)) // #nosec G102 -- LAN bind is the feature (phone downloads the APK); every request needs the session token
 	if err != nil {
 		logger.Warn(fmt.Sprintf("Port %d unavailable (%v), using a random port", port, err))
-		listener, err = net.Listen("tcp", ":0")
+		listener, err = net.Listen("tcp", ":0") // #nosec G102 -- same LAN install server as above, token-gated
 		if err != nil {
 			return nil, fmt.Errorf("failed to listen: %w", err)
 		}
@@ -96,7 +96,7 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 		MaxHeaderBytes:    1 << 20,
 	}
 
-	go func() {
+	go func() { // #nosec G118 -- shutdown watcher must outlive the canceled serve context
 		defer func() {
 			if r := recover(); r != nil {
 				logger.Error(fmt.Sprintf("Install shutdown panicked: %v", r))

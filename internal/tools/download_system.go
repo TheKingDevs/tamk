@@ -525,6 +525,6 @@ func mergeTree(src, dst string) error {
 		}
 		// Same filesystem (sibling temp dir), so rename always works.
 		_ = os.Remove(target)
-		return os.Rename(path, target)
+		return os.Rename(path, target) // #nosec G122 -- merging the extracted tree from a sibling temp dir this process created
 	})
 }

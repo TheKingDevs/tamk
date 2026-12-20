@@ -1,103 +1,58 @@
-# Hot Module Replacement (HMR) — Sistema de Desenvolvimento em Tempo Real
+# HMR — sistema de desenvolvimento em tempo real
 
-**Versao:** 1.0.0
-**Status:** Em desenvolvimento
-**Aplica-se a:** WebApps (HTML/CSS/JS)
+**Aplica-se a:** WebApps internos (HTML/CSS/JS em `src/main/assets/`)
+e, em modo de status, WebApps externos. Para `ui_apk` e `console`,
+`tamk dev` explica o comando certo (`tamk build` / `tamk run`) em
+vez de abrir uma sessão que não tem o que recarregar.
 
----
-
-## Visao Geral
-
-O HMR do T.A.M.K permite iteracao rapida durante o desenvolvimento de WebApps, detectando mudancas em arquivos e reconstruindo assets sem rebuild completo do APK.
-
-### Arquitetura
-
-```
-Terminal (Termux)
-    | tamk dev
-    v
-DevModeUseCase (internal/usecase/development.go)
-├── FileWatcher (fsnotify) — Monitora src/main/assets/
-├── Injector — Injeta bridge JS no index.html
-├── Incremental Builder (AssetsOnlyBuild) — Reempacota APK
-└── ADB Bridge — Instalacao automatica
-    |
-    v
-WebView (App)
-└── Bridge JS (WebSocket client) — Conecta em ws://localhost:8765
-```
-
-### Fluxo
-
-1. `tamk dev` valida que o projeto e WebApp
-2. Faz backup de `index.html` para `index.html.tamk_backup`
-3. Injeta bridge JS (WebSocket client) antes de `</body>`
-4. Inicia FileWatcher em `src/main/assets/`
-5. Em mudanca:
-   - `.css` / `.js` — apenas log (sem acao automatica)
-   - Outros arquivos — `AssetsOnlyBuild()` (reempacota + assina APK)
-
-### Bridge JS (inline, sem servidor WebSocket)
-
-```javascript
-(function() {
-    var ws = new WebSocket('ws://localhost:8765');
-    ws.onmessage = function(e) {
-        var msg = JSON.parse(e.data);
-        if (msg.type === 'reload') { location.reload(); }
-        else if (msg.type === 'css-update') {
-            document.querySelectorAll('link[rel="stylesheet"]').forEach(function(link) {
-                link.href = link.href.split('?')[0] + '?t=' + Date.now();
-            });
-        }
-    };
-    ws.onopen = function() {
-        ws.send(JSON.stringify({type: 'hello', url: window.location.href}));
-    };
-})();
-```
-
-**Nota:** O bridge e apenas cliente-side. Nao ha servidor WebSocket implementado — `ws://localhost:8765` e预备 para implementacao futura.
-
-### Como Usar
+## Como funciona
 
 ```bash
 cd MeuWebApp
-tamk dev
+tamk dev            # ou: tamk dev -p MeuWebApp, de qualquer pasta
+tamk dev --no-ws    # preview HTTP puro, sem websocket
 ```
 
-Comandos planejados no modo dev (ainda NAO implementados no codigo Go):
-- `b` — Rebuild forçado
-- `i` — Instalar APK via ADB
-- `s` — Status
-- `h` — Ajuda
-- `q` — Encerrar
+1. O servidor de preview sobe em loopback (`127.0.0.1:8765`, ou uma
+   porta livre se essa estiver ocupada) e serve `src/main/assets/`.
+   Requisições com `Host` fora de loopback são recusadas (proteção
+   contra DNS rebinding) e symlink dentro de `assets/` não serve
+   arquivo de fora da pasta.
+2. Um bridge JS é injetado no `index.html` durante a sessão
+   (backup em `index.html.tamk_backup`). Ao encerrar (Ctrl+C), se o
+   arquivo não foi editado, o backup volta; se foi editado durante
+   a sessão, a edição fica e só o bridge é removido. Com `--no-ws`
+   nada é injetado.
+3. O watcher observa `src/main/assets/`:
+   - `.css` — as páginas conectadas trocam o stylesheet sem reload;
+   - `.js` e demais arquivos — as páginas conectadas recarregam;
+   - sem página conectada, mudanças que não são `.css`/`.js`
+     reempacotam os assets no APK de desenvolvimento
+     (`AssetsOnlyBuild`: extrai o APK base, troca `assets/`,
+     re-assina com a keystore do projeto; a senha é pedida uma vez
+     no início da sessão interativa, ou vem de `--password`).
+4. O websocket tem keepalive: o servidor envia ping a cada 30s e o
+   cliente responde pong, então uma página ociosa não cai por
+   timeout. Origens fora de loopback/`file://` são recusadas.
 
-> **Nota:** Estes comandos sao apenas planejados. O modo dev atual inicia o FileWatcher e executa `AssetsOnlyBuild()` automaticamente; nao ha REPL interativo.
+WebApp externo não tem assets locais: a sessão serve uma página de
+status com a `web_url` do `tamk.config`, recarrega quando o config
+muda e lembra que a URL nova entra no app no próximo `tamk build`.
 
-### Diferencas do Planejado
+## `--no-ws`
 
-| Funcionalidade | Status |
-| :--- | :--- |
-| Servidor WebSocket (:8765) | Nao implementado (cliente-side apenas) |
-| Hot Module Swap (JS/CSS sem reload) | Nao implementado |
-| Module Registry | Nao implementado |
-| `--ws-port` / `--no-ws` | Flags definidas mas nao implementadas |
-| `TAMK_HMR.*` API | Nao implementada |
+Preview HTTP puro: sem bridge injetado, sem pushes de reload —
+atualize a página manualmente. Útil quando o websocket não conecta
+(proxy, WebView restrita) ou quando você não quer o `index.html`
+tocado durante a sessão. As mudanças de arquivo continuam
+disparando o reempacotamento do APK de desenvolvimento.
 
-### AssetsOnlyBuild
+## O que não existe
 
-Reconstrucao incremental de assets:
-1. Extrai APK existente (`unzip`)
-2. Remove pasta `assets/` antiga
-3. Copia `src/main/assets/` atual
-4. Reempacota (`zip`)
-5. Assina com `apksigner`
-6. Gera `{name}-{version}-dev.apk`
-
-### Parada (Ctrl+C)
-
-1. FileWatcher parado
-2. `index.html` restaurado do backup (`.tamk_backup` removido)
-
----
+- Não há API JavaScript `TAMK_HMR.*` (accept/saveState/dispose):
+  o bridge só recarrega a página e troca CSS.
+- Não há instalação automática via ADB nem broadcast de refresh:
+  o APK de desenvolvimento é gerado na pasta do projeto; instale
+  com `tamk install` ou pelo seu fluxo usual.
+- Não há REPL interativo dentro do `tamk dev` nem flags
+  `--ws-port`: a porta é 8765 ou uma livre, mostrada no log.

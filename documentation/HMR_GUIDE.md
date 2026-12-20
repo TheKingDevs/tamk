@@ -1,166 +1,38 @@
-# 🔄 HMR — Hot Module Replacement Guide
+# HMR — guia rápido
 
-> **Versão:** 1.0.0 — Guia rápido de referência do sistema HMR.
+`tamk dev` é a sessão de desenvolvimento de WebApp: preview local
+com live reload. Detalhes do sistema em
+[HMR_SYSTEM.md](HMR_SYSTEM.md).
 
----
-
-## Visão Geral
-
-HMR permite desenvolvimento iterativo com feedback rápido. O sistema monitora arquivos em `src/main/assets/` e reconstroi o APK automaticamente.
-
-### Fluxo
-
-```
-Developer → File Watcher → Assets Build → ADB Install → WebView
-  1. Edita arquivo em assets/
-  2. fsnotify detecta mudança
-  3. AssetsOnlyBuild() reconstroi APK (extrai + troca assets + re-assina)
-  4. ADB instala APK atualizado
-  5. Broadcast ACTION_REFRESH para WebView recarregar
-```
-
-### Tipos
-
-| Extensão | Comportamento | Reload | Estado |
-| :--- | :--- | :--- | :--- |
-| `.css` | Hot reload | ❌ | ✅ |
-| `.js` | Module injection | ❌ | ✅ |
-| `.json` | Data update | ❌ | ✅ |
-| `.html` | Rebuild + reload | ✅ | ⚠️ Parcial |
-| `.png/.jpg` | Rebuild + reload | ✅ | ⚠️ Parcial |
-
----
-
-## Como Usar
+## Uso
 
 ```bash
-cd seu-projeto-webapp
-tamk dev
+cd MeuWebApp
+tamk dev                 # preview + live reload
+tamk dev -p MeuWebApp    # de qualquer pasta, pelo nome ou caminho
+tamk dev --no-ws         # preview HTTP puro, refresh manual
 ```
 
-Edite arquivos em `src/main/assets/` — as mudanças aparecem automaticamente no dispositivo.
+Abra o endereço mostrado no log (`http://127.0.0.1:8765/` ou a
+porta livre escolhida) e edite `src/main/assets/`:
 
----
+| Mudança | Com página conectada | Sem página conectada |
+| :--- | :--- | :--- |
+| `.css` | stylesheet trocado sem reload | só log |
+| `.js` | reload da página | só log |
+| outros arquivos | reload da página | reempacota o APK de dev |
 
-## API JavaScript
+O reempacotamento (`AssetsOnlyBuild`) troca os assets do último
+APK e re-assina com a keystore do projeto. A senha é pedida uma
+vez no início da sessão interativa (ou via `--password`); sem
+senha, o preview funciona e o log explica por que o APK de dev
+não foi gerado.
 
-### `TAMK_HMR.accept(handler)`
-
-```javascript
-// Global
-TAMK_HMR.accept((update) => {
-    console.log('Update:', update.modulePath);
-    return true; // false = full reload
-});
-
-// Específico
-TAMK_HMR.accept('js/app.js', (update) => {
-    if (window.myApp) window.myApp.reload();
-});
-```
-
-### `TAMK_HMR.saveState(key, value)`
-
-```javascript
-TAMK_HMR.saveState('scrollY', window.scrollY);
-TAMK_HMR.saveState('form', { name: 'João', email: 'joao@email.com' });
-```
-
-### `TAMK_HMR.getState(key)`
-
-```javascript
-const scrollY = TAMK_HMR.getState('scrollY');
-if (scrollY) window.scrollTo(0, scrollY);
-```
-
-### `TAMK_HMR.dispose(path)`
-
-```javascript
-TAMK_HMR.dispose('js/old.js'); // Cleanup
-```
-
----
-
-## Exemplos
-
-### 1. Preservar Formulário
-
-```javascript
-document.querySelectorAll('input, textarea').forEach(f => {
-    f.addEventListener('input', () => {
-        const state = {};
-        document.querySelectorAll('input').forEach(i => state[i.id] = i.value);
-        TAMK_HMR.saveState('formState', state);
-    });
-});
-
-TAMK_HMR.accept(() => {
-    const saved = TAMK_HMR.getState('formState');
-    if (saved) Object.entries(saved).forEach(([id, val]) => {
-        const el = document.getElementById(id);
-        if (el) el.value = val;
-    });
-});
-```
-
-### 2. Componente com Estado
-
-```javascript
-const Counter = {
-    count: 0,
-    init() { this.render(); },
-    render() { document.getElementById('count').textContent = this.count; },
-    increment() { this.count++; this.render(); }
-};
-
-TAMK_HMR.accept('js/counter.js', (update) => {
-    const saved = Counter.count;
-    eval(update.newContent);
-    Counter.count = saved;
-    Counter.init();
-});
-```
-
----
-
-## Estrutura Recomendada
-
-```
-src/main/assets/
-├── index.html
-├── css/
-│   ├── styles.css
-│   ├── components.css
-│   └── themes/
-├── js/
-│   ├── app.js
-│   ├── modules/
-│   │   ├── navigation.js
-│   │   ├── cart.js
-│   │   └── products.js
-│   └── components/
-│       ├── button.js
-│       ├── modal.js
-│       └── carousel.js
-├── data/
-│   ├── config.json
-│   └── translations/
-└── images/
-```
-
----
-
-## Troubleshooting
+## Problemas comuns
 
 | Problema | Solução |
 | :--- | :--- |
-| WebSocket não conecta | `tamk dev --no-ws` |
-| HMR não funciona | Verifique se bridge foi injetado |
-| Build lento | Ignore `node_modules/` |
-| ADB não conecta | Instale manualmente |
-
----
-
-<div align="center">
-  <sub>T.A.M.K v1.0.0 — HMR Guide</sub>
-</div>
+| WebSocket não conecta | `tamk dev --no-ws` e refresh manual |
+| Página não recarrega | confira se abriu o endereço do log (a porta pode ter mudado) |
+| `index.html` é symlink | o bridge não é injetado através de symlink; use arquivo real ou `--no-ws` |
+| Projeto `ui_apk`/`console` | `tamk dev` é só para WebApp; use `tamk build` / `tamk run` |

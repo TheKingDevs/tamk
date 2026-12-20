@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths-ignore:
       - '**.md'
-      - 'docs/**'
       - 'documentation/**'
       - '.agents/**'
   pull_request:
@@ -33,6 +32,16 @@ jobs:
           check-latest: true
           cache: true
 
+      # The one check worth keeping from the old doc-audit
+      # workflow: the version in code and the version the docs
+      # claim must agree.
+      - name: Version consistency
+        run: |
+          CONFIG_VERSION=$(grep 'Version = ' internal/config/config.go | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          AGENTS_VERSION=$(grep -o 'v[0-9]\+\.[0-9]\+\.[0-9]\+' AGENTS.md | head -1 | sed 's/^v//')
+          echo "config.go: $CONFIG_VERSION / AGENTS.md: $AGENTS_VERSION"
+          test "$CONFIG_VERSION" = "$AGENTS_VERSION"
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
@@ -53,8 +62,12 @@ jobs:
           check-latest: true
           cache: true
 
+      # go.mod/go.sum must already be tidy in the commit; tidy here
+      # only proves it, it must not silently fix the tree.
       - name: Tidy
-        run: go mod tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
 
       # No TAMK_HOME is set on purpose: templates and the library
       # catalog are embedded, and the suite must prove the binary

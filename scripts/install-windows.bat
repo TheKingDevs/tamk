@@ -12,7 +12,14 @@ REM ============================================================================
 
 setlocal enabledelayedexpansion
 
+REM Same version derivation as the shell installers: git describe
+REM of this checkout, with the version in code as the fallback.
 set VERSION=1.0.0
+where git >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    for /f "delims=" %%v in ('git -C "%~dp0.." describe --tags --always --dirty 2^>nul') do set VERSION=%%v
+    if "!VERSION:~0,1!"=="v" set VERSION=!VERSION:~1!
+)
 set INSTALL_DIR=%LocalAppData%\Programs\tamk
 set STATE_DIR=%USERPROFILE%\.tamk
 
@@ -31,7 +38,18 @@ if %ERRORLEVEL% NEQ 0 (
     echo   Then run this installer again
     exit /b 1
 )
-echo [OK] Go found
+REM Fail early when Go is older than go.mod requires.
+for /f "tokens=2" %%v in ('findstr /b "go " "%~dp0..\go.mod"') do set MIN_GO=%%v
+for /f "tokens=3" %%v in ('go version') do set GO_VER=%%v
+set GO_VER=%GO_VER:go=%
+powershell -NoProfile -Command "try { if ([version]'%GO_VER%' -lt [version]'%MIN_GO%') { exit 1 } } catch { exit 0 }"
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Go %GO_VER% is too old: tamk needs Go %MIN_GO% or newer ^(see go.mod^)
+    echo   Download from: https://go.dev/dl/
+    echo   Then run this installer again
+    exit /b 1
+)
+echo [OK] Go %GO_VER% found ^(needs %MIN_GO%+^)
 
 if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 

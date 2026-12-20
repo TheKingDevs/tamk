@@ -356,8 +356,8 @@ func decodeICODIB(data []byte) (image.Image, error) {
 		return nil, fmt.Errorf("invalid ICO bitmap")
 	}
 	headerSize := int(binary.LittleEndian.Uint32(data[0:4]))
-	width := int(int32(binary.LittleEndian.Uint32(data[4:8])))
-	height := int(int32(binary.LittleEndian.Uint32(data[8:12]))) / 2
+	width := int(int32(binary.LittleEndian.Uint32(data[4:8]))) // #nosec G115 -- wrapped values go negative and are rejected below
+	height := int(int32(binary.LittleEndian.Uint32(data[8:12]))) / 2 // #nosec G115 -- same rejection below
 	bpp := int(binary.LittleEndian.Uint16(data[14:16]))
 	compression := binary.LittleEndian.Uint32(data[16:20])
 	if headerSize < 40 || width <= 0 || height <= 0 || compression != 0 ||

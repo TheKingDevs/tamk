@@ -458,7 +458,7 @@ func projectUsesCompose(projectPath string) bool {
 		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".kt") {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- path comes from walking the project's own kotlin sources
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- path comes from walking the project's own kotlin sources
 		if err == nil && strings.Contains(string(data), "androidx.compose") {
 			found = true
 			return filepath.SkipAll

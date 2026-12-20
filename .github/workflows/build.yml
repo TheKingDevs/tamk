@@ -25,8 +25,9 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
       - id: set-matrix
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'linux/amd64,linux/arm64,android/arm64,darwin/arm64,windows/amd64' }}
         run: |
-          PLATFORMS="${{ inputs.platforms || 'linux/amd64,linux/arm64,android/arm64,darwin/arm64,windows/amd64' }}"
           MATRIX=$(echo "$PLATFORMS" | tr ',' '\n' | jq -R -s -c '
             split("\n")[:-1] | map(
               split("/") | {
@@ -60,12 +61,13 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          SUFFIX: ${{ matrix.suffix }}
           CGO_ENABLED: '0'
         run: |
           VERSION=$(grep 'Version = ' internal/config/config.go | head -1 | sed 's/.*"\(.*\)".*/\1/')
           go build -trimpath \
             -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=${VERSION}' -X 'github.com/TheKingDevs/tamk/internal/config.Commit=${GITHUB_SHA::8}'" \
-            -o tamk-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.suffix }} \
+            -o "tamk-${GOOS}-${GOARCH}${SUFFIX}" \
             ./cmd/tamk
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -74,17 +76,3 @@ jobs:
           path: tamk-*
           retention-days: 7
 
-  verify:
-    name: Verify Build
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: artifacts/
-
-      - name: List artifacts
-        run: |
-          echo "=== Built artifacts ==="
-          find artifacts/ -type f -exec ls -lh {} \;
