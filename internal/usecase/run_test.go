@@ -24,7 +24,7 @@ func TestRunJavaFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.New()
-	uc := NewRunUseCase(tools.New(tools.Config{DevDir: cfg.DevDir, SDKPath: cfg.SDKPath, ToolsDir: cfg.ToolsDir}))
+	uc := NewRunUseCase(tools.New(tools.ConfigFor(cfg)))
 	out, err := uc.Execute(context.Background(), RunInput{ProjectPath: dir, FileName: "Hi.java"})
 	if err != nil {
 		t.Fatalf("run Hi.java: %v", err)
@@ -40,7 +40,7 @@ func TestRunUnsupportedAndMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.New()
-	uc := NewRunUseCase(tools.New(tools.Config{DevDir: cfg.DevDir, SDKPath: cfg.SDKPath, ToolsDir: cfg.ToolsDir}))
+	uc := NewRunUseCase(tools.New(tools.ConfigFor(cfg)))
 	if _, err := uc.Execute(context.Background(), RunInput{ProjectPath: dir, FileName: "notes.txt"}); err == nil ||
 		!strings.Contains(err.Error(), "unsupported file type") {
 		t.Errorf("run notes.txt error = %v, want unsupported file type", err)

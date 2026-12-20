@@ -30,6 +30,21 @@ to make it "work again" — that is the duplication this surface
 removed. New device actions get either a flag on `tamk device`
 or a subcommand, never both.
 
+## Setup and the Android platform jar
+
+`tamk setup` downloads the pinned build tools and creates the
+debug signing key. The base `android.jar` ships inside the binary
+and lives in exactly one managed copy,
+`$TAMK_HOME/tools/<os>/android.jar`; setup extracts it and
+downloads no platform archive. The duplicate older setups kept at
+`development/sdk/android.jar` is removed by setup/builds only
+after a SHA-256 proof it is byte-identical to the embedded jar; a
+divergent copy is kept, named, and no longer used.
+`TAMK_SDK_PATH` (or a jar under an explicit `TAMK_DEV_DIR`) is an
+explicit user override that wins and is never created,
+overwritten or removed. Newer platform jars a library requires
+stay separate under `cache/sdk/`.
+
 ## Help topics
 
 Subcommand help accepts a hyphen or a space, for every

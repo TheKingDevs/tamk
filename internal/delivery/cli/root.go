@@ -34,11 +34,7 @@ func NewRootCmd() *cobra.Command {
 	tmplRepo := repoFS.NewTemplateRepository(cfg)
 	buildRepo := repoFS.NewBuildRepository()
 	updateRepo := repoRemote.NewUpdateRepository()
-	toolMgr := tools.New(tools.Config{
-		DevDir:   cfg.DevDir,
-		SDKPath:  cfg.SDKPath,
-		ToolsDir: cfg.ToolsDir,
-	})
+	toolMgr := tools.New(tools.ConfigFor(cfg))
 
 	createUC := usecase.NewCreateProjectUseCase(cfg, projRepo, tmplRepo)
 	buildUC := usecase.NewBuildProjectUseCase(cfg, buildRepo, projRepo)
@@ -357,11 +353,12 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
 	return &cobra.Command{
 		Use:   "setup",
-		Short: "Download the build tools and Android platform, and create the debug signing key",
-		Long: `Download the pinned build tools and Android platform tamk was
-tested with, and create the debug signing key. Tools already on
-this device at a supported version are left alone; missing or
-outdated ones are provisioned so builds use the pinned copies.`,
+		Short: "Download the build tools, prepare the Android platform, and create the debug signing key",
+		Long: `Download the pinned build tools tamk was tested with, prepare
+the Android platform jar that ships inside tamk, and create the
+debug signing key. Tools already on this device at a supported
+version are left alone; missing or outdated ones are provisioned
+so builds use the pinned copies.`,
 		Args: noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()

@@ -105,7 +105,7 @@ echo  INSTALLATION COMPLETE
 echo ========================================
 echo.
 echo   Next steps:
-echo     tamk setup     Download SDK + keystore
+echo     tamk setup     Build tools + debug keystore
 echo     tamk create    Create a project
 echo     tamk build     Build APK
 echo.

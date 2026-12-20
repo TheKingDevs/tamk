@@ -380,11 +380,7 @@ func NewBuildProjectUseCase(
 	buildRepo repository.BuildRepository,
 	projRepo repository.ProjectRepository,
 ) *BuildProjectUseCase {
-	toolMgr := tools.New(tools.Config{
-		DevDir:   cfg.DevDir,
-		SDKPath:  cfg.SDKPath,
-		ToolsDir: cfg.ToolsDir,
-	})
+	toolMgr := tools.New(tools.ConfigFor(cfg))
 
 	return &BuildProjectUseCase{
 		cfg:       cfg,

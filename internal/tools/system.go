@@ -200,28 +200,17 @@ func (m *systemToolManager) resolveNamedTool(ctx context.Context, name string) (
 	return "", fmt.Errorf("unknown tool %s", name)
 }
 
-// ensureAndroidJar extracts the embedded android.jar when the version
-// marker is stale. It never downloads: lazy callers (SDKJar during a
-// build) must not trigger a large tool download mid-build.
+// ensureAndroidJar extracts the embedded android.jar to its one
+// managed home when the version marker is stale or the file is
+// missing, and migrates the duplicate copy setup used to download
+// into development/sdk/. It never downloads: lazy callers (SDKJar
+// during a build) must not trigger a large tool download mid-build.
 func (m *systemToolManager) ensureAndroidJar() error {
-	if m.IsSetup() {
+	migrateLegacyAndroidJar(m.cfg, m.toolsDir)
+	if userSDKJarExists(m.cfg, m.toolsDir) {
 		return nil
 	}
-
-	if err := os.MkdirAll(m.toolsDir, 0o755); err != nil {
-		return fmt.Errorf("create tools dir: %w", err)
-	}
-
-	jarPath := filepath.Join(m.toolsDir, "android.jar")
-	if err := os.WriteFile(jarPath, androidJar, 0o644); err != nil {
-		return fmt.Errorf("extract android.jar: %w", err)
-	}
-
-	if err := writeVersion(m.toolsDir, config.DisplayVersion()); err != nil {
-		return fmt.Errorf("write version: %w", err)
-	}
-
-	return nil
+	return ensureCanonicalAndroidJar(m.toolsDir)
 }
 
 // managedTool returns the pinned copy of a tool inside the managed
@@ -609,33 +598,10 @@ func (m *systemToolManager) SDKJar() (string, error) {
 	if p, ok := m.cache.Get("sdk_jar"); ok {
 		return p, nil
 	}
-
-	// Check configured SDK path first
-	if m.cfg.SDKPath != "" {
-		if _, err := os.Stat(m.cfg.SDKPath); err == nil {
-			m.cache.Set("sdk_jar", m.cfg.SDKPath)
-			return m.cfg.SDKPath, nil
-		}
-	}
-
-	// Use extracted android.jar
-	if m.IsSetup() {
-		jarPath := filepath.Join(m.toolsDir, "android.jar")
-		if _, err := os.Stat(jarPath); err == nil {
-			m.cache.Set("sdk_jar", jarPath)
-			return jarPath, nil
-		}
-	}
-
-	if err := m.ensureAndroidJar(); err != nil {
+	p, err := resolveSDKJar(m.cfg, m.toolsDir, m.ensureAndroidJar)
+	if err != nil {
 		return "", err
 	}
-
-	jarPath := filepath.Join(m.toolsDir, "android.jar")
-	if _, err := os.Stat(jarPath); err != nil {
-		return "", fmt.Errorf("android.jar not found after setup")
-	}
-
-	m.cache.Set("sdk_jar", jarPath)
-	return jarPath, nil
+	m.cache.Set("sdk_jar", p)
+	return p, nil
 }

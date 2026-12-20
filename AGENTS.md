@@ -252,7 +252,7 @@ tamk/
 | `tamk install [port]` | `newInstallCmd` | Install APK: HTTP + QR page by default, or straight to a connected device (`--adb`/`--device <id|serial|host:port>`/`--method`) |
 | `tamk device` | `newDeviceCmd` | Connect phone/emulator (USB, Wi-Fi pairing, emulator, LAN, same-phone); one canonical form per action: plain `device` = status, flags `--list`/`--connect` (guided two-port Wi-Fi flow)/`--remove <id>`, subcommands only where no flag form exists (`pair`, `disconnect`, `use`, `methods`); removed spellings (`list`/`status`/`connect`/`remove`) answer with the canonical form; known-device registry with stable ids (`~/.tamk/devices.json`) feeds `--device <id>` in `logs`/`install`, remembered default feeds plain `logs` and `install --adb`; optional `pair --from-connected [id]` asks a ready trusted device to enable its wireless pairing code (`adb mdns enable-code`, platform-tools 37.0.4+ canary) with capability probe, short timeout and clean fallback to manual pairing — never a first pairing, code still read on the phone |
 | `tamk logs` | `newLogsCmd` | Installed app logs, app lines only by default (`--all` widens, `--device <id>`, `--method`, `--source file`) |
-| `tamk setup` | `newSetupCmd` | Download SDK + generate debug keystore |
+| `tamk setup` | `newSetupCmd` | Download build tools, extract embedded android.jar, generate debug keystore |
 | `tamk update` | `newUpdateCmd` | Check and install updates |
 | `tamk shell` | `newShellCmd` | Interactive shell delegating to the same CLI commands (create/build/dev/install/logs/device/libs/templates/setup/run) plus cd/pwd/history/help; `help <topic>` accepts hyphen form (`help device-use`) like the CLI |
 | `tamk libs` | `newLibsCmd` | Manage Android libraries |
@@ -345,9 +345,6 @@ MyWebApp/
 │   │   └── .gitignore
 │   └── kotlin/com/company/name/
 │       └── MainActivity.kt
-├── development/
-│   ├── sdk/android.jar
-│   └── secret/debug.keystore
 └── assets/cache/               # Build temp files
 ```
 
@@ -416,9 +413,9 @@ webView.settings.apply {
 2. **Hash Check**: SHA-256 of all source files via `BuildRepository.CalculateHash()`
 3. **Cache Hit**: If `.build_cache` matches current hash AND APK exists on disk → skip build ("Nada mudou")
 4. **AAPT2 Compile**: `aapt2 compile --dir res -o res.zip`
-5. **AAPT2 Link**: `aapt2 link -I sdk/android.jar --manifest AndroidManifest.xml -o app.apk [-A src/main/assets] res.zip --auto-add-overlay`
-6. **Kotlin Compile**: `kotlinc src/main/kotlin gen/ -cp sdk/android.jar -d obj/`
-7. **D8 DEX**: `d8 --lib sdk/android.jar --release --output . *.class`
+5. **AAPT2 Link**: `aapt2 link -I <tools/{os}/android.jar> --manifest AndroidManifest.xml -o app.apk [-A src/main/assets] res.zip --auto-add-overlay`
+6. **Kotlin Compile**: `kotlinc src/main/kotlin gen/ -cp <tools/{os}/android.jar> -d obj/`
+7. **D8 DEX**: `d8 --lib <tools/{os}/android.jar> --release --output . *.class`
 8. **Package DEX**: `zip -j app.apk classes.dex`
 9. **Zipalign**: `zipalign -f 4 app.apk app-unsigned.apk`
 10. **Sign**: `apksigner sign --ks keystore --ks-pass pass:xxx --out app-final.apk app-unsigned.apk`
@@ -541,7 +538,7 @@ delivery/cli/  (wires dependencies, handles CLI input)
 | `CreateProjectUseCase` | `Execute(ctx, input)` | Project creation wizard, template processing |
 | `BuildProjectUseCase` | `FullBuild(ctx, input)`, `AssetsOnlyBuild(ctx, input)` | APK build pipeline + incremental |
 | `DevModeUseCase` | `Start(ctx, projectPath, password)`, `Stop(ctx)`, `GetStatus()` | HMR dev mode orchestrator |
-| `SetupEnvironmentUseCase` | `Execute()` | SDK download + keystore generation |
+| `SetupEnvironmentUseCase` | `Execute()` | Build tools + embedded android.jar + keystore generation |
 | `InstallUseCase` | `Serve(ctx, projectPath, port)`, `FindAPK(projectPath)`, `FindAPKs(projectPath)` | HTTP server + QR code for APK download |
 | `UpdateUseCase` | `Check(ctx)`, `Install(ctx, info)`, `ShouldAutoInstall(info)`, `ShouldPrompt(info)`, `PrintUpdateInfo(info)` | GitHub release check + auto-install |
 | `LibraryManager` | `ListLibraries()`, `InstallLibrary(ctx, artifact)`, `RemoveLibrary(artifact)`, `GetClasspath()`, `GetInstalledLibraries()` | Library management |
@@ -735,7 +732,7 @@ make setup  # Includes: git config core.hooksPath .githooks
 - **Password handling**: Never logged, redacted in error output (`--ks-pass [REDACTED]`)
 - **Subprocess safety**: `exec.Command()` list-based (no shell interpolation), shell=True equivalent never used
 - **File permissions**: Project keystore files set to `0o600` (owner read/write only); debug keystore uses `0o644`
-- **SDK validation**: Ensured via download from canonical source; SHA-256 used for source change detection (build cache)
+- **SDK validation**: The base android.jar is embedded and extracted to the one managed copy at `~/.tamk/tools/{os}/android.jar` (never downloaded; the legacy `development/sdk/` duplicate is removed only after a SHA-256 identity proof); SHA-256 also used for source change detection (build cache)
 - **Keystore isolation**: Per-project keystore (`secret/project.keystore`) with debug fallback
 - **Input validation**: Project names, versions, packages validated via value objects before creation
 

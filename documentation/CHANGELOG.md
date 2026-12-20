@@ -87,6 +87,19 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Changed
 
+- **One `android.jar`, no platform download in setup**: the base
+  Android platform jar now lives in exactly one managed copy,
+  `~/.tamk/tools/<os>/android.jar`, extracted from the binary.
+  Setup no longer downloads the platform archive to keep a
+  second, byte-identical copy under `development/sdk/` (that
+  directory now holds only the debug keystore). The old duplicate
+  is removed by setup/builds after a SHA-256 proof it is the same
+  file; a copy that differs is kept, named, and no longer used.
+  `TAMK_SDK_PATH` and a jar under an explicit `TAMK_DEV_DIR`
+  remain explicit overrides that win and are never written to.
+  Newer platform jars a library requires stay separate under
+  `cache/sdk/`.
+
 - **One canonical form per device action, human errors, shell
   parity**: `tamk device` no longer duplicates its flag actions as
   subcommands. Status is plain `tamk device`, listing is

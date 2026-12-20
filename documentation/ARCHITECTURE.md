@@ -182,7 +182,7 @@ sequenceDiagram
 | `CreateProjectUseCase` | `Execute(input)` | Project creation wizard, template processing |
 | `BuildProjectUseCase` | `FullBuild(ctx, input)`, `AssetsOnlyBuild(ctx, input)` | Full + incremental APK build |
 | `DevModeUseCase` | `Start(ctx, projectPath, password)`, `Stop(ctx)`, `GetStatus()` | HMR dev mode orchestrator |
-| `SetupEnvironmentUseCase` | `Execute()` | SDK download + keystore generation |
+| `SetupEnvironmentUseCase` | `Execute()` | Build tools + embedded android.jar + keystore generation |
 | `InstallUseCase` | `Serve(ctx, projectPath, port)`, `FindAPK()` | HTTP server + QR code for APK download |
 | `UpdateUseCase` | `Check(ctx)`, `ShouldAutoInstall(info)`, `ShouldPrompt(info)`, `PrintUpdateInfo(info)` | GitHub release checks |
 | *(helper)* `zipDir` | `internal/usecase/zip.go` | Archive helper for directory zipping |
@@ -218,7 +218,7 @@ type Config struct {
     Env      Environment  // "termux" | "smartide" | "unknown"
     TAMKHome string       // State root ($TAMK_HOME or $HOME/.tamk)
     DevDir   string       // development/
-    SDKPath  string       // development/sdk/android.jar
+    SDKPath  string       // tools/{os}/android.jar (one managed copy)
     Keystore string       // development/secret/debug.keystore
 }
 ```
@@ -248,7 +248,6 @@ Nothing is read from the working directory or an install tree. See
 | `zipalign` | APK alignment | ✅ (for build) |
 | `d8` | DEX compiler | ✅ (for build) |
 | `keytool` | Keystore generation | ✅ |
-| `wget` | SDK download | ✅ (for setup) |
 | `zip` | APK packaging | ✅ |
 | `toilet` | ASCII art banners | Optional |
 | `adb` | Device bridge | Optional (for auto-install) |

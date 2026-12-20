@@ -71,10 +71,24 @@ type ToolManager interface {
 // Config holds tool manager configuration.
 type Config struct {
 	// DevDir is the development directory (e.g., $TAMK_HOME/development).
+	// It only locates the legacy android.jar copy setup used to
+	// download there, so it can be migrated away; the debug
+	// keystore that also lives under it is never touched.
 	DevDir string
 
-	// SDKPath is the path to android.jar.
+	// DevDirExplicit records that the user pointed DevDir
+	// themselves (TAMK_DEV_DIR). Nothing under it is migrated.
+	DevDirExplicit bool
+
+	// SDKPath is the base android.jar: by default the managed
+	// copy at ToolsDir/android.jar, or the file the user pointed
+	// at with TAMK_SDK_PATH / TAMK_DEV_DIR.
 	SDKPath string
+
+	// SDKPathExplicit records that TAMK_SDK_PATH pointed SDKPath
+	// at a user-chosen file, which is never created, overwritten
+	// or removed.
+	SDKPathExplicit bool
 
 	// ToolsDir is the persistent directory for extracted and
 	// downloaded tools. Callers derive it from config.Config
@@ -85,6 +99,20 @@ type Config struct {
 
 	// UseEmbedded forces use of embedded tools even if system tools exist.
 	UseEmbedded bool
+}
+
+// ConfigFor wires the tool manager from the resolved config. It is
+// the one place that mapping lives, so a new config field (such as
+// which paths the user pinned explicitly) cannot reach one caller
+// and silently miss another.
+func ConfigFor(cfg *config.Config) Config {
+	return Config{
+		DevDir:          cfg.DevDir,
+		DevDirExplicit:  cfg.DevDirExplicit,
+		SDKPath:         cfg.SDKPath,
+		SDKPathExplicit: cfg.SDKPathExplicit,
+		ToolsDir:        cfg.ToolsDir,
+	}
 }
 
 // New creates a new ToolManager for the current platform.

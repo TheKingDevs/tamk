@@ -12,7 +12,7 @@ import (
 // cleaned environment.
 func scrubEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"TMPDIR", "PREFIX", "TERMUX_VERSION", "TAMK_HOME", "HOME"} {
+	for _, key := range []string{"TMPDIR", "PREFIX", "TERMUX_VERSION", "TAMK_HOME", "HOME", "TAMK_DEV_DIR", "TAMK_SDK_PATH", "TAMK_KEYSTORE", "TAMK_PROJECT_DIR"} {
 		t.Setenv(key, "")
 		os.Unsetenv(key)
 	}

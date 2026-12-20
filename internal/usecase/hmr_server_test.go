@@ -233,11 +233,8 @@ func TestCheckLocalOrigin(t *testing.T) {
 // pings, the client pongs, the deadline extends. Before, nothing
 // pinged and HMR died silently after 90s without edits.
 func TestHMRServerPingKeepsIdleClientAlive(t *testing.T) {
-	oldPing, oldTimeout := hmrPingInterval, hmrReadTimeout
-	hmrPingInterval, hmrReadTimeout = 20*time.Millisecond, 100*time.Millisecond
-	defer func() { hmrPingInterval, hmrReadTimeout = oldPing, oldTimeout }()
-
 	srv := NewHMRServer(t.TempDir())
+	srv.pingInterval, srv.readTimeout = 20*time.Millisecond, 100*time.Millisecond
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", srv.HandleWebSocket)
 	ts := httptest.NewServer(mux)

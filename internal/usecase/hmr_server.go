@@ -46,6 +46,11 @@ type HMRServer struct {
 	mu        sync.RWMutex
 	upgrader  websocket.Upgrader
 	assetsDir string
+	// Keepalive timing for this server's connections. Fields, not
+	// package variables: a test shortening them must not race the
+	// handler goroutines still reading the old values.
+	pingInterval time.Duration
+	readTimeout  time.Duration
 }
 
 // Keepalive timing. The read deadline alone killed every idle
@@ -53,15 +58,17 @@ type HMRServer struct {
 // extended it, and HMR silently died during any pause in editing.
 // The server now pings each client well inside the deadline; a
 // client that stops answering pongs still times out and is dropped.
-var (
+const (
 	hmrPingInterval = 30 * time.Second
 	hmrReadTimeout  = 90 * time.Second
 )
 
 func NewHMRServer(assetsDir string) *HMRServer {
 	return &HMRServer{
-		clients:   make(map[*websocket.Conn]*hmrClient),
-		assetsDir: assetsDir,
+		clients:      make(map[*websocket.Conn]*hmrClient),
+		assetsDir:    assetsDir,
+		pingInterval: hmrPingInterval,
+		readTimeout:  hmrReadTimeout,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: checkLocalOrigin,
 		},
@@ -106,9 +113,9 @@ func (s *HMRServer) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(4096)
-	_ = conn.SetReadDeadline(time.Now().Add(hmrReadTimeout))
+	_ = conn.SetReadDeadline(time.Now().Add(s.readTimeout))
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(hmrReadTimeout))
+		return conn.SetReadDeadline(time.Now().Add(s.readTimeout))
 	})
 
 	client := &hmrClient{conn: conn}
@@ -121,7 +128,7 @@ func (s *HMRServer) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
-		ticker := time.NewTicker(hmrPingInterval)
+		ticker := time.NewTicker(s.pingInterval)
 		defer ticker.Stop()
 		for {
 			select {

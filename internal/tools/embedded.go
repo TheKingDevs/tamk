@@ -54,8 +54,17 @@ func newEmbeddedManager(cfg Config) *embeddedToolManager {
 }
 
 func (m *embeddedToolManager) Setup() error {
+	// Even an already-set-up installation may still carry the
+	// duplicate platform jar setup used to download; migrating
+	// it away is part of setup, not a reason to re-provision.
+	migrateLegacyAndroidJar(m.cfg, m.toolsDir)
 	if m.IsSetup() {
-		return nil
+		if userSDKJarExists(m.cfg, m.toolsDir) {
+			return nil
+		}
+		// Repair a managed platform jar deleted by hand without
+		// re-downloading every other tool.
+		return ensureCanonicalAndroidJar(m.toolsDir)
 	}
 
 	if err := os.MkdirAll(m.toolsDir, 0o755); err != nil {
@@ -89,10 +98,15 @@ func (m *embeddedToolManager) Setup() error {
 		return fmt.Errorf("extract kotlinc: %w", err)
 	}
 
-	// Extract android.jar
-	jarPath := filepath.Join(m.toolsDir, "android.jar")
-	if err := os.WriteFile(jarPath, androidJar, 0o644); err != nil {
-		return fmt.Errorf("extract android.jar: %w", err)
+	// Extract android.jar to its one managed home, unless the
+	// user pointed at their own jar — then that file is the one
+	// source and no managed copy is created beside it. The
+	// version marker is still written last, below, so a setup
+	// that fails partway is not mistaken for a complete one.
+	if !userSDKJarExists(m.cfg, m.toolsDir) {
+		if err := writeCanonicalAndroidJar(m.toolsDir); err != nil {
+			return err
+		}
 	}
 
 	// Write version marker
@@ -464,30 +478,5 @@ func (m *embeddedToolManager) Java(_ context.Context) (string, error) {
 }
 
 func (m *embeddedToolManager) SDKJar() (string, error) {
-	// Check configured SDK path first
-	if m.cfg.SDKPath != "" {
-		if _, err := os.Stat(m.cfg.SDKPath); err == nil {
-			return m.cfg.SDKPath, nil
-		}
-	}
-
-	// Use extracted android.jar
-	if m.IsSetup() {
-		jarPath := filepath.Join(m.toolsDir, "android.jar")
-		if _, err := os.Stat(jarPath); err == nil {
-			return jarPath, nil
-		}
-	}
-
-	// Extract if not setup
-	if err := m.Setup(); err != nil {
-		return "", err
-	}
-
-	jarPath := filepath.Join(m.toolsDir, "android.jar")
-	if _, err := os.Stat(jarPath); err != nil {
-		return "", fmt.Errorf("android.jar not found after setup")
-	}
-
-	return jarPath, nil
+	return resolveSDKJar(m.cfg, m.toolsDir, m.Setup)
 }
