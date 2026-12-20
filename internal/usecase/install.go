@@ -1,18 +1,26 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/TheKingDevs/tamk/internal/bundled"
+	"github.com/TheKingDevs/tamk/internal/domain/valueobject"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 	"github.com/TheKingDevs/tamk/pkg/qrcode"
 )
@@ -71,22 +79,35 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 
 	mux := http.NewServeMux()
 
+	page := installPageData(projectPath, apkPath, apkName, token)
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("t")), []byte(token)) != 1 {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if r.URL.Path == "/" {
-			renderInstallPage(w, apkName, url, token)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if r.URL.Path == "/"+apkName {
+		switch r.URL.Path {
+		case "/":
+			renderInstallPage(w, page)
+		case "/assets/install.css":
+			serveInstallAsset(w, r, installPageCSS, "text/css; charset=utf-8")
+		case "/assets/install.js":
+			serveInstallAsset(w, r, installPageJS, "text/javascript; charset=utf-8")
+		case "/" + apkName:
+			// The APK bytes are served exactly as built; only the
+			// transport headers are ours.
+			setInstallHeaders(w)
 			w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": apkName}))
 			http.ServeFile(w, r, apkPath)
-			return
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	})
 
 	server := &http.Server{
@@ -149,61 +170,121 @@ func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port in
 	}, nil
 }
 
-var installPageTemplate = template.Must(template.New("install").Parse(installPageHTML))
+// The install page lives as real files under internal/bundled/pages/
+// install/ (index.html.tmpl + install.css + install.js), embedded in
+// the binary like the project templates. It is not a template: no
+// TAMK_HOME override, because the page carries the session token and
+// is served on the LAN. A missing or unparsable page is a broken
+// build, so loading panics at startup instead of failing per request.
+var (
+	installPageTemplate = template.Must(template.New("install").Parse(string(mustInstallPageFile("install/index.html.tmpl"))))
+	installPageCSS      = mustInstallPageFile("install/install.css")
+	installPageJS       = mustInstallPageFile("install/install.js")
+)
 
-const installPageHTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>T.A.M.K — APK Download</title>
-<style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background: #0d1117; color: #c9d1d9;
-    display: flex; flex-direction: column; align-items: center;
-    justify-content: center; min-height: 100vh; padding: 2rem;
-  }
-  .card {
-    background: #161b22; border: 1px solid #30363d;
-    border-radius: 12px; padding: 3rem; max-width: 520px;
-    text-align: center;
-  }
-  h1 { font-size: 1.5rem; margin-bottom: 0.5rem; color: #58a6ff; }
-  p { color: #8b949e; margin-bottom: 1.5rem; word-break: break-all; }
-  .apk-icon { font-size: 4rem; margin-bottom: 1rem; }
-  a.button {
-    display: inline-block; padding: 0.875rem 2rem;
-    background: #238636; color: #fff; text-decoration: none;
-    border-radius: 8px; font-size: 1.1rem; font-weight: 600;
-    transition: background 0.2s;
-  }
-  a.button:hover { background: #2ea043; }
-  .url { margin-top: 1.5rem; font-size: 0.85rem; color: #8b949e; }
-  .url code { color: #58a6ff; font-size: 0.9rem; word-break: break-all; }
-  .port { font-family: monospace; color: #484f58; }
-</style>
-</head>
-<body>
-<div class="card">
-  <div class="apk-icon">📦</div>
-  <h1>APK Ready</h1>
-  <p>{{.APK}}</p>
-  <a class="button" href="/{{.APK}}?t={{.Token}}" download>Download</a>
-  <div class="url">
-    or open this URL on your device:<br>
-    <code>{{.URL}}</code>
-  </div>
-</div>
-</body>
-</html>`
-
-func renderInstallPage(w http.ResponseWriter, apkName, url, token string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := installPageTemplate.Execute(w, map[string]any{"APK": apkName, "URL": url, "Token": token}); err != nil {
-		logger.Debug(fmt.Sprintf("Install page render failed: %v", err))
+func mustInstallPageFile(name string) []byte {
+	data, err := bundled.Page(name)
+	if err != nil {
+		panic(fmt.Sprintf("bundled install page unreadable: %v", err))
 	}
+	return data
+}
+
+type installPage struct {
+	AppName     string
+	Version     string // empty when the project config does not say
+	Size        string
+	FileName    string
+	DownloadURL string
+	Token       string
+}
+
+// installPageData collects what the page shows. Name and version come
+// from tamk.config when install runs in a project folder (the normal
+// flow) and are validated like any other config read, because a
+// cloned project's config is untrusted input; otherwise the name
+// falls back to the APK file name and the version row is omitted
+// rather than invented. No filesystem path reaches the page.
+func installPageData(projectPath, apkPath, apkName, token string) installPage {
+	page := installPage{
+		AppName:     strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(apkName, ".apk"), "-release"), "-dev"),
+		FileName:    apkName,
+		DownloadURL: "/" + url.PathEscape(apkName) + "?t=" + token,
+		Token:       token,
+	}
+	if info, err := os.Stat(apkPath); err == nil {
+		page.Size = formatInstallSize(info.Size())
+	}
+	data, err := os.ReadFile(filepath.Join(projectPath, "tamk.config")) // #nosec G304 -- the project folder the user pointed install at
+	if err != nil {
+		return page
+	}
+	var cfg struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return page
+	}
+	if _, err := valueobject.NewProjectName(cfg.Name); err == nil {
+		page.AppName = cfg.Name
+	}
+	if _, err := valueobject.ParseVersion(cfg.Version); err == nil {
+		page.Version = cfg.Version
+	}
+	return page
+}
+
+// formatInstallSize renders a byte count the way the page's pt-BR
+// reader expects: 812 B, 940 KB, 12,4 MB.
+func formatInstallSize(size int64) string {
+	const unit = 1024
+	if size < unit {
+		return fmt.Sprintf("%d B", size)
+	}
+	value, suffix := float64(size), "KB"
+	for _, s := range []string{"KB", "MB", "GB"} {
+		value /= unit
+		suffix = s
+		if value < unit {
+			break
+		}
+	}
+	text := strconv.FormatFloat(value, 'f', 1, 64)
+	text = strings.TrimSuffix(strings.Replace(text, ".", ",", 1), ",0")
+	return text + " " + suffix
+}
+
+// setInstallHeaders locks every install response down: the page and
+// its two assets are same-origin only (no external network, fonts or
+// scripts), nothing is cached (URLs carry the session token), and
+// the token cannot leak through a Referer header.
+func setInstallHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+}
+
+func renderInstallPage(w http.ResponseWriter, page installPage) {
+	var body bytes.Buffer
+	if err := installPageTemplate.Execute(&body, page); err != nil {
+		logger.Debug(fmt.Sprintf("Install page render failed: %v", err))
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	setInstallHeaders(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
+	_, _ = w.Write(body.Bytes())
+}
+
+func serveInstallAsset(w http.ResponseWriter, r *http.Request, data []byte, contentType string) {
+	setInstallHeaders(w)
+	w.Header().Set("Content-Type", contentType)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 
 func getLocalIP() string {

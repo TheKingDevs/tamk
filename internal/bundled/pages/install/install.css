@@ -1,0 +1,255 @@
+/* tamk install page: light/dark surfaces follow the system, with a
+   manual override from the toggle (data-theme on <html>). Palette is
+   the notify template family: deep teal on neutral green-gray. */
+:root {
+  --bg: #f6f7f8;
+  --surface: #ffffff;
+  --surface-tint: #e7f1ef;
+  --text: #17201e;
+  --text-secondary: #54645f;
+  --accent: #0f766e;
+  --accent-strong: #0b5f58;
+  --on-accent: #ffffff;
+  --outline: #dee5e2;
+  --android: #3ddc84;
+  --shadow: 0 1px 2px rgb(23 32 30 / 0.05), 0 12px 32px rgb(23 32 30 / 0.08);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #101514;
+    --surface: #1a201e;
+    --surface-tint: #17302b;
+    --text: #edf3f1;
+    --text-secondary: #b4c2be;
+    --accent: #2dd4bf;
+    --accent-strong: #5eead4;
+    --on-accent: #06231f;
+    --outline: #2b3532;
+    --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 32px rgb(0 0 0 / 0.35);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #101514;
+  --surface: #1a201e;
+  --surface-tint: #17302b;
+  --text: #edf3f1;
+  --text-secondary: #b4c2be;
+  --accent: #2dd4bf;
+  --accent-strong: #5eead4;
+  --on-accent: #06231f;
+  --outline: #2b3532;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 32px rgb(0 0 0 / 0.35);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  line-height: 1.55;
+}
+.page {
+  max-width: 35rem;
+  margin: 0 auto;
+  padding: max(1.25rem, env(safe-area-inset-top)) 1.25rem max(2rem, env(safe-area-inset-bottom));
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.25rem 0 1.5rem;
+}
+.brand {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.brand-mark {
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 0.28rem;
+  background: var(--accent);
+  box-shadow: inset 0 0 0 2px var(--bg);
+  outline: 2px solid var(--android);
+  outline-offset: -2px;
+}
+.brand-dot { color: var(--accent); margin-left: -0.5rem; }
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--outline);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.theme-toggle:hover { color: var(--text); border-color: var(--accent); }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--outline);
+  border-radius: 1.25rem;
+  box-shadow: var(--shadow);
+  padding: clamp(1.5rem, 6vw, 2.5rem);
+  text-align: center;
+}
+.app-mark {
+  width: 4.5rem;
+  height: 4.5rem;
+  margin: 0 auto 1.25rem;
+  display: grid;
+  place-items: center;
+  border-radius: 1.125rem;
+  background: var(--surface-tint);
+  color: var(--accent);
+}
+.eyebrow {
+  margin: 0 0 0.35rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 7vw, 2.25rem);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.file-name {
+  margin: 0.5rem 0 0;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.meta {
+  display: flex;
+  justify-content: center;
+  gap: clamp(1.25rem, 8vw, 3rem);
+  margin: 1.75rem 0;
+  padding: 1.125rem 0;
+  border-top: 1px solid var(--outline);
+  border-bottom: 1px solid var(--outline);
+}
+.meta dt {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.meta dd {
+  margin: 0.2rem 0 0;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.download {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  min-height: 3.5rem;
+  padding: 0.9rem 1.5rem;
+  border-radius: 0.875rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 1.0625rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+.download:hover { background: var(--accent-strong); }
+.download:active { transform: scale(0.99); }
+.download.is-downloading { background: var(--accent-strong); }
+.status {
+  margin: 1rem 0 0;
+  font-size: 0.9375rem;
+  color: var(--text-secondary);
+  min-height: 2.9em;
+}
+.status strong { color: var(--text); }
+
+.steps { padding: 2rem 0.25rem 0; }
+.steps h2 {
+  margin: 0 0 1rem;
+  font-size: 1.1875rem;
+  letter-spacing: -0.01em;
+}
+.steps ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  display: grid;
+  gap: 1rem;
+}
+.steps li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 2.75rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.steps li strong { color: var(--text); }
+.steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0.05rem;
+  width: 1.875rem;
+  height: 1.875rem;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-tint);
+  color: var(--accent);
+  font-size: 0.875rem;
+  font-weight: 750;
+}
+.note {
+  margin: 1.5rem 0 0;
+  padding: 1rem 1.125rem;
+  border: 1px solid var(--outline);
+  border-left: 3px solid var(--android);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  font-size: 0.9375rem;
+  color: var(--text-secondary);
+}
+footer {
+  padding-top: 2rem;
+  text-align: center;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+footer p { margin: 0; }
+
+:focus-visible {
+  outline: 3px solid var(--android);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .download { transition: none; }
+  .download:active { transform: none; }
+}
