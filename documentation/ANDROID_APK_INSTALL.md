@@ -42,10 +42,10 @@ histórico do shell e na lista de processos):
 tamk device pair [IP]:[Porta_do_Pareamento]
 
 # Conectar (IP e porta principal da tela de Depuração Wi-Fi; a porta difere)
-tamk device connect [IP]:[Porta_Principal]
+tamk device --connect [IP]:[Porta_Principal]
 
 # Verificar se a conexão foi estabelecida
-tamk device list
+tamk device --list
 ```
 
 Deve aparecer seu dispositivo na lista, pronto (`device`). A
