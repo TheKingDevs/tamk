@@ -99,25 +99,28 @@ func TestOldPasswordShorthandGetsMigrationNote(t *testing.T) {
 	}
 }
 
-// Inside the shell, -p means project too; --password and --debug
-// keep working for build, and unknown arguments are named.
-func TestParseShellProjectFlag(t *testing.T) {
-	project, pwd, debug, err := parseShellProjectFlag(
-		[]string{"-p", "teste01", "--debug"}, true, false)
-	if err != nil || project != "teste01" || !debug {
-		t.Errorf("build -p teste01 --debug = %q %q %v %v", project, pwd, debug, err)
+// Inside the shell, commands are the CLI commands themselves:
+// -p means project, --password/--debug belong to build, --no-ws
+// to dev, and unknown flags are named in the CLI error format.
+func TestShellProjectFlagParity(t *testing.T) {
+	s := &shellState{cwd: t.TempDir()}
+	if err := s.exec("build --bogus"); err == nil ||
+		!strings.Contains(err.Error(), "unknown flag --bogus") {
+		t.Errorf("shell build --bogus error = %v", err)
 	}
-	project, _, _, err = parseShellProjectFlag([]string{"--project=teste02"}, false, false)
-	if err != nil || project != "teste02" {
-		t.Errorf("--project=teste02 = %q, %v", project, err)
+	if err := s.exec("build -p"); err == nil ||
+		!strings.Contains(err.Error(), "needs a value") {
+		t.Errorf("shell build -p error = %v", err)
 	}
-	if _, _, _, err := parseShellProjectFlag([]string{"-p"}, true, false); err == nil ||
-		!strings.Contains(err.Error(), "needs a project folder") {
-		t.Errorf("bare -p error = %v", err)
+	if err := s.exec("build --no-ws"); err == nil ||
+		!strings.Contains(err.Error(), "unknown flag --no-ws") {
+		t.Errorf("shell build --no-ws error = %v", err)
 	}
-	if _, _, _, err := parseShellProjectFlag([]string{"--bogus"}, true, false); err == nil ||
-		!strings.Contains(err.Error(), "unknown argument") {
-		t.Errorf("unknown argument error = %v", err)
+	// dev accepts --no-ws: outside a project it then fails on the
+	// project lookup, not on the flag.
+	if err := s.exec("dev --no-ws"); err == nil ||
+		strings.Contains(err.Error(), "unknown flag") {
+		t.Errorf("shell dev --no-ws error = %v", err)
 	}
 }
 
@@ -178,16 +181,5 @@ func TestResolveProjectDirBareNameNotFoundSuggestsPath(t *testing.T) {
 	writeProjectFolder(t, filepath.Join(home, "projects", "kotlin"), "notify")
 	if _, err := resolveProjectDir("kotlin/notify", home); err == nil {
 		t.Error("path with separators resolved through the roots search, want literal failure")
-	}
-}
-
-// dev accepts --no-ws in the shell, build does not.
-func TestParseShellDevNoWS(t *testing.T) {
-	_, _, noWS, err := parseShellProjectFlag([]string{"--no-ws"}, false, true)
-	if err != nil || !noWS {
-		t.Errorf("dev --no-ws = %v, %v", noWS, err)
-	}
-	if _, _, _, err := parseShellProjectFlag([]string{"--no-ws"}, true, false); err == nil {
-		t.Error("build --no-ws accepted, want unknown argument")
 	}
 }

@@ -241,11 +241,11 @@ func RecommendedDeviceMethod(platform DevicePlatform, purpose DevicePurpose) Dev
 func methodCommand(method DeviceMethod, purpose DevicePurpose) string {
 	switch method {
 	case MethodUSB:
-		return "plug the phone in with USB debugging on, then 'tamk device connect --method usb'"
+		return "plug the phone in with USB debugging on, then 'tamk device --connect --method usb'"
 	case MethodWiFi:
 		return "'tamk device --connect' for the guided flow (pairing address and code first, then the connect address), or 'tamk device pair <host:port>' once and 'tamk device --connect <host:port>' with the connect address"
 	case MethodEmulator:
-		return "start the emulator, then 'tamk device connect --method emulator'"
+		return "start the emulator, then 'tamk device --connect --method emulator'"
 	case MethodLAN:
 		return "'tamk install' and scan the QR code with the phone"
 	case MethodLocal:
@@ -490,7 +490,7 @@ func (d DeviceInfo) StateHint() string {
 	case "disconnected":
 		return "known device, not connected now: reconnect it with 'tamk device --connect <host:port>' (Wi-Fi ports change when wireless debugging restarts), or remove it with 'tamk device --remove <id>'"
 	case "connecting", "authorizing":
-		return "still connecting; wait a moment and check 'tamk device list' again"
+		return "still connecting; wait a moment and check 'tamk device --list' again"
 	default:
 		return "not ready (state: " + d.State + "); check the phone and retry"
 	}

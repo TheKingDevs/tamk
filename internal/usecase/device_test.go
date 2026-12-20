@@ -339,10 +339,14 @@ func TestConnectWiFiRetriesThenSucceeds(t *testing.T) {
 	if connects != 3 {
 		t.Errorf("connect calls = %d, want 3 (bounded retry)", connects)
 	}
-	for _, want := range []string{"Attempt 1 of 3", "refused", "Retrying", "attempt 3 of 3"} {
+	for _, want := range []string{"Attempt 1 of 3", "refused", "Retrying", "attempt 3 of 3", "Attempt 2 of 3 failed too"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output %q missing %q", out.String(), want)
 		}
+	}
+	// The long reason prints once, not once per attempt.
+	if got := strings.Count(out.String(), "wireless debugging is off"); got != 1 {
+		t.Errorf("long retry reason printed %d times, want 1:\n%s", got, out.String())
 	}
 	// Remembered for logs/install, without any code.
 	selected, ok := uc.Selected()
@@ -394,6 +398,11 @@ func TestConnectWiFiInvalidHostBoundedRetry(t *testing.T) {
 	if !strings.Contains(out.String(), "Attempt 1 of 2") ||
 		!strings.Contains(out.String(), "Retrying") {
 		t.Errorf("retry not shown: %q", out.String())
+	}
+	// The final error carries the checklist without repeating the
+	// reason the attempt line already showed.
+	if got := strings.Count(out.String()+err.Error(), "did not accept the connection"); got != 1 {
+		t.Errorf("long retry reason printed %d times across output+error, want 1", got)
 	}
 	if _, ok := uc.Selected(); ok {
 		t.Error("failed connect must not be remembered")

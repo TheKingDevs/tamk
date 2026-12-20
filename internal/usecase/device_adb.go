@@ -229,7 +229,7 @@ func (uc *DeviceUseCase) list(ctx context.Context, adb string) ([]DeviceInfo, er
 	defer cancel()
 	out, err := uc.adbOutput(ctx, adb, "", "devices", "-l")
 	if err != nil {
-		return nil, fmt.Errorf("could not list devices: adb did not answer. Check that no other adb version is fighting over the connection, then run 'tamk device list' again%s", verboseDetail(out))
+		return nil, fmt.Errorf("could not list devices: adb did not answer. Check that no other adb version is fighting over the connection, then run 'tamk device --list' again%s", verboseDetail(out))
 	}
 	devices := ParseADBDevices(out)
 	if selected, ok := uc.Selected(); ok {
@@ -323,7 +323,7 @@ func pairFailureReason(out string, runErr error) string {
 
 // --- connecting ------------------------------------------------------
 
-// ConnectOptions is one `tamk device connect` invocation.
+// ConnectOptions is one `tamk device --connect` invocation.
 type ConnectOptions struct {
 	// Method may be empty: it is inferred from the target
 	// (host:port is wifi, emulator-* is emulator, a serial is usb).
@@ -372,7 +372,7 @@ func (uc *DeviceUseCase) Connect(ctx context.Context, opts ConnectOptions) (Devi
 		method = inferMethod(opts.Target)
 	}
 	if method == "" {
-		return DeviceInfo{}, fmt.Errorf("which device? Run 'tamk device --connect' for the guided Wi-Fi flow, pass a Wi-Fi address ('tamk device --connect 192.168.0.10:37123'), a known id from 'tamk device --list', or a method ('tamk device connect --method usb'). Recommended on %s: %s. Run 'tamk device methods' for every method on this system",
+		return DeviceInfo{}, fmt.Errorf("which device? Run 'tamk device --connect' for the guided Wi-Fi flow, pass a Wi-Fi address ('tamk device --connect 192.168.0.10:37123'), a known id from 'tamk device --list', or a method ('tamk device --connect --method usb'). Recommended on %s: %s. Run 'tamk device methods' for every method on this system",
 			uc.platform.Label(), RecommendedDeviceMethod(uc.platform, PurposeConnect).Label())
 	}
 	if err := uc.CheckMethod(method, PurposeConnect); err != nil {
@@ -492,7 +492,12 @@ func (uc *DeviceUseCase) connectWiFi(ctx context.Context, adb string, opts Conne
 		return DeviceInfo{}, pairingPortError(endpoint)
 	}
 
-	var lastReason string
+	// The full reason prints once, on the first failure. Later
+	// attempts are one short line each (a changed reason prints
+	// in full again), and the final error carries the checklist
+	// without repeating a reason already shown: three copies of
+	// the same long explanation help nobody.
+	var lastReason, shownReason string
 	wait := uc.backoff
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt > 1 {
@@ -519,11 +524,20 @@ func (uc *DeviceUseCase) connectWiFi(ctx context.Context, adb string, opts Conne
 			lastReason = connectFailureReason(endpoint, out, runErr)
 		}
 		if attempt < attempts {
-			fmt.Fprintf(opts.Out, "Attempt %d of %d could not connect to %s: %s.\n", attempt, attempts, endpoint, lastReason)
+			if lastReason != shownReason {
+				fmt.Fprintf(opts.Out, "Attempt %d of %d could not connect to %s: %s.\n", attempt, attempts, endpoint, lastReason)
+				shownReason = lastReason
+			} else {
+				fmt.Fprintf(opts.Out, "Attempt %d of %d failed too.\n", attempt, attempts)
+			}
 		}
 	}
-	return DeviceInfo{}, fmt.Errorf("could not connect to %s after %d attempt(s): %s.\nCheck, in order: the phone is on a Wi-Fi network reachable from here (the same network, or this same phone in Termux); wireless debugging is on (Settings > Developer options > Wireless debugging); the address is the connect address on that screen, not the pairing address (the ports differ); and this device was paired once ('tamk device pair <pairing-host:port>'). Android older than 11 has no pairing: its adb-over-TCP endpoint connects directly once enabled over USB.%s",
-		endpoint, attempts, lastReason, "")
+	reason := ""
+	if lastReason != shownReason {
+		reason = ": " + lastReason
+	}
+	return DeviceInfo{}, fmt.Errorf("could not connect to %s after %d attempt(s)%s.\nCheck, in order: the phone is on a Wi-Fi network reachable from here (the same network, or this same phone in Termux); wireless debugging is on (Settings > Developer options > Wireless debugging); the address is the connect address on that screen, not the pairing address (the ports differ); and this device was paired once ('tamk device pair <pairing-host:port>'). Android older than 11 has no pairing: its adb-over-TCP endpoint connects directly once enabled over USB",
+		endpoint, attempts, reason)
 }
 
 func connectSucceeded(out string) bool {
@@ -592,7 +606,7 @@ func (uc *DeviceUseCase) connectAttached(ctx context.Context, adb string, method
 		// instead of pretending it is absent.
 		for _, d := range devices {
 			if d.Serial == target {
-				return DeviceInfo{}, fmt.Errorf("%s is a %s device, not %s; connect it with 'tamk device connect %s'%s",
+				return DeviceInfo{}, fmt.Errorf("%s is a %s device, not %s; connect it with 'tamk device --connect %s'%s",
 					target, d.Kind, method, target, stateSuffix(d))
 			}
 		}
@@ -608,7 +622,7 @@ func (uc *DeviceUseCase) connectAttached(ctx context.Context, adb string, method
 		if len(ready) == 1 {
 			return ready[0], nil
 		}
-		return DeviceInfo{}, fmt.Errorf("more than one %s device is connected (%s); pick one: 'tamk device connect <serial>', or remember it with 'tamk device use <serial>'",
+		return DeviceInfo{}, fmt.Errorf("more than one %s device is connected (%s); pick one: 'tamk device --connect <serial>', or remember it with 'tamk device use <serial>'",
 			method, deviceListText(matches))
 	default:
 		return DeviceInfo{}, uc.noAttachedError(method)
@@ -634,10 +648,10 @@ func filterReady(devices []DeviceInfo) []DeviceInfo {
 
 func (uc *DeviceUseCase) noAttachedError(method DeviceMethod) error {
 	if method == MethodEmulator {
-		return fmt.Errorf("no emulator is running: start one, wait for Android to boot, then 'tamk device connect --method emulator'. Without an emulator, connect a phone instead: %s. Recommended on %s: %s",
+		return fmt.Errorf("no emulator is running: start one, wait for Android to boot, then 'tamk device --connect --method emulator'. Without an emulator, connect a phone instead: %s. Recommended on %s: %s",
 			methodCommand(MethodWiFi, PurposeConnect), uc.platform.Label(), RecommendedDeviceMethod(uc.platform, PurposeConnect).Label())
 	}
-	return fmt.Errorf("no USB device is connected: plug the phone in, turn on USB debugging (Settings > Developer options), unlock it and accept the prompt, then 'tamk device connect --method usb'. Check the cable and port if it still does not appear in 'tamk device list'. Without a cable, use Wi-Fi: %s",
+	return fmt.Errorf("no USB device is connected: plug the phone in, turn on USB debugging (Settings > Developer options), unlock it and accept the prompt, then 'tamk device --connect --method usb'. Check the cable and port if it still does not appear in 'tamk device --list'. Without a cable, use Wi-Fi: %s",
 		methodCommand(MethodWiFi, PurposeConnect))
 }
 
@@ -692,7 +706,7 @@ func (uc *DeviceUseCase) Disconnect(ctx context.Context, target string, all bool
 	}
 	out, runErr := uc.adbOutput(ctx, adb, "", "disconnect", target)
 	if runErr != nil && !strings.Contains(out, "disconnected") {
-		return fmt.Errorf("could not disconnect %s: it may already be disconnected (check 'tamk device list')%s", target, verboseDetail(out))
+		return fmt.Errorf("could not disconnect %s: it may already be disconnected (check 'tamk device --list')%s", target, verboseDetail(out))
 	}
 	if selected, ok := uc.Selected(); ok && selected == target {
 		_ = uc.ClearSelection()
@@ -770,7 +784,7 @@ func (uc *DeviceUseCase) Resolve(ctx context.Context, target string, method Devi
 			}
 			return dev.Serial, nil
 		}
-		return "", fmt.Errorf("no Wi-Fi device address given and none remembered: connect once with 'tamk device connect <host:port>' (pairing first if needed), then this command reuses it")
+		return "", fmt.Errorf("no Wi-Fi device address given and none remembered: connect once with 'tamk device --connect <host:port>' (pairing first if needed), then this command reuses it")
 	}
 
 	if selected, ok := uc.Selected(); ok {
@@ -825,14 +839,14 @@ func (e *NoDeviceError) Error() string {
 			adbHint = " (needs the android-tools package for adb in Termux: 'pkg install android-tools')"
 		}
 		return fmt.Sprintf("no device is connected to show logs for %s, and Android does not let this process read another app's logs directly: logcat is isolated by uid, so Termux only sees its own logs, and scoped storage blocks the app's log file too.\n", target) +
-			"The path that works on this same phone is wireless debugging: Settings > Developer options > Wireless debugging, pair once with 'tamk device pair <host:port>', then 'tamk device connect <host:port>' with the connect address shown there" + adbHint + ". After that, 'tamk logs' reuses the connection.\n" +
+			"The path that works on this same phone is wireless debugging: Settings > Developer options > Wireless debugging, pair once with 'tamk device pair <host:port>', then 'tamk device --connect <host:port>' with the connect address shown there" + adbHint + ". After that, 'tamk logs' reuses the connection.\n" +
 			"From a computer or emulator, connect USB or start the emulator and retry"
 	}
 	seen := ""
 	if len(e.Devices) > 0 {
 		seen = fmt.Sprintf(" adb sees %s, none ready.", deviceListText(e.Devices))
 	}
-	return fmt.Sprintf("no device or emulator is connected and ready to show logs for %s.%s Connect the phone by USB with USB debugging on ('tamk device connect --method usb'), start an emulator, or use Wi-Fi ('tamk device connect <host:port>' after pairing wireless debugging on the phone). 'tamk device list' shows the real state of each device",
+	return fmt.Sprintf("no device or emulator is connected and ready to show logs for %s.%s Connect the phone by USB with USB debugging on ('tamk device --connect --method usb'), start an emulator, or use Wi-Fi ('tamk device --connect <host:port>' after pairing wireless debugging on the phone). 'tamk device --list' shows the real state of each device",
 		target, seen)
 }
 
@@ -877,7 +891,7 @@ func installFailureReason(out string, runErr error) string {
 	case strings.Contains(out, "Can't find service: package") || strings.Contains(out, "Failure calling service package"):
 		return "the device is still booting (its package service is not up yet); wait for Android to finish starting, then retry"
 	case strings.Contains(out, "device offline") || strings.Contains(out, "device not found"):
-		return "the device disconnected during the install; reconnect it ('tamk device list' shows the state) and retry"
+		return "the device disconnected during the install; reconnect it ('tamk device --list' shows the state) and retry"
 	case runErr != nil && strings.TrimSpace(out) == "":
 		return "adb could not complete the install"
 	default:
@@ -901,7 +915,7 @@ func installFailureCode(out string) string {
 	return rest[:end]
 }
 
-// DeviceStatus is everything `tamk device status` reports.
+// DeviceStatus is everything plain `tamk device` reports.
 type DeviceStatus struct {
 	Platform    DevicePlatform
 	ADBFound    bool

@@ -46,7 +46,7 @@ wizard offer, with the default app name, the project type each one
 implies and what it generates. Template names ignore case, so
 weblab, WEBLAB and webLab select the same template; the spelling
 shown here is the one recorded in tamk.config.`,
-		Args: cobra.NoArgs,
+		Args: noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, err := fmt.Fprint(cmd.OutOrStdout(), renderTemplateList(termWidth()))
 			return err

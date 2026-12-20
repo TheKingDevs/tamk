@@ -72,7 +72,7 @@ exits. Secrets are redacted from shown lines in either mode.
 external files directory) instead of logcat, which survives the
 logcat buffer. On the same phone in Termux, Android does not let
 one app read another's logs: pair wireless debugging once
-('tamk device pair <host:port>'), connect ('tamk device connect
+('tamk device pair <host:port>'), connect ('tamk device --connect
 <host:port>'), and plain 'tamk logs' reuses that connection.
 
 --device takes a known-device id (from 'tamk device --list'), a
@@ -83,7 +83,7 @@ else the only ready one. --method pins how the device is reached
 method that cannot log on this system (for example lan, which is
 install-only) says so and names the recommended one. Details in
 documentation/APP_LOGS.md and documentation/DEVICE_CONNECTION.md.`,
-		Args: cobra.NoArgs,
+		Args: logsArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			minLevel, err := usecase.ParseLogLevel(level)
 			if err != nil {

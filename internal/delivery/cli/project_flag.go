@@ -77,16 +77,6 @@ func resolveProjectDir(value, base string) (string, error) {
 	return path, nil
 }
 
-// flagErrorWithMigration adds the -p migration note to flag parse
-// errors about the old password shorthand, wherever they surface
-// (before the subcommand, or on a command that never took -p).
-func flagErrorWithMigration(err error) error {
-	if strings.Contains(err.Error(), "shorthand flag: 'p'") {
-		return fmt.Errorf("%w\n%s", err, projectFlagMigrationNote)
-	}
-	return err
-}
-
 // isBareProjectName reports whether value is a plain folder name:
 // no separators, no home shortcut, not "." or "..".
 func isBareProjectName(value string) bool {
