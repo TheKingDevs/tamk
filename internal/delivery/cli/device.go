@@ -12,7 +12,6 @@ import (
 
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/usecase"
-	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
 // tamk device: connect the phone or emulator tamk installs to and
@@ -183,44 +182,7 @@ exist on this system says so and names the one to use instead.`,
 func runDeviceStatus(cmd *cobra.Command, uc *usecase.DeviceUseCase) error {
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	status := uc.Status(ctx)
-	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "System: %s\n", status.Platform.Label())
-	fmt.Fprintf(out, "Recommended method here: %s\n", status.Recommended.Label())
-	if !status.ADBFound {
-		fmt.Fprintln(out, "adb: not found")
-		fmt.Fprintf(out, "  %s.\n", capitalize(uc.ADBInstallGuidance()))
-		fmt.Fprintln(out, "  Installing still works without adb: 'tamk install' serves the QR page on the local network.")
-		if len(status.Devices) > 0 {
-			fmt.Fprintln(out, "Known devices (state unverified without adb):")
-			renderDeviceRows(out, status.Devices)
-		}
-	} else {
-		fmt.Fprintln(out, "adb: found")
-		if logger.Verbose() && status.ADBPath != "" {
-			fmt.Fprintf(out, "  path: %s\n", status.ADBPath)
-			if status.ADBVersion != "" {
-				fmt.Fprintf(out, "  %s\n", status.ADBVersion)
-			}
-		}
-		if status.ListError != nil {
-			fmt.Fprintf(out, "Devices: could not list (%v)\n", status.ListError)
-		} else {
-			renderDeviceList(out, status.Devices, uc.Platform())
-		}
-	}
-	if status.Selected != "" {
-		label := status.Selected
-		for _, d := range status.Devices {
-			if d.Serial == status.Selected && d.ID != "" {
-				label = fmt.Sprintf("%s (id %s)", d.Serial, d.ID)
-			}
-		}
-		fmt.Fprintf(out, "Remembered device: %s ('tamk logs' and 'tamk install --adb' use it; 'tamk device use --clear' forgets the default, 'tamk device --remove <id>' forgets the device)\n", label)
-	} else {
-		fmt.Fprintln(out, "Remembered device: none (connect once and tamk remembers it)")
-	}
-	fmt.Fprintln(out, "All methods on every system: 'tamk device methods'")
+	renderDeviceOverview(cmd.OutOrStdout(), uc.Status(ctx), uc.ADBInstallGuidance(), termWidth())
 	return nil
 }
 
@@ -266,58 +228,8 @@ func runDeviceList(cmd *cobra.Command, uc *usecase.DeviceUseCase) error {
 		fmt.Fprintln(out, "adb was not found, so states below are unverified (shown as disconnected).")
 		fmt.Fprintf(out, "  %s.\n", capitalize(uc.ADBInstallGuidance()))
 	}
-	renderDeviceList(out, devices, uc.Platform())
+	renderDeviceList(out, devices, uc.Platform(), termWidth(), true)
 	return nil
-}
-
-// deviceStateLabel is the state as the user reads it: adb's raw
-// "device" state is "ready" everywhere else in tamk.
-func deviceStateLabel(d usecase.DeviceInfo) string {
-	if d.Ready() {
-		return "ready"
-	}
-	return d.State
-}
-
-// renderDeviceList prints the known devices: id, serial/address,
-// method, real state, model, and what to do when not ready.
-func renderDeviceList(out io.Writer, devices []usecase.DeviceInfo, platform usecase.DevicePlatform) {
-	if len(devices) == 0 {
-		fmt.Fprintln(out, "Devices: none known or connected")
-		fmt.Fprintf(out, "  Recommended on %s: %s.\n", platform.Label(),
-			usecase.RecommendedDeviceMethod(platform, usecase.PurposeConnect).Label())
-		if platform == usecase.PlatformTermux {
-			fmt.Fprintln(out, "  Connect this same phone over Wi-Fi: 'tamk device --connect' walks through pairing and connecting.")
-		} else {
-			fmt.Fprintln(out, "  Connect by USB ('tamk device --connect --method usb'), start an emulator, or use Wi-Fi ('tamk device --connect' for the guided flow).")
-		}
-		return
-	}
-	fmt.Fprintln(out, "Devices:")
-	renderDeviceRows(out, devices)
-	fmt.Fprintln(out, "  Use an id anywhere a device is asked for: 'tamk install --device <id>', 'tamk logs --device <id>', 'tamk device --remove <id>'.")
-	fmt.Fprintln(out, "  (* = remembered default for 'tamk logs' and 'tamk install --adb')")
-}
-
-func renderDeviceRows(out io.Writer, devices []usecase.DeviceInfo) {
-	for _, d := range devices {
-		marker := " "
-		if d.Selected {
-			marker = "*"
-		}
-		id := d.ID
-		if id == "" {
-			id = "-"
-		}
-		line := fmt.Sprintf("  %s %-4s %-28s %-9s %s", marker, id, d.Serial, d.Kind, deviceStateLabel(d))
-		if d.Model != "" {
-			line += "  " + d.Model
-		}
-		fmt.Fprintln(out, line)
-		if !d.Ready() {
-			fmt.Fprintf(out, "      %s\n", d.StateHint())
-		}
-	}
 }
 
 func newDeviceMethodsCmd(uc *usecase.DeviceUseCase) *cobra.Command {
@@ -331,47 +243,7 @@ Installing has one extra path everywhere: the local-network QR
 page ('tamk install'), which needs no connection.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			out := cmd.OutOrStdout()
-			current := uc.Platform()
-			fmt.Fprintf(out, "Connection methods by system (you are on %s):\n\n", current.Label())
-			header := fmt.Sprintf("  %-10s", "method")
-			for _, platform := range usecase.DevicePlatforms {
-				header += fmt.Sprintf(" %-19s", platform.Label())
-			}
-			fmt.Fprintln(out, header)
-			for _, method := range usecase.DeviceMethods {
-				row := fmt.Sprintf("  %-10s", method)
-				for _, platform := range usecase.DevicePlatforms {
-					cell := "no"
-					if usecase.DeviceMethodSupport(platform, method, usecase.PurposeConnect).Supported {
-						cell = "yes"
-					} else if method == usecase.MethodLocal && platform == usecase.PlatformTermux {
-						cell = "install/logs file"
-					} else if usecase.DeviceMethodSupport(platform, method, usecase.PurposeInstall).Supported {
-						// lan everywhere and local in Termux
-						// install without a connection; calling
-						// that a plain "no" would hide the path.
-						cell = "install only"
-					}
-					if usecase.RecommendedDeviceMethod(platform, usecase.PurposeConnect) == method {
-						cell += " (recommended)"
-					}
-					row += fmt.Sprintf(" %-19s", cell)
-				}
-				fmt.Fprintln(out, row)
-			}
-			fmt.Fprintln(out)
-			for _, method := range usecase.DeviceMethods {
-				fmt.Fprintf(out, "  %-10s %s\n", method, method.Label())
-			}
-			fmt.Fprintln(out)
-			fmt.Fprintln(out, "Notes:")
-			fmt.Fprintln(out, "  - lan and local install without a connection ('tamk install' QR page; local opens it on the same phone in Termux). Neither can show logs: logs need usb, wifi, emulator, or the app's log file (--method local --source file).")
-			fmt.Fprintln(out, "  - wifi pairs once on Android 11+ (wireless debugging); the pairing port and the connect port differ.")
-			fmt.Fprintf(out, "  - Recommended on %s: connect/logs by %s, install by %s.\n",
-				current.Label(),
-				usecase.RecommendedDeviceMethod(current, usecase.PurposeConnect),
-				usecase.RecommendedDeviceMethod(current, usecase.PurposeInstall))
+			renderDeviceMethods(cmd.OutOrStdout(), uc.Platform(), termWidth())
 			return nil
 		},
 	}
@@ -590,8 +462,8 @@ func askEndpoint(out io.Writer, question string) (string, error) {
 		}
 		endpoint, err := usecase.ParseDeviceEndpoint(answer)
 		if err != nil {
-			fmt.Fprintf(out, "  %s\n", capitalize(err.Error()))
-			fmt.Fprintln(out, "  Try again, copying the address exactly as the phone shows it.")
+			printWrapped(out, capitalize(err.Error()), termWidth(), "  ")
+			printWrapped(out, "Try again, copying the address exactly as the phone shows it.", termWidth(), "  ")
 			continue
 		}
 		return endpoint, nil
@@ -754,16 +626,29 @@ func runDeviceRemove(cmd *cobra.Command, uc *usecase.DeviceUseCase, target strin
 }
 
 // askPairingCode reads the code masked, like a password, and
-// validates its shape without ever echoing it.
+// validates its shape without ever echoing it. A mistyped code
+// (letter, space, wrong length) is explained and asked again on
+// the spot: it never reaches adb, so no pairing attempt is spent
+// on it. An empty answer cancels.
 func askPairingCode() (string, error) {
-	code, err := askSecret("Pairing code (6 digits from the phone):")
-	if err != nil {
-		if err == errPromptCanceled {
-			return "", fmt.Errorf("pairing canceled")
+	for {
+		code, err := askSecret("Pairing code (6 digits from the phone):")
+		if err != nil {
+			if err == errPromptCanceled {
+				return "", fmt.Errorf("pairing canceled")
+			}
+			return "", fmt.Errorf("pairing code required: enter the 6-digit code from the phone at the prompt")
 		}
-		return "", fmt.Errorf("pairing code required: enter the 6-digit code from the phone at the prompt")
+		if code == "" {
+			return "", fmt.Errorf("pairing canceled: no code given")
+		}
+		valid, err := usecase.ValidatePairingCode(code)
+		if err != nil {
+			printWrapped(os.Stdout, capitalize(err.Error()), termWidth(), "  ")
+			continue
+		}
+		return valid, nil
 	}
-	return usecase.ValidatePairingCode(code)
 }
 
 func newDeviceDisconnectCmd(uc *usecase.DeviceUseCase) *cobra.Command {

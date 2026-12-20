@@ -90,6 +90,14 @@ func TestParseDeviceEndpoint(t *testing.T) {
 		"user@192.168.0.10:37123", "192.168.0.999:37123",
 		"0.0.0.0:37123", "bad_host:37123", "-bad:37123",
 		"192.168.0.10:37123 extra", "fe80::1:37123",
+		// Real mistypes from the phone: a part over 255, and a
+		// letter inside what is meant as an IP address. An IP is
+		// only numbers and dots; the letter form must not pass
+		// as a hostname and advance the flow.
+		"192.168.1182.18:30207", "192.1y81.18:28189",
+		"192.168.1a.18:28189", "192.168.1.18x:28189",
+		"phone.123:37123", "192.168.0.10:+37123",
+		"192.168.0.10:-1", "192.168.0.10:37a23",
 	}
 	for _, in := range invalid {
 		if got, err := ParseDeviceEndpoint(in); err == nil {
@@ -102,10 +110,7 @@ func TestValidatePairingCode(t *testing.T) {
 	if got, err := ValidatePairingCode("123456"); err != nil || got != "123456" {
 		t.Errorf("valid code = %q, %v", got, err)
 	}
-	if got, err := ValidatePairingCode("123 456"); err != nil || got != "123456" {
-		t.Errorf("spaced code = %q, %v", got, err)
-	}
-	for _, bad := range []string{"", "12345", "1234567", "12a456", "abcdef"} {
+	for _, bad := range []string{"", "12345", "1234567", "12a456", "abcdef", "123 456", " 123456", "123456 ", "12 3456"} {
 		_, err := ValidatePairingCode(bad)
 		if err == nil {
 			t.Errorf("ValidatePairingCode(%q) succeeded, want error", bad)

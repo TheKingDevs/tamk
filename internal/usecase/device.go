@@ -320,10 +320,16 @@ func ParseDeviceEndpoint(s string) (string, error) {
 		}
 		return "", fmt.Errorf("invalid address %q: use host:port, for example 192.168.0.10:37123", s)
 	}
+	// The port is digits only: no sign, letter or space may ride
+	// along into adb, and the normalized form drops leading zeros.
+	if !isAllDigits(portText) {
+		return "", fmt.Errorf("invalid port in %q: the port after the colon is digits only, a number between 1 and 65535, as shown on the phone", s)
+	}
 	port, err := strconv.Atoi(portText)
 	if err != nil || port < 1 || port > 65535 {
 		return "", fmt.Errorf("invalid port in %q: the port after the colon is a number between 1 and 65535, as shown on the phone", s)
 	}
+	portText = strconv.Itoa(port)
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if host == "" {
 		return "", fmt.Errorf("invalid address %q: the host before the port is empty; use the phone's IP address, for example 192.168.0.10:37123", s)
@@ -334,11 +340,25 @@ func ParseDeviceEndpoint(s string) (string, error) {
 		}
 		return net.JoinHostPort(ip.String(), portText), nil
 	}
-	// A dotted all-numeric host is a mistyped IPv4 address, not a
-	// hostname: name the exact problem (wrong part count, a part
-	// over 255, a leading zero) instead of letting it reach adb.
-	if strings.Contains(host, ".") && isAllNumericLabels(host) {
+	// A host that starts with a digit and contains a dot is meant
+	// as an IP address, and an IP address is only numbers and
+	// dots: a letter anywhere in it (192.1y81.18) is a typo, not
+	// a hostname, and is refused here instead of advancing the
+	// flow to the pairing code. A dotted all-numeric host is the
+	// same case with the exact problem named (wrong part count,
+	// a part over 255, a leading zero).
+	if strings.Contains(host, ".") && host[0] >= '0' && host[0] <= '9' {
+		for _, r := range host {
+			if (r < '0' || r > '9') && r != '.' {
+				return "", fmt.Errorf("invalid IP address in %q: an IP address is only numbers and dots, but %q contains %q; copy the address exactly as the phone shows it, for example 192.168.1.154", s, host, string(r))
+			}
+		}
 		return "", invalidIPv4Error(s, host)
+	}
+	// A hostname never ends in an all-numeric label either, so
+	// phone.123 is a mistyped address, not a name to resolve.
+	if labels := strings.Split(host, "."); len(labels) > 1 && isAllDigits(labels[len(labels)-1]) {
+		return "", fmt.Errorf("invalid host in %q: %q ends in a number, so it reads as a mistyped IP address; use the phone's IP address (four numbers separated by dots, for example 192.168.0.10) or a hostname ending in letters, for example phone.local", s, host)
 	}
 	if !validHostname(host) {
 		return "", fmt.Errorf("invalid host in %q: use the phone's IP address (four numbers separated by dots, for example 192.168.0.10) or a plain hostname with letters, digits and hyphens", s)
@@ -377,8 +397,9 @@ func looksLikeEndpoint(target string) bool {
 	if strings.Contains(target, ":") || strings.Contains(target, "@") {
 		return true
 	}
-	// A bare dotted numeric host is an address missing its port.
-	return strings.Contains(target, ".") && isAllNumericLabels(strings.ToLower(target))
+	// A bare host that starts with a digit and contains a dot is
+	// an address missing its port, letter typo included.
+	return strings.Contains(target, ".") && target[0] >= '0' && target[0] <= '9'
 }
 
 // pairingPortError is the refusal for connecting to the pairing
@@ -389,15 +410,15 @@ func pairingPortError(endpoint string) error {
 	return fmt.Errorf("%s is the pairing address, not the connect address: the pairing port only accepts the pairing code and refuses connections. Go back to the phone's main Wireless debugging screen (Settings > Developer options > Wireless debugging) and use the address shown there; its port is different from the pairing port. Then run 'tamk device --connect <that host:port>'", endpoint)
 }
 
-func isAllNumericLabels(host string) bool {
-	for _, label := range strings.Split(host, ".") {
-		if label == "" {
-			return true
-		}
-		for _, r := range label {
-			if r < '0' || r > '9' {
-				return false
-			}
+// isAllDigits reports whether s is one or more ASCII digits and
+// nothing else: no sign, space or letter.
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
 		}
 	}
 	return true
@@ -421,20 +442,15 @@ func validHostname(host string) bool {
 }
 
 // ValidatePairingCode checks the wireless-debugging pairing code
-// shape: exactly six digits, as the phone shows it. Spaces the
-// user typed between digits are dropped. The code itself is never
+// shape: exactly six digits and nothing else, as the phone shows
+// it. A letter, a space or the wrong length is refused here,
+// before any pairing attempt is spent. The code itself is never
 // echoed back in an error.
 func ValidatePairingCode(code string) (string, error) {
-	cleaned := strings.ReplaceAll(strings.TrimSpace(code), " ", "")
-	if len(cleaned) != 6 {
-		return "", fmt.Errorf("the pairing code is the 6-digit code on the phone's 'Pair device with pairing code' screen; check it and try again (the code changes every time that screen opens)")
+	if len(code) != 6 || !isAllDigits(code) {
+		return "", fmt.Errorf("the pairing code is exactly the 6 digits on the phone's 'Pair device with pairing code' screen, with no letters or spaces; check it and try again (the code changes every time that screen opens)")
 	}
-	for _, r := range cleaned {
-		if r < '0' || r > '9' {
-			return "", fmt.Errorf("the pairing code is 6 digits only, as shown on the phone; check it and try again")
-		}
-	}
-	return cleaned, nil
+	return code, nil
 }
 
 // DeviceInfo is one device adb knows about.
