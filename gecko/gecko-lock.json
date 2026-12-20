@@ -1,0 +1,31 @@
+{
+  "name": "tamk",
+  "lockfileVersion": 2,
+  "generatedFrom": [
+    "https://github.com/TheKingDevs/gecko"
+  ],
+  "dependencies": {
+    "github.com/skip2/go-qrcode": {
+      "version": "v0.0.0-20200617195104-da1b6568686e",
+      "sum": "h1:MRM5ITcdelLK2j1vwZ3Je0FKVCfqOLp5zO6trqMLYs0=",
+      "manifestSum": "h1:XV66xRDqSt+GTGFMVlhk3ULuV0y9ZmzeVGR4mloJI3M=",
+      "path": ".gecko/packages/github.com_skip2_go-qrcode-b5372812@v0.0.0-20200617195104-da1b6568686e",
+      "time": "2020-06-17T19:51:04Z"
+    },
+    "golang.org/x/sys": {
+      "version": "v0.51.0",
+      "sum": "h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=",
+      "manifestSum": "h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=",
+      "indirect": true,
+      "path": ".gecko/packages/golang.org_x_sys-d8cdfe35@v0.51.0",
+      "time": "2026-12-02T16:01:19Z"
+    },
+    "golang.org/x/term": {
+      "version": "v0.49.0",
+      "sum": "h1:oW3KVlANijdXEC55bgoaNdUeP5RwPj3Wlfc+I41q3+U=",
+      "manifestSum": "h1:98Ti7e/jKtf56IfbLHjzwo63eyvRZGwnEtVJcqzstEM=",
+      "path": ".gecko/packages/golang.org_x_term-f05f3801@v0.49.0",
+      "time": "2026-12-09T15:59:10Z"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+// Package qrcode renders QR codes in the terminal. It is the Gecko
+// migration of pkg/qrcode: the install flow shows the download URL
+// as a QR code the phone can scan, and a failure to render is an
+// error the caller reports without losing the URL itself.
+package qrcode
+
+import qrcode from "github.com/skip2/go-qrcode"
+
+// RenderTerminal returns the terminal art for url at medium error
+// correction, the same rendering the Go package printed.
+func RenderTerminal(url: string): (string, error) {
+  var qr, err = qrcode.New(url, qrcode.Medium)
+  if (err != null) {
+    return "", error(`failed to generate QR code`, err)
+  }
+  return qr.ToString(false), null
+}
+
+// PrintTerminal prints the QR code for url surrounded by blank
+// lines, exactly as the Go package did.
+func PrintTerminal(url: string): error {
+  var art, err = RenderTerminal(url)
+  if (err != null) {
+    return err
+  }
+  println("")
+  print(art)
+  println("")
+  return null
+}
+
+export { PrintTerminal, RenderTerminal }

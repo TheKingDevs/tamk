@@ -1,6 +1,7 @@
 package main
 
 import os from "os"
+import { PrintTerminal } from "tamk/qrcode"
 import { NewPackageName, NewProjectName, ParseVersion } from "tamk/valueobject"
 
 const version = "2.0.0-beta"
@@ -20,10 +21,11 @@ func printHelp() {
   println("Usage:")
   println("  tamk-beta version")
   println("  tamk-beta validate <project-name> <package-name> <version>")
+  println("  tamk-beta qr <url>")
   println("")
   println("Migrated so far: domain value objects (project name, package")
-  println("name and version validation). Everything else still lives in")
-  println("the official Go release.")
+  println("name and version validation) and the install QR code renderer.")
+  println("Everything else still lives in the official Go release.")
 }
 
 func validate(args: []string): int {
@@ -52,6 +54,24 @@ func validate(args: []string): int {
   return 0
 }
 
+// qr shows the install QR code for a URL, the same rendering the
+// official install flow prints for the phone to scan.
+func qr(args: []string): int {
+  if (len(args) != 1) {
+    println(os.Stderr, "usage: tamk-beta qr <url>")
+    return 2
+  }
+  println("Scan the QR code below with your phone")
+  println("to download and install the app.")
+  var err = PrintTerminal(args[0])
+  if (err != null) {
+    println(os.Stderr, `The QR code could not be shown; open the URL above on your phone`)
+    println(os.Stderr, `QR code display failed: ${err}`)
+    return 1
+  }
+  return 0
+}
+
 func main() {
   var args = os.Args[1:]
   if (len(args) == 0) {
@@ -67,6 +87,9 @@ func main() {
     }
     case "validate": {
       os.Exit(validate(args[1:]))
+    }
+    case "qr": {
+      os.Exit(qr(args[1:]))
     }
     default {
       println(os.Stderr, `unknown command ${quote(args[0])}: run 'tamk-beta help'`)

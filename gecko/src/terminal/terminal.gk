@@ -1,0 +1,25 @@
+// Package terminal is the one place that asks the operating system
+// about the terminal: whether a stream is one, and how wide it is.
+// It is the Gecko migration of the golang.org/x/term call sites in
+// pkg/logger, pkg/progress and the CLI wizard, kept behind this
+// package so the rest of the migration never touches file
+// descriptors directly. The masked password prompt stays with the
+// CLI slice, where its raw-mode state machine lives.
+package terminal
+
+import os from "os"
+import term from "golang.org/x/term"
+
+// IsTerminal reports whether file is connected to a terminal.
+func IsTerminal(file: *os.File): bool {
+  return term.IsTerminal(int(file.Fd()))
+}
+
+// Size returns the terminal width and height in cells. It errors
+// when file is not a terminal; callers fall back to a default width,
+// as the wizard and the progress bar already do.
+func Size(file: *os.File): (int, int, error) {
+  return term.GetSize(int(file.Fd()))
+}
+
+export { IsTerminal, Size }
