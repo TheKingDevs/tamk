@@ -23,7 +23,7 @@ func webRuntimeSource(packageName, webURL, authReturnURL string, external, encry
 		a := make([]string, 32)
 		b := make([]string, 32)
 		for i := range key {
-			a[i] = strconv.Itoa(int(int8(mask[i]))) // #nosec G115 -- Kotlin Byte is signed; the wrap is the encoding
+			a[i] = strconv.Itoa(int(int8(mask[i])))          // #nosec G115 -- Kotlin Byte is signed; the wrap is the encoding
 			b[i] = strconv.Itoa(int(int8(mask[i] ^ key[i]))) // #nosec G115 -- same signed-byte encoding
 		}
 		shareA = "intArrayOf(" + strings.Join(a, ", ") + ")"
