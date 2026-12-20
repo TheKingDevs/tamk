@@ -568,6 +568,7 @@ func TestInstallAPKOutcomes(t *testing.T) {
 		"Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]":  "different key",
 		"Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]": "free storage",
 		"Failure [INSTALL_FAILED_OLDER_SDK]":            "newer Android",
+		"cmd: Can't find service: package":              "still booting",
 	}
 	for output, want := range failures {
 		fake.handler = func(args []string, _ string) (string, error) {

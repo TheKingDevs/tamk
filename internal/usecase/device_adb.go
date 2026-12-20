@@ -888,6 +888,8 @@ func installFailureReason(out string, runErr error) string {
 		return "the app has no native code for this device's processor"
 	case strings.Contains(out, "INSTALL_PARSE_FAILED"):
 		return "Android could not parse the APK; rebuild it with 'tamk build' and retry"
+	case strings.Contains(out, "Can't find service: package") || strings.Contains(out, "Failure calling service package"):
+		return "the device is still booting (its package service is not up yet); wait for Android to finish starting, then retry"
 	case strings.Contains(out, "device offline") || strings.Contains(out, "device not found"):
 		return "the device disconnected during the install; reconnect it ('tamk device list' shows the state) and retry"
 	case runErr != nil && strings.TrimSpace(out) == "":
