@@ -10,20 +10,11 @@ func TestSentinelErrors(t *testing.T) {
 		name string
 		err  error
 	}{
-		{"ErrInvalidURL", ErrInvalidURL},
 		{"ErrProjectNotFound", ErrProjectNotFound},
-		{"ErrSDKNotFound", ErrSDKNotFound},
 		{"ErrKeystoreNotFound", ErrKeystoreNotFound},
 		{"ErrKeystoreInvalidPass", ErrKeystoreInvalidPass},
-		{"ErrBuildFailed", ErrBuildFailed},
-		{"ErrTemplateNotFound", ErrTemplateNotFound},
-		{"ErrPathTraversal", ErrPathTraversal},
 		{"ErrNotAWebAppProject", ErrNotAWebAppProject},
 		{"ErrAPKBaseNotFound", ErrAPKBaseNotFound},
-		{"ErrUpdateCheckFailed", ErrUpdateCheckFailed},
-		{"ErrDeviceNotConnected", ErrDeviceNotConnected},
-		{"ErrWatchdogNotAvailable", ErrWatchdogNotAvailable},
-		{"ErrWebSocketNotAvailable", ErrWebSocketNotAvailable},
 	}
 
 	for _, tt := range tests {
@@ -40,20 +31,11 @@ func TestSentinelErrors(t *testing.T) {
 
 func TestSentinelErrors_AreDistinct(t *testing.T) {
 	allErrors := []error{
-		ErrInvalidURL,
 		ErrProjectNotFound,
-		ErrSDKNotFound,
 		ErrKeystoreNotFound,
 		ErrKeystoreInvalidPass,
-		ErrBuildFailed,
-		ErrTemplateNotFound,
-		ErrPathTraversal,
 		ErrNotAWebAppProject,
 		ErrAPKBaseNotFound,
-		ErrUpdateCheckFailed,
-		ErrDeviceNotConnected,
-		ErrWatchdogNotAvailable,
-		ErrWebSocketNotAvailable,
 	}
 
 	seen := make(map[string]bool)

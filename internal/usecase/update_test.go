@@ -60,3 +60,24 @@ func TestUpdateUseCase_AutoInstall(t *testing.T) {
 		t.Error("MINOR should NOT auto-install")
 	}
 }
+
+// An explicit `tamk update` prompts for every non-critical level,
+// patch and optional included; before, those fell through to a
+// silent no-op and the update never installed.
+func TestUpdateUseCase_PromptsForPatchAndOptional(t *testing.T) {
+	uc := NewUpdateUseCase(config.New(), repo.NewUpdateRepository())
+	for _, level := range []entity.UpdateLevel{
+		entity.UpdateLevelOptional, entity.UpdateLevelPatch,
+		entity.UpdateLevelMinor, entity.UpdateLevelMajor,
+	} {
+		if !uc.ShouldPrompt(&entity.UpdateInfo{Level: level}) {
+			t.Errorf("level %d should prompt on an explicit update run", level)
+		}
+	}
+	if uc.ShouldPrompt(&entity.UpdateInfo{Level: entity.UpdateLevelCritical}) {
+		t.Error("critical auto-installs, it must not also prompt")
+	}
+	if uc.ShouldPrompt(nil) {
+		t.Error("no update info must not prompt")
+	}
+}

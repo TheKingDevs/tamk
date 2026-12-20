@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -314,6 +315,7 @@ func parseBuildTargets(s string) ([]entity.BuildTarget, error) {
 
 func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.Command {
 	var projectDir string
+	var noWS bool
 	cmd := &cobra.Command{
 		Use:   "dev",
 		Short: "Start development mode with live preview",
@@ -326,6 +328,7 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 			if err != nil {
 				return err
 			}
+			uc.SetNoWebSocket(noWS)
 
 			// Interactive session: ask the keystore password once
 			// at start so asset rebuilds never prompt (or fail)
@@ -349,6 +352,7 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 		},
 	}
 	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder to run dev mode for (folder name or path; default: current folder)")
+	cmd.Flags().BoolVar(&noWS, "no-ws", false, "Plain HTTP preview without the live-reload websocket (refresh by hand; no bridge is injected)")
 	return cmd
 }
 
@@ -455,34 +459,48 @@ func newUpdateCmd(uc *usecase.UpdateUseCase) *cobra.Command {
 		Short: "Check and install updates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			info, err := uc.Check(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if info == nil {
-				logger.Info("No updates available")
-				return nil
-			}
-			uc.PrintUpdateInfo(info)
-
-			if uc.ShouldAutoInstall(info) {
-				logger.Info("Auto-installing update...")
-				return uc.Install(cmd.Context(), info)
-			}
-
-			if uc.ShouldPrompt(info) {
-				fmt.Print("\nInstall update? [y/N] ")
+			_, err := runUpdateFlow(cmd.Context(), uc, func() (string, error) {
 				var answer string
-				_, _ = fmt.Scan(&answer)
-				if strings.ToLower(answer) == "y" || strings.ToLower(answer) == "yes" {
-					return uc.Install(cmd.Context(), info)
-				}
-				logger.Info("Update skipped")
-			}
-
-			return nil
+				_, err := fmt.Fscan(cmd.InOrStdin(), &answer)
+				return answer, err
+			})
+			return err
 		},
 	}
+}
+
+// runUpdateFlow is the one update flow, shared by `tamk update` and
+// the shell's update command: check, show what is available, then
+// install — automatically for a critical release, after a prompt
+// for every other level, patch and optional included. It reports
+// whether an install happened so the shell can tell the user to
+// restart into the new binary. prompt reads one answer; each
+// surface supplies its own input (cobra stdin, the shell scanner)
+// so buffered input is never split between two readers.
+func runUpdateFlow(ctx context.Context, uc *usecase.UpdateUseCase, prompt func() (string, error)) (bool, error) {
+	info, err := uc.Check(ctx)
+	if err != nil {
+		return false, err
+	}
+	if info == nil {
+		logger.Info("No updates available")
+		return false, nil
+	}
+	uc.PrintUpdateInfo(info)
+
+	if uc.ShouldAutoInstall(info) {
+		logger.Info("Auto-installing update...")
+		return true, uc.Install(ctx, info)
+	}
+	if uc.ShouldPrompt(info) {
+		fmt.Print("\nInstall update? [y/N] ")
+		answer, _ := prompt()
+		if strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
+			return true, uc.Install(ctx, info)
+		}
+		logger.Info("Update skipped")
+	}
+	return false, nil
 }
 
 func newVersionCmd() *cobra.Command {

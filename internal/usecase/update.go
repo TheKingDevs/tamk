@@ -18,6 +18,7 @@ import (
 	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	"github.com/TheKingDevs/tamk/internal/domain/repository"
+	"github.com/TheKingDevs/tamk/internal/domain/valueobject"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 	"github.com/TheKingDevs/tamk/pkg/progress"
 )
@@ -43,7 +44,29 @@ func (uc *UpdateUseCase) Check(ctx context.Context) (*entity.UpdateInfo, error) 
 	if err != nil {
 		return nil, fmt.Errorf("update check failed: %w", err)
 	}
+	if info != nil && !isInstallableUpdate(info) {
+		// Never offer a downgrade, the same version, or a
+		// prerelease, whatever the source said: a stale cache
+		// entry must not resurrect one the release list would
+		// have filtered out.
+		logger.Debug(fmt.Sprintf("Ignoring non-installable update %s -> %s", info.CurrentVersion, info.LatestVersion))
+		return nil, nil
+	}
 	return info, nil
+}
+
+// isInstallableUpdate reports whether info is a strictly newer,
+// stable release than the running version.
+func isInstallableUpdate(info *entity.UpdateInfo) bool {
+	latest, err := valueobject.ParseVersion(strings.TrimPrefix(info.LatestVersion, "v"))
+	if err != nil || latest.Prerelease != "" {
+		return false
+	}
+	current, err := valueobject.ParseVersion(strings.TrimPrefix(info.CurrentVersion, "v"))
+	if err != nil {
+		return false
+	}
+	return latest.GreaterThan(current)
 }
 
 func (uc *UpdateUseCase) ShouldAutoInstall(info *entity.UpdateInfo) bool {
@@ -52,8 +75,13 @@ func (uc *UpdateUseCase) ShouldAutoInstall(info *entity.UpdateInfo) bool {
 	return info.Level == entity.UpdateLevelCritical
 }
 
+// ShouldPrompt reports whether an explicit update run asks before
+// installing. Every non-critical level prompts, patch and optional
+// included: the user ran `tamk update`, so silently doing nothing
+// for the most common release kind was the bug. Critical installs
+// without asking (ShouldAutoInstall).
 func (uc *UpdateUseCase) ShouldPrompt(info *entity.UpdateInfo) bool {
-	return info.Level == entity.UpdateLevelMajor || info.Level == entity.UpdateLevelMinor
+	return info != nil && !uc.ShouldAutoInstall(info)
 }
 
 func (uc *UpdateUseCase) PrintUpdateInfo(info *entity.UpdateInfo) {

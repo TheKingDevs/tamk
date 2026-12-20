@@ -103,20 +103,91 @@ func TestOldPasswordShorthandGetsMigrationNote(t *testing.T) {
 // keep working for build, and unknown arguments are named.
 func TestParseShellProjectFlag(t *testing.T) {
 	project, pwd, debug, err := parseShellProjectFlag(
-		[]string{"-p", "teste01", "--debug"}, true)
+		[]string{"-p", "teste01", "--debug"}, true, false)
 	if err != nil || project != "teste01" || !debug {
 		t.Errorf("build -p teste01 --debug = %q %q %v %v", project, pwd, debug, err)
 	}
-	project, _, _, err = parseShellProjectFlag([]string{"--project=teste02"}, false)
+	project, _, _, err = parseShellProjectFlag([]string{"--project=teste02"}, false, false)
 	if err != nil || project != "teste02" {
 		t.Errorf("--project=teste02 = %q, %v", project, err)
 	}
-	if _, _, _, err := parseShellProjectFlag([]string{"-p"}, true); err == nil ||
+	if _, _, _, err := parseShellProjectFlag([]string{"-p"}, true, false); err == nil ||
 		!strings.Contains(err.Error(), "needs a project folder") {
 		t.Errorf("bare -p error = %v", err)
 	}
-	if _, _, _, err := parseShellProjectFlag([]string{"--bogus"}, true); err == nil ||
+	if _, _, _, err := parseShellProjectFlag([]string{"--bogus"}, true, false); err == nil ||
 		!strings.Contains(err.Error(), "unknown argument") {
 		t.Errorf("unknown argument error = %v", err)
+	}
+}
+
+// A bare name that does not exist relative to the cwd resolves in
+// the usual project roots: 'tamk logs --project notify' from the
+// home directory finds ~/projects/kotlin/notify.
+func TestResolveProjectDirBareNameSearchesUsualRoots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TAMK_PROJECT_DIR", "")
+	notify := writeProjectFolder(t, filepath.Join(home, "projects", "kotlin"), "notify")
+	// A same-named folder without tamk.config is not a project and
+	// must not make the match ambiguous.
+	if err := os.MkdirAll(filepath.Join(home, "workspace", "notify"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveProjectDir("notify", home)
+	if err != nil || got != notify {
+		t.Errorf("resolveProjectDir(notify) from home = %q, %v; want %q", got, err, notify)
+	}
+	// A relative hit still wins over the roots search.
+	local := writeProjectFolder(t, home, "notify")
+	got, err = resolveProjectDir("notify", home)
+	if err != nil || got != local {
+		t.Errorf("resolveProjectDir(notify) with local folder = %q, %v; want %q", got, err, local)
+	}
+}
+
+// Two projects with the same bare name in different roots are an
+// error listing both candidates, never a silent pick.
+func TestResolveProjectDirBareNameAmbiguous(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TAMK_PROJECT_DIR", "")
+	a := writeProjectFolder(t, filepath.Join(home, "projects", "kotlin"), "notify")
+	b := writeProjectFolder(t, filepath.Join(home, "workspace"), "notify")
+	_, err := resolveProjectDir("notify", home)
+	if err == nil || !strings.Contains(err.Error(), a) || !strings.Contains(err.Error(), b) {
+		t.Errorf("ambiguous bare name error = %v; want both %q and %q listed", err, a, b)
+	}
+}
+
+// A bare name found nowhere suggests passing the full path and
+// still never echoes the value (it may be an old password).
+func TestResolveProjectDirBareNameNotFoundSuggestsPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TAMK_PROJECT_DIR", "")
+	_, err := resolveProjectDir("hunter2secret", home)
+	if err == nil || !strings.Contains(err.Error(), "full path") ||
+		strings.Contains(err.Error(), "hunter2secret") {
+		t.Errorf("not-found bare name error = %v", err)
+	}
+	// A value with separators is taken literally, not searched.
+	writeProjectFolder(t, filepath.Join(home, "projects", "kotlin"), "notify")
+	if _, err := resolveProjectDir("kotlin/notify", home); err == nil {
+		t.Error("path with separators resolved through the roots search, want literal failure")
+	}
+}
+
+// dev accepts --no-ws in the shell, build does not.
+func TestParseShellDevNoWS(t *testing.T) {
+	_, _, noWS, err := parseShellProjectFlag([]string{"--no-ws"}, false, true)
+	if err != nil || !noWS {
+		t.Errorf("dev --no-ws = %v, %v", noWS, err)
+	}
+	if _, _, _, err := parseShellProjectFlag([]string{"--no-ws"}, true, false); err == nil {
+		t.Error("build --no-ws accepted, want unknown argument")
 	}
 }

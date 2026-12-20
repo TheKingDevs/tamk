@@ -108,34 +108,6 @@ func (uc *SetupEnvironmentUseCase) Execute(ctx context.Context) error {
 	return nil
 }
 
-func (uc *SetupEnvironmentUseCase) VerifyEnvironment() bool {
-	allGood := true
-
-	if _, err := os.Stat(uc.cfg.SDKPath); os.IsNotExist(err) {
-		logger.Warn("Android platform not found (run 'tamk setup')")
-		allGood = false
-	} else {
-		logger.Info("Android platform ready")
-	}
-
-	if _, err := os.Stat(uc.cfg.Keystore); os.IsNotExist(err) {
-		logger.Warn("Debug signing key not found (run 'tamk setup')")
-		allGood = false
-	} else {
-		logger.Info("Debug signing key ready")
-	}
-
-	if missing := uc.MissingSetupTools(context.Background()); len(missing) > 0 {
-		logger.Warn(tools.MissingGuidance(missing))
-		allGood = false
-	} else {
-		logger.Info("Build tools ready")
-		logger.Debug("Build tools found: " + strings.Join(setupToolNames, ", "))
-	}
-
-	return allGood
-}
-
 func (uc *SetupEnvironmentUseCase) ensureDirectories() error {
 	dirs := []string{
 		filepath.Dir(uc.cfg.SDKPath),

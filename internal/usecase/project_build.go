@@ -427,7 +427,9 @@ func buildToolNames(debug bool, targets []entity.BuildTarget) []string {
 // MissingBuildTools returns the build tools that cannot be resolved
 // right now, in catalog order. It only resolves paths — no
 // downloads, no installs — so callers can offer to fix the list
-// before asking for the keystore password.
+// MissingBuildTools lists the build tools this build needs that
+// are not usable on this device, so the CLI can offer to install
+// them before asking for the keystore password.
 func (uc *BuildProjectUseCase) MissingBuildTools(ctx context.Context, debug bool, targets []entity.BuildTarget) []tools.MissingTool {
 	return tools.CheckMissing(ctx, uc.tools, buildToolNames(debug, targets))
 }
@@ -438,15 +440,8 @@ func (uc *BuildProjectUseCase) DownloadMissingBuildTools(ctx context.Context, na
 	return uc.tools.DownloadMissingTools(ctx, names)
 }
 
-// PreflightBuildTools fails with one short, actionable block when
-// any build tool is missing: the names once, then exactly how to
-// get them on this platform (pkg packages on Termux, `tamk setup`
-// downloads for the jars) instead of a repeated per-tool path list.
-func (uc *BuildProjectUseCase) PreflightBuildTools(ctx context.Context, debug bool) error {
-	return uc.PreflightBuildToolsFor(ctx, debug, nil)
-}
-
-// PreflightBuildToolsFor is PreflightBuildTools for explicit targets.
+// PreflightBuildToolsFor fails with one short, actionable block
+// when build tools are missing, for explicit targets.
 func (uc *BuildProjectUseCase) PreflightBuildToolsFor(ctx context.Context, debug bool, targets []entity.BuildTarget) error {
 	if missing := uc.MissingBuildTools(ctx, debug, targets); len(missing) > 0 {
 		return fmt.Errorf("%s", tools.MissingGuidance(missing))
@@ -463,7 +458,7 @@ func projectUsesCompose(projectPath string) bool {
 		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".kt") {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- path comes from walking the project's own kotlin sources
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- path comes from walking the project's own kotlin sources
 		if err == nil && strings.Contains(string(data), "androidx.compose") {
 			found = true
 			return filepath.SkipAll
@@ -477,7 +472,7 @@ type BuildInput struct {
 	ProjectPath string
 	Password    string
 	Targets     []entity.BuildTarget
-	Guardian    bool // Enable Guardian security protection (asset encryption)
+	Guardian    bool // Enable Guardian security protection (security templates; never rewrites project assets)
 	// Debug builds a debuggable, unobfuscated APK for the developer's
 	// own device. It is never the default: without it, every build is
 	// a hardened distribution (release) build.
@@ -624,22 +619,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 
 	// Apply Guardian security if enabled
 	if input.Guardian {
-		project.Security = entity.SecurityConfigForLevel(entity.SecurityLevelStandard)
-		logger.Step("Applying extra protection...")
-
-		// WebApp local assets are encrypted by the release
-		// pipeline itself (see webapp_runtime.go), with runtime
-		// decryption; the Guardian in-place encryption would
-		// destroy the project sources and the app could not read
-		// them back, so it no longer applies to WebApps.
-		if project.Type == entity.ProjectTypeWebApp {
-			logger.Debug("WebApp local assets are encrypted by the distribution build; Guardian asset encryption skipped")
-		} else {
-			encryptor := &AssetEncryptor{}
-			if err := encryptor.EncryptAssets(input.ProjectPath, input.Password); err != nil {
-				logger.Warn(fmt.Sprintf("Could not protect the app files: %v", err))
-			}
-		}
+		applyGuardian(project, input.ProjectPath)
 	}
 
 	// Governor: the heavy stage (kotlinc/R8/aapt2) is what freezes
@@ -662,6 +642,31 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	}
 
 	return result, nil
+}
+
+// applyGuardian turns on the Guardian security configuration for
+// one build. It never writes to the project tree.
+func applyGuardian(project *entity.Project, projectPath string) {
+	project.Security = entity.SecurityConfigForLevel(entity.SecurityLevelStandard)
+	logger.Step("Applying extra protection...")
+
+	// Guardian does not encrypt project assets. The previous
+	// implementation overwrote src/main/assets/** in place
+	// with ciphertext and nothing in the shipped app could
+	// decrypt it back: the user's sources were destroyed and
+	// the packaged assets were unreadable. Encrypting only a
+	// staging copy would fix the source loss but still ship
+	// assets no runtime can read, so asset encryption stays
+	// off until a runtime decryptor exists for these project
+	// types. WebApp local assets are the exception: the
+	// release pipeline encrypts a staged copy and the WebApp
+	// runtime decrypts it (see webapp_runtime.go); project
+	// sources are never written either way.
+	if project.Type == entity.ProjectTypeWebApp {
+		logger.Debug("WebApp local assets are encrypted by the distribution build from a staged copy; project sources are never modified")
+	} else if dirHasFiles(filepath.Join(projectPath, "src", "main", "assets")) {
+		logger.Warn("Guardian: app files are packaged as-is; asset encryption is not applied to this project type because the app has no runtime decryption for them yet")
+	}
 }
 
 // AssetsOnlyBuild repackages the current local web assets into a
@@ -1639,51 +1644,6 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	plan.compiled = true
 
 	return &entity.BuildResult{Success: true}
-}
-
-func (uc *BuildProjectUseCase) PushAssetToDevice(ctx context.Context, projectPath, assetPath string) error {
-	assetsDir := filepath.Join(projectPath, "src", "main", "assets")
-	relPath, err := filepath.Rel(assetsDir, assetPath)
-	if err != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("asset must be inside src/main/assets/")
-	}
-
-	devicePath := "/data/local/tmp/tamk/" + filepath.ToSlash(relPath)
-	deviceDir := filepath.Dir(devicePath)
-
-	// adb shell re-parses its arguments in the device shell, so every
-	// path is single-quoted before it crosses.
-	mkdirCmd := exec.CommandContext(ctx, "adb", "shell", "mkdir", "-p", shellQuote(deviceDir))
-	if err := mkdirCmd.Run(); err != nil {
-		return fmt.Errorf("failed to create device directory: %w", err)
-	}
-
-	pushCmd := exec.CommandContext(ctx, "adb", "push", assetPath, devicePath)
-	if out, err := pushCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to push asset: %s", stageCause(out, err))
-	}
-
-	// The refresh action is scoped to the application package. The
-	// legacy unscoped action is still sent so an installed app
-	// built from an older template keeps refreshing in dev mode.
-	actions := []string{"tamk.ACTION_REFRESH_ASSET"}
-	if project, err := uc.projRepo.Load(ctx, projectPath); err == nil && project.PackageName != "" {
-		actions = []string{project.PackageName + ".ACTION_REFRESH_ASSET", actions[0]}
-	}
-	for _, action := range actions {
-		broadcastCmd := exec.CommandContext(ctx, "adb", "shell", "am", "broadcast",
-			"-a", action,
-			"--es", "asset_path", shellQuote(devicePath),
-		)
-		_ = broadcastCmd.Run()
-	}
-
-	return nil
-}
-
-// shellQuote single-quotes a string for a POSIX shell.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // securityTemplates are the Guardian sources injected into a project

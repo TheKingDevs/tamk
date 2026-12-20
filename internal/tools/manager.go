@@ -66,9 +66,6 @@ type ToolManager interface {
 	// zipalign on Termux — are left missing and reported through
 	// CheckMissing/MissingGuidance, never silently faked.
 	DownloadMissingTools(ctx context.Context, names []string) error
-
-	// Cleanup removes extracted files (for reinstall).
-	Cleanup() error
 }
 
 // Config holds tool manager configuration.

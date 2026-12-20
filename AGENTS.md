@@ -92,7 +92,6 @@ cmd/tamk/main.go
 │   ├── run.go                      # Native Kotlin execution
 │   ├── hmr_server.go               # WebSocket server for HMR
 │   ├── apk_finder.go               # APK discovery helpers
-│   ├── asset_encryptor.go          # AES-256-GCM asset encryption
 │   ├── hardening.go               # Release hardening: R8 rules, manifest policy, signature guard
 │   ├── dex_strip.go               # DEX debug-info stripping
 │   └── zip.go                      # Archive helper (zipDir)
@@ -172,7 +171,6 @@ tamk/
 │   │   ├── run.go                   # Native Kotlin execution
 │   │   ├── hmr_server.go            # WebSocket server for HMR
 │   │   ├── apk_finder.go            # APK discovery helpers
-│   │   ├── asset_encryptor.go       # AES-256-GCM asset encryption
 │   │   ├── hardening.go               # Release hardening rules/manifest/guard
 │   │   └── zip.go                   # Archive helper (zipDir)
 │   ├── domain/
@@ -221,8 +219,6 @@ tamk/
 │   ├── install-linux.sh             # Multi-distro Linux installer
 │   ├── install-macos.sh             # macOS installer
 │   ├── install-windows.bat          # Windows installer
-│   ├── test-windows.bat             # Windows test script
-│   └── test-windows.ps1             # Windows PowerShell test
 ├── setup-install.sh                 # Auto-detect + redirect installer
 ├── assets/
 │   ├── assets.go                     # Embeds logo.ascii (leaf package)
@@ -766,7 +762,7 @@ make setup  # Includes: git config core.hooksPath .githooks
 
 ### Overview
 
-The Guardian Security System provides multi-layered APK protection without requiring NDK/native code. It uses pure Kotlin security checks combined with Go-side asset encryption.
+The Guardian Security System provides multi-layered APK protection without requiring NDK/native code. It uses pure Kotlin security checks combined with the build hardening.
 
 ### Quick Start
 
@@ -787,7 +783,7 @@ find decompiled -name "*.java" | grep -E "(Guardian|RASP)"
 | Anti-Root | 4 layers (Files, /data/data, Apps, Magisk) |
 | Anti-Frida | 5 methods (Process, Maps, Ports, TCP, Files) |
 | Anti-Emulator | Build props, files, QEMU, CPU info |
-| Asset Encryption | AES-256-GCM with magic header `TAMK_ENC_1` |
+| Asset Encryption | WebApp local assets only, staged copy + runtime decryption; Guardian never rewrites project assets |
 | RASP | Periodic runtime checks with threat callbacks |
 
 ### Security Levels
@@ -806,7 +802,6 @@ find decompiled -name "*.java" | grep -E "(Guardian|RASP)"
 | `internal/bundled/templates/security/kotlin/GuardianBridge.kt.tmpl` | Main security class |
 | `internal/bundled/templates/security/kotlin/RASPSecurityModule.kt.tmpl` | Runtime protection |
 | `internal/domain/entity/security.go` | SecurityConfig entity |
-| `internal/usecase/asset_encryptor.go` | AES-256-GCM encryption |
 | `documentation/GUARDIAN_SECURITY.md` | Full documentation |
 
 ### Usage in Code

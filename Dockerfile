@@ -31,6 +31,14 @@ RUN apk add --no-cache 'ca-certificates>~20261020' openjdk21-jdk~21.0 curl~8 zip
 COPY --from=builder /tamk /usr/local/bin/tamk
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
+# Run unprivileged: tamk only writes under its state home, so a
+# dedicated user with a writable home is all it needs.
+RUN addgroup -S tamk && adduser -S -u 10001 -G tamk -h /home/tamk tamk \
+    && mkdir -p /home/tamk/.tamk && chown -R tamk:tamk /home/tamk
+ENV HOME=/home/tamk
+USER 10001
+WORKDIR /home/tamk
+
 EXPOSE 9090 8765
 
 ENTRYPOINT ["tamk"]

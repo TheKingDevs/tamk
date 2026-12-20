@@ -123,7 +123,7 @@ tamk setup
 ### HMR não conecta?
 
 ```bash
-tamk dev --no-ws  # Usa HTTP fallback
+tamk dev --no-ws  # Preview HTTP puro, sem websocket (refresh manual)
 ```
 
 ---

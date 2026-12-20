@@ -5,18 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
-	"github.com/TheKingDevs/tamk/pkg/errors"
 )
 
 type BuildRepository struct{}
@@ -159,25 +156,4 @@ func (r *BuildRepository) MustRecompile(ctx context.Context, projectPath string,
 		return false, nil
 	}
 	return true, nil
-}
-
-func (r *BuildRepository) CleanCache(ctx context.Context, projectPath string) error {
-	cachePath := filepath.Join(projectPath, ".build_cache")
-	if _, err := os.Stat(cachePath); err == nil {
-		return os.Remove(cachePath)
-	}
-	return nil
-}
-
-func SanitizePath(base, path string) (string, error) {
-	if strings.ContainsAny(path, ";&|`$") {
-		return "", fmt.Errorf("invalid characters in path")
-	}
-
-	fullPath := filepath.Join(base, filepath.Clean(path))
-	if !strings.HasPrefix(fullPath, filepath.Clean(base)) {
-		return "", fmt.Errorf("path traversal detected: %w", errors.ErrPathTraversal)
-	}
-
-	return fullPath, nil
 }

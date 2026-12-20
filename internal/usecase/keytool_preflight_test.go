@@ -173,7 +173,7 @@ func TestPreflightBuildToolsReportsAllMissing(t *testing.T) {
 	scrubJDKEnv(t)
 	cfg := testConfig(t)
 	uc := NewBuildProjectUseCase(cfg, repoFS.NewBuildRepository(), repoFS.NewProjectRepository())
-	err := uc.PreflightBuildTools(context.Background(), false)
+	err := uc.PreflightBuildToolsFor(context.Background(), false, nil)
 	if err == nil {
 		t.Fatal("expected preflight error")
 	}

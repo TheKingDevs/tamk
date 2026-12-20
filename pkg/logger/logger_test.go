@@ -8,9 +8,9 @@ import (
 
 func TestWarnAndSuccessLabels(t *testing.T) {
 	var buf bytes.Buffer
-	SetOutput(&buf)
+	setOutput(&buf)
 	Init(false)
-	SetOutput(&buf)
+	setOutput(&buf)
 	Warn("careful")
 	Success("done")
 	Step("working")
@@ -66,13 +66,5 @@ func TestVerboseReflectsInit(t *testing.T) {
 	Init(true)
 	if !Verbose() {
 		t.Error("Verbose() = false after Init(true)")
-	}
-	SetLevel("INFO")
-	if Verbose() {
-		t.Error("Verbose() = true after SetLevel(INFO)")
-	}
-	SetLevel("DEBUG")
-	if !Verbose() {
-		t.Error("Verbose() = false after SetLevel(DEBUG)")
 	}
 }

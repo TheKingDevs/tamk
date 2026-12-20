@@ -47,6 +47,21 @@ type DevModeUseCase struct {
 
 	devBridgeInjected bool
 	backupPath        string
+	// injectedIndex is the exact index.html content this session
+	// wrote (bridge included). Stop restores the pre-session
+	// backup only when the file still equals it; edits made
+	// during the session are kept, with just the bridge stripped.
+	injectedIndex []byte
+	// noWebSocket is the --no-ws mode: plain HTTP preview, no
+	// bridge injection, no reload pushes (refresh by hand).
+	noWebSocket bool
+}
+
+// SetNoWebSocket selects the --no-ws mode for the next Start.
+func (uc *DevModeUseCase) SetNoWebSocket(noWS bool) {
+	uc.mu.Lock()
+	uc.noWebSocket = noWS
+	uc.mu.Unlock()
 }
 
 // SetPasswordPrompt installs the interactive prompt used to ask
@@ -160,7 +175,7 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 		uc.hmrPort = 8765
 	}
 
-	if !external {
+	if !external && !uc.noWebSocket {
 		if err := uc.injectDevBridge(); err != nil {
 			_ = listener.Close()
 			return fmt.Errorf("failed to inject dev bridge: %w", err)
@@ -179,12 +194,8 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 	}
 
 	uc.hmr = NewHMRServer(assetsDir)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/__tamk/health", uc.handleDevHealth)
-	mux.HandleFunc("/__tamk/status", uc.handleDevStatus)
-	mux.HandleFunc("/", uc.handleDevRoot)
 	uc.hmrSrv = &http.Server{
-		Handler:           mux,
+		Handler:           uc.devHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
@@ -212,11 +223,53 @@ func (uc *DevModeUseCase) Start(ctx context.Context, projectPath, password strin
 	return nil
 }
 
+// devHandler is the dev server's HTTP surface, wrapped in the
+// loopback Host check.
+func (uc *DevModeUseCase) devHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/__tamk/health", uc.handleDevHealth)
+	mux.HandleFunc("/__tamk/status", uc.handleDevStatus)
+	mux.HandleFunc("/", uc.handleDevRoot)
+	return loopbackHostOnly(mux)
+}
+
+// loopbackHostOnly rejects requests whose Host header is not a
+// loopback name. The server binds 127.0.0.1, but a DNS-rebinding
+// site resolves its own hostname to 127.0.0.1 and the browser then
+// sends that hostname as Host; without this check any website the
+// user visits could read the preview and the status endpoint.
+func loopbackHostOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHost(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLoopbackHost(host string) bool {
+	name := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		name = h
+	}
+	name = strings.Trim(name, "[]")
+	if strings.EqualFold(name, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(name)
+	return ip != nil && ip.IsLoopback()
+}
+
 // handleDevRoot serves the WebSocket upgrade for HMR clients and,
 // for plain HTTP, the dev preview: the project's own assets for an
 // internal WebApp, a status page for an external one.
 func (uc *DevModeUseCase) handleDevRoot(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		if uc.noWebSocket {
+			http.Error(w, "websocket disabled (--no-ws): refresh the preview by hand", http.StatusUpgradeRequired)
+			return
+		}
 		uc.hmr.HandleWebSocket(w, r)
 		return
 	}
@@ -242,6 +295,19 @@ func (uc *DevModeUseCase) handleDevRoot(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
+	// A symlink inside assets must not serve files outside it:
+	// resolve both sides and require containment of the real path.
+	realAssets, err := filepath.EvalSymlinks(assetsDir)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	realFull, err := filepath.EvalSymlinks(full)
+	if err != nil || (realFull != realAssets && !strings.HasPrefix(realFull, realAssets+string(os.PathSeparator))) {
+		http.NotFound(w, r)
+		return
+	}
+	full = realFull
 	info, err := os.Stat(full)
 	if err != nil || info.IsDir() {
 		http.NotFound(w, r)
@@ -274,16 +340,24 @@ a{color:#60a5fa}code{background:#18181b;padding:.1rem .35rem;border-radius:.35re
 recarrega sozinha; depois rode <code>tamk build</code> para colocar a
 URL nova no app. Não há assets locais para servir neste modo.</p>
 <p><small>Desenvolvido pela TheKingDevs</small></p>
-<script>
+%s
+</body></html>`,
+		html.EscapeString(project.Name), html.EscapeString(project.Name),
+		html.EscapeString(project.WebURL), html.EscapeString(project.WebURL),
+		devStatusScript(uc.noWebSocket))
+}
+
+func devStatusScript(noWebSocket bool) string {
+	if noWebSocket {
+		return ""
+	}
+	return `<script>
 var ws = new WebSocket('ws://' + location.host + '/');
 ws.onmessage = function(e) {
   var msg = JSON.parse(e.data);
   if (msg.type === 'reload') location.reload();
 };
-</script>
-</body></html>`,
-		html.EscapeString(project.Name), html.EscapeString(project.Name),
-		html.EscapeString(project.WebURL), html.EscapeString(project.WebURL))
+</script>`
 }
 
 func (uc *DevModeUseCase) handleDevHealth(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +415,7 @@ func (uc *DevModeUseCase) onFileChanged(path string) {
 			uc.mu.Unlock()
 			logger.Info(fmt.Sprintf("tamk.config changed: web_url is now %s (run 'tamk build' to update the app)", project.WebURL))
 		}
-		if uc.hmr != nil {
+		if !uc.noWebSocket && uc.hmr != nil {
 			uc.hmr.SendReload()
 		}
 		return
@@ -358,7 +432,7 @@ func (uc *DevModeUseCase) onFileChanged(path string) {
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 
-	if uc.hmr != nil && uc.hmr.ClientCount() > 0 {
+	if !uc.noWebSocket && uc.hmr != nil && uc.hmr.ClientCount() > 0 {
 		uc.hmr.OnFileChanged(path)
 		logger.Info(fmt.Sprintf("%s changed, preview updated on %d connected pages", ext, uc.hmr.ClientCount()))
 		return
@@ -524,6 +598,13 @@ func (uc *DevModeUseCase) injectDevBridge() error {
 	uc.mu.Unlock()
 
 	indexPath := filepath.Join(aDir, "index.html")
+	if info, err := os.Lstat(indexPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		// Never write through a symlink: the bridge would land
+		// in a file outside the project. The preview serves
+		// index.html as-is (when it resolves inside assets).
+		logger.Warn("index.html is a symlink; the live-reload bridge was not injected")
+		return nil
+	}
 	data, err := os.ReadFile(indexPath)
 	if err != nil {
 		return fmt.Errorf("index.html not found: %w", err)
@@ -531,9 +612,11 @@ func (uc *DevModeUseCase) injectDevBridge() error {
 
 	if strings.Contains(string(data), "tamk-hmr-bridge") || strings.Contains(string(data), "ws://localhost:8765") {
 		// Bridge already injected (previous run died before restoring).
-		// Keep the existing backup untouched so restore still works.
+		// Keep the existing backup untouched; Stop strips the
+		// bridge instead of restoring over session edits.
 		uc.backupPath = indexPath + ".tamk_backup"
 		uc.devBridgeInjected = true
+		uc.injectedIndex = nil
 		return nil
 	}
 
@@ -577,23 +660,36 @@ func (uc *DevModeUseCase) injectDevBridge() error {
 		return fmt.Errorf("failed to write index.html: %w", err)
 	}
 	uc.devBridgeInjected = true
+	uc.injectedIndex = []byte(content)
 
 	return nil
 }
 
+// restoreBackup undoes the bridge injection without ever losing
+// work: when index.html still equals exactly what this session
+// injected, the pre-session backup goes back; when the user edited
+// the file during the session, their version stays and only the
+// bridge script is stripped from it.
 func (uc *DevModeUseCase) restoreBackup() {
 	uc.mu.Lock()
 	inj := uc.devBridgeInjected
 	backup := uc.backupPath
 	assets := uc.assetsDir
+	injected := uc.injectedIndex
 	uc.mu.Unlock()
 
 	if !inj {
 		return
 	}
+	indexPath := filepath.Join(assets, "index.html")
+	current, err := os.ReadFile(indexPath)
+	if err != nil {
+		logger.Error(fmt.Sprintf("Failed to read index.html, backup kept at %s: %v", backup, err))
+		return
+	}
 
-	if _, err := os.Stat(backup); err == nil {
-		indexPath := filepath.Join(assets, "index.html")
+	edited := injected == nil || !bytes.Equal(current, injected)
+	if !edited {
 		data, err := os.ReadFile(backup)
 		if err != nil {
 			// Never overwrite index.html with empty data, and keep the
@@ -605,31 +701,41 @@ func (uc *DevModeUseCase) restoreBackup() {
 			logger.Error(fmt.Sprintf("Failed to restore index.html, backup kept at %s: %v", backup, err))
 			return
 		}
-		_ = os.Remove(backup)
-		uc.mu.Lock()
-		uc.devBridgeInjected = false
-		uc.mu.Unlock()
 		logger.Debug("Index.html restored from backup")
+	} else {
+		stripped := stripDevBridge(string(current))
+		if stripped != string(current) {
+			if err := os.WriteFile(indexPath, []byte(stripped), 0o644); err != nil {
+				logger.Error(fmt.Sprintf("Failed to remove the dev bridge from index.html, backup kept at %s: %v", backup, err))
+				return
+			}
+		}
+		logger.Debug("Index.html edits from the dev session kept; bridge removed")
 	}
+	_ = os.Remove(backup)
+	uc.mu.Lock()
+	uc.devBridgeInjected = false
+	uc.injectedIndex = nil
+	uc.mu.Unlock()
 }
 
-func (uc *DevModeUseCase) GetStatus() map[string]any {
-	uc.mu.Lock()
-	defer uc.mu.Unlock()
-
-	status := map[string]any{
-		"project":  uc.projectPath,
-		"watching": uc.assetsDir,
-		"watcher":  uc.watcher != nil && uc.watcher.IsRunning(),
-		"bridge":   uc.devBridgeInjected,
+// stripDevBridge removes the injected bridge script block, leaving
+// everything else byte-identical.
+func stripDevBridge(content string) string {
+	for {
+		start := strings.Index(content, "<script>\n/* tamk-hmr-bridge */")
+		if start < 0 {
+			return content
+		}
+		end := strings.Index(content[start:], "</script>")
+		if end < 0 {
+			return content
+		}
+		end += start + len("</script>")
+		// Swallow one following newline, the one injection added.
+		if end < len(content) && content[end] == '\n' {
+			end++
+		}
+		content = content[:start] + content[end:]
 	}
-	if uc.project != nil {
-		status["web_mode"] = string(uc.project.WebMode)
-		status["web_url"] = uc.project.WebURL
-	}
-	if uc.hmr != nil {
-		status["hmr_clients"] = uc.hmr.ClientCount()
-		status["hmr_port"] = uc.hmrPort
-	}
-	return status
 }

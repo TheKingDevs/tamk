@@ -72,7 +72,7 @@ func stageXMLKotlinSources(project *entity.Project, projPath, scratch string) (s
 		if err != nil || d.IsDir() || filepath.Base(path) != "MainActivity.kt" {
 			return err
 		}
-		data, readErr := os.ReadFile(path) // #nosec G304 -- source file inside the project being built
+		data, readErr := os.ReadFile(path) // #nosec G304,G122 -- source file inside the project being built
 		if readErr != nil {
 			return readErr
 		}
@@ -98,7 +98,7 @@ func stageXMLKotlinSources(project *entity.Project, projPath, scratch string) (s
 		if d.IsDir() {
 			return os.MkdirAll(dest, 0o750)
 		}
-		data, readErr := os.ReadFile(path) // #nosec G304 -- source file inside the project being built
+		data, readErr := os.ReadFile(path) // #nosec G304,G122 -- source file inside the project being built
 		if readErr != nil {
 			return readErr
 		}

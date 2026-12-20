@@ -1,9 +1,30 @@
 package usecase
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"testing"
+
+	"github.com/TheKingDevs/tamk/pkg/logger"
 )
+
+// captureLog redirects the structured log into a buffer at the
+// given verbosity, restoring the normal stream afterwards. The
+// logger package deliberately exports no output setter; tests
+// capture through slog, which is what the logger writes through.
+func captureLog(t *testing.T, verbose bool) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	logger.Init(verbose)
+	level := slog.LevelInfo
+	if verbose {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: level})))
+	t.Cleanup(func() { logger.Init(false) })
+	return &buf
+}
 
 // TestMain points TAMK_HOME at an empty temporary directory for the
 // whole package. It used to point at the repository root, which made

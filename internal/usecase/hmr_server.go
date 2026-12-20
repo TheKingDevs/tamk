@@ -20,16 +20,47 @@ type HMRMessage struct {
 	Type string `json:"type"`
 }
 
+// hmrClient is one connected page. Writes (broadcasts and the
+// keepalive ping) serialize through mu: gorilla/websocket allows
+// only one concurrent writer per connection.
+type hmrClient struct {
+	conn *websocket.Conn
+	mu   sync.Mutex
+}
+
+func (c *hmrClient) writeMessage(data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return c.conn.WriteMessage(websocket.TextMessage, data)
+}
+
+func (c *hmrClient) ping() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+}
+
 type HMRServer struct {
-	clients   map[*websocket.Conn]bool
+	clients   map[*websocket.Conn]*hmrClient
 	mu        sync.RWMutex
 	upgrader  websocket.Upgrader
 	assetsDir string
 }
 
+// Keepalive timing. The read deadline alone killed every idle
+// client after 90s: nothing ever sent a ping, so no pong ever
+// extended it, and HMR silently died during any pause in editing.
+// The server now pings each client well inside the deadline; a
+// client that stops answering pongs still times out and is dropped.
+var (
+	hmrPingInterval = 30 * time.Second
+	hmrReadTimeout  = 90 * time.Second
+)
+
 func NewHMRServer(assetsDir string) *HMRServer {
 	return &HMRServer{
-		clients:   make(map[*websocket.Conn]bool),
+		clients:   make(map[*websocket.Conn]*hmrClient),
 		assetsDir: assetsDir,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: checkLocalOrigin,
@@ -75,15 +106,35 @@ func (s *HMRServer) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(4096)
-	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(hmrReadTimeout))
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		return conn.SetReadDeadline(time.Now().Add(hmrReadTimeout))
 	})
 
+	client := &hmrClient{conn: conn}
 	s.mu.Lock()
-	s.clients[conn] = true
+	s.clients[conn] = client
 	count := len(s.clients)
 	s.mu.Unlock()
+
+	// Per-client ping ticker for the life of this connection.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		ticker := time.NewTicker(hmrPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if err := client.ping(); err != nil {
+					_ = conn.Close() // unblock the read loop
+					return
+				}
+			}
+		}
+	}()
 
 	logger.Debug(fmt.Sprintf("HMR client connected, total: %d", count))
 
@@ -147,19 +198,18 @@ func (s *HMRServer) broadcast(msg any) {
 	// Snapshot under the lock, write outside it: one slow or dead client
 	// must not block registration, ClientCount, or the file watcher.
 	s.mu.RLock()
-	clients := make([]*websocket.Conn, 0, len(s.clients))
-	for conn := range s.clients {
-		clients = append(clients, conn)
+	clients := make([]*hmrClient, 0, len(s.clients))
+	for _, client := range s.clients {
+		clients = append(clients, client)
 	}
 	s.mu.RUnlock()
 
-	for _, conn := range clients {
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+	for _, client := range clients {
+		if err := client.writeMessage(data); err != nil {
 			logger.Debug(fmt.Sprintf("HMR send failed: %v", err))
-			conn.Close()
+			client.conn.Close()
 			s.mu.Lock()
-			delete(s.clients, conn)
+			delete(s.clients, client.conn)
 			s.mu.Unlock()
 		}
 	}

@@ -75,12 +75,8 @@ jobs:
         shell: cmd
 
       # No TAMK_HOME and no deployed assets: templates and the
-      # catalog are embedded, which the project creation below proves.
-      - name: Test version without deployed assets
-        run: |
-          .\tamk-windows-amd64.exe version
-        shell: pwsh
-
+      # catalog are embedded, which the project creation in the
+      # full-build job below proves.
       - name: Verify temp directory created
         run: |
           $tempDir = "$env:TEMP\tamk-tools"

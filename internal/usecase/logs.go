@@ -473,7 +473,7 @@ func (uc *LogsUseCase) selectDevice(ctx context.Context, adb, want string) (stri
 	case 1:
 		return ready[0].Serial, nil
 	case 0:
-		return "", errNoDevice{onAndroid: uc.onAndroid(), devices: devices}
+		return "", errNoDevice{onAndroid: uc.onAndroid(), devices: devices, adbFound: true}
 	default:
 		return "", fmt.Errorf("more than one device is connected (%s); pick one with --device <serial>", deviceList(ready))
 	}
@@ -493,15 +493,29 @@ func deviceList(devices []adbDevice) string {
 type errNoDevice struct {
 	onAndroid bool
 	devices   []adbDevice
+	// packageName names the app whose logs were asked for, so the
+	// error says what could not be shown, not just that a device
+	// is missing. adbFound records that adb itself exists: the
+	// android-tools install hint is only for when it does not.
+	packageName string
+	adbFound    bool
 }
 
 func (e errNoDevice) Error() string {
+	target := "the app"
+	if e.packageName != "" {
+		target = e.packageName
+	}
 	if e.onAndroid {
-		return "no adb device is connected, and Android does not let this process read another app's logs directly: logcat is isolated by uid, so Termux only sees its own logs, and scoped storage blocks the app's log file too.\n" +
-			"The path that works on this same phone is wireless debugging: Settings > Developer options > Wireless debugging, pair once with 'adb pair <host:port>', then run 'tamk logs --device <host:port>' with the connect address shown there (needs the android-tools package for adb in Termux).\n" +
+		adbHint := ""
+		if !e.adbFound {
+			adbHint = " (needs the android-tools package for adb in Termux)"
+		}
+		return fmt.Sprintf("no adb device is connected to show logs for %s, and Android does not let this process read another app's logs directly: logcat is isolated by uid, so Termux only sees its own logs, and scoped storage blocks the app's log file too.\n", target) +
+			"The path that works on this same phone is wireless debugging: Settings > Developer options > Wireless debugging, pair once with 'adb pair <host:port>', then run 'tamk logs --device <host:port>' with the connect address shown there" + adbHint + ".\n" +
 			"From a computer or emulator, connect USB or start the emulator and retry"
 	}
-	return "no adb device or emulator is connected: connect the phone by USB with USB debugging on, start an emulator, or use Wi-Fi with 'tamk logs --device <host:port>' after pairing wireless debugging on the phone"
+	return fmt.Sprintf("no adb device or emulator is connected to show logs for %s: connect the phone by USB with USB debugging on, start an emulator, or use Wi-Fi with 'tamk logs --device <host:port>' after pairing wireless debugging on the phone", target)
 }
 
 // logPackageRe is the shell-safe package shape: the name reaches
@@ -530,10 +544,13 @@ func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
 				return uc.runLocalFile(ctx, opts, path)
 			}
 		}
-		if uc.onAndroid() {
-			return fmt.Errorf("adb was not found and the app log file is not readable from here: Android isolates logcat by uid, so Termux cannot read the app's logs directly.\nInstall adb in Termux (android-tools package), pair wireless debugging to this same phone once ('adb pair <host:port>'), then run 'tamk logs --device <host:port>'")
+		if source == "file" {
+			return fmt.Errorf("could not read the log file of %s: none of the local paths is readable from here (%s), and adb was not found to read it from the device either. On the same phone, scoped storage normally blocks another app's files; pair wireless debugging once and pass --device <host:port>, or drop --source file to read logcat", opts.Package, strings.Join(appLogFileLocalPaths(opts.Package), ", "))
 		}
-		return fmt.Errorf("adb was not found: install the Android platform-tools and put adb on the PATH (or set ANDROID_HOME), then connect a device or start an emulator")
+		if uc.onAndroid() {
+			return fmt.Errorf("adb was not found and the log file of %s is not readable from here: Android isolates logcat by uid, so Termux cannot read the app's logs directly.\nInstall adb in Termux (android-tools package), pair wireless debugging to this same phone once ('adb pair <host:port>'), then run 'tamk logs --device <host:port>'", opts.Package)
+		}
+		return fmt.Errorf("adb was not found, so there is no way to reach %s: install the Android platform-tools and put adb on the PATH (or set ANDROID_HOME), then connect a device or start an emulator", opts.Package)
 	}
 
 	serial, err := uc.selectDevice(ctx, adb, opts.Device)
@@ -545,6 +562,13 @@ func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
 			if path := readableLocalLogFile(opts.Package); path != "" {
 				return uc.runLocalFile(ctx, opts, path)
 			}
+		}
+		if noDevice, ok := err.(errNoDevice); ok {
+			noDevice.packageName = opts.Package
+			err = noDevice
+		}
+		if source == "file" {
+			return fmt.Errorf("could not read the log file of %s: it is not readable locally (%s) and no device could be reached to read %s from it: %w", opts.Package, strings.Join(appLogFileLocalPaths(opts.Package), ", "), appLogFileDevicePath(opts.Package), err)
 		}
 		return err
 	}
@@ -679,11 +703,19 @@ func (uc *LogsUseCase) runDeviceFile(ctx context.Context, opts LogsOptions, adb,
 		}
 	}
 	if out, err := uc.adbOutput(ctx, adb, serial, "shell", "ls", path); err != nil || !strings.Contains(out, "app.log") {
+		cause := strings.TrimSpace(out)
+		if err != nil && cause == "" {
+			cause = err.Error()
+		}
 		legacy := legacyAppLogFileDevicePath(opts.Package)
 		if out, err := uc.adbOutput(ctx, adb, serial, "shell", "ls", legacy); err == nil && strings.Contains(out, "tamk.log") {
 			path = legacy
 		} else {
-			return fmt.Errorf("no app log file at %s on %s: open the app once (built with the current tamk) so it creates the file, then retry; 'tamk logs' without --source file reads logcat instead", path, serial)
+			legacyCause := strings.TrimSpace(out)
+			if err != nil && legacyCause == "" {
+				legacyCause = err.Error()
+			}
+			return fmt.Errorf("no log file for %s on %s: tried %s (%s) and the legacy %s (%s). Open the app once (built with the current tamk) so it creates the file, then retry; 'tamk logs' without --source file reads logcat instead", opts.Package, serial, path, cause, legacy, legacyCause)
 		}
 	}
 	printLine := func(line string) {

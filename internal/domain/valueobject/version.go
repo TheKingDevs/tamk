@@ -69,7 +69,3 @@ func (v Version) GreaterThan(other Version) bool {
 	}
 	return false
 }
-
-func (v Version) IsValid() bool {
-	return v.Major > 0 || v.Minor > 0 || v.Patch > 0
-}

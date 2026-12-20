@@ -9,7 +9,14 @@
 # This script redirects to the platform-specific installer.
 # =============================================================================
 
+# Same version derivation as the platform installers: git describe
+# of this checkout, with the version in code as the fallback.
 VERSION="1.0.0"
+SETUP_ROOT="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [[ -n "$SETUP_ROOT" ]] && command -v git &>/dev/null; then
+    DETECTED=$(git -C "$SETUP_ROOT" describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || true)
+    VERSION="${DETECTED:-$VERSION}"
+fi
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'

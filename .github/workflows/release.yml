@@ -1,17 +1,69 @@
 name: Release
 
-# Called by tags.yml after tag validation; a direct push trigger here
-# would run the release twice for the same tag. workflow_dispatch allows
-# re-running manually from a tag ref.
+# Called by tags.yml after tag validation (including its manual
+# dispatch path: a tag pushed with GITHUB_TOKEN triggers nothing,
+# so tags.yml calls this workflow directly). A direct push trigger
+# here would run the release twice for the same tag.
+# workflow_dispatch re-runs manually, but only from a tag ref.
 on:
   workflow_call:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v1.0.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Publish as a prerelease (never latest)'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'Publish as a prerelease (never latest)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
+  guard:
+    name: Require a tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Resolve and validate the release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          TAG="$INPUT_TAG"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            # Manual re-runs only from a tag ref: dispatching from
+            # a branch would stamp the branch name as the version.
+            case "$REF" in
+              refs/tags/v*) TAG="$REF_NAME" ;;
+              *)
+                echo "::error::Release must be dispatched from a tag ref (got $REF). Pick the tag in the workflow dispatch ref selector."
+                exit 1
+                ;;
+            esac
+          fi
+          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$'; then
+            echo "::error::Invalid release tag: $TAG (expected vMAJOR.MINOR.PATCH)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: guard
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -36,6 +88,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.guard.outputs.tag }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -47,12 +101,14 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          SUFFIX: ${{ matrix.suffix }}
+          TAG: ${{ needs.guard.outputs.tag }}
           CGO_ENABLED: '0'
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION=${TAG#v}
           go build -trimpath \
             -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=${VERSION}' -X 'github.com/TheKingDevs/tamk/internal/config.Commit=${GITHUB_SHA::8}' -X 'github.com/TheKingDevs/tamk/internal/config.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)'" \
-            -o tamk-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.suffix }} \
+            -o "tamk-${GOOS}-${GOARCH}${SUFFIX}" \
             ./cmd/tamk
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -62,12 +118,13 @@ jobs:
 
   release:
     name: Create Release
-    needs: build
+    needs: [guard, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.guard.outputs.tag }}
           fetch-depth: 0
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -97,8 +154,10 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
+          tag_name: ${{ needs.guard.outputs.tag }}
           generate_release_notes: true
-          make_latest: true
+          prerelease: ${{ inputs.prerelease }}
+          make_latest: ${{ !inputs.prerelease }}
           body: |
             ## Changes
 
@@ -124,7 +183,7 @@ jobs:
             Termux:
             ```bash
             pkg install wget
-            wget https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/tamk-android-arm64
+            wget https://github.com/${{ github.repository }}/releases/download/${{ needs.guard.outputs.tag }}/tamk-android-arm64
             chmod +x tamk-android-arm64
             mv tamk-android-arm64 $PREFIX/bin/tamk
             ```
