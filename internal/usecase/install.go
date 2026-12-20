@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html/template"
+	"io"
 	"mime"
 	"net"
 	"net/http"
 	"path/filepath"
 	"time"
 
+	"github.com/TheKingDevs/tamk/internal/config"
 	"github.com/TheKingDevs/tamk/pkg/logger"
 	"github.com/TheKingDevs/tamk/pkg/qrcode"
 )
@@ -24,10 +26,37 @@ type InstallOutput struct {
 	ServeDir string
 }
 
-type InstallUseCase struct{}
+// InstallUseCase installs the built APK one of two ways: the
+// local-network page with a QR code (Serve, the default, no adb
+// needed on any system), or straight to a connected device over
+// adb (InstallOnDevice: USB, emulator, or Wi-Fi including wireless
+// debugging to the same phone from Termux).
+type InstallUseCase struct {
+	cfg     *config.Config
+	devices *DeviceUseCase
+}
 
-func NewInstallUseCase() *InstallUseCase {
-	return &InstallUseCase{}
+func NewInstallUseCase(cfg *config.Config) *InstallUseCase {
+	return &InstallUseCase{cfg: cfg, devices: NewDeviceUseCase(cfg)}
+}
+
+// Devices exposes the shared device resolver (method matrix,
+// remembered selection) for the CLI's install flags.
+func (uc *InstallUseCase) Devices() *DeviceUseCase { return uc.devices }
+
+// InstallOnDevice installs the project's APK to a device over adb:
+// the explicit target (a Wi-Fi host:port is connected first, with
+// bounded retries), else the remembered device, else the only
+// ready one. It returns the serial installed to.
+func (uc *InstallUseCase) InstallOnDevice(ctx context.Context, projectPath, target string, method DeviceMethod, out io.Writer) (string, error) {
+	if err := uc.devices.CheckMethod(method, PurposeInstall); err != nil {
+		return "", err
+	}
+	apkPath, err := FindAPKInDir(projectPath)
+	if err != nil {
+		return "", err
+	}
+	return uc.devices.InstallAPK(ctx, apkPath, target, method, out)
 }
 
 func (uc *InstallUseCase) Serve(ctx context.Context, projectPath string, port int) (*InstallOutput, error) {

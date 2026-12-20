@@ -126,7 +126,7 @@ func TestLogFilterTagAndLevelFloor(t *testing.T) {
 
 func TestParseADBDevices(t *testing.T) {
 	out := "List of devices attached\nemulator-5554\tdevice\n192.168.0.10:37123\tdevice\nR58M123\toffline\n\n"
-	devices := parseADBDevices(out)
+	devices := ParseADBDevices(out)
 	if len(devices) != 3 || devices[0].Serial != "emulator-5554" ||
 		devices[1].Serial != "192.168.0.10:37123" || devices[2].State != "offline" {
 		t.Errorf("devices = %+v", devices)
@@ -243,18 +243,18 @@ func TestWireConsoleLogging(t *testing.T) {
 // on the phone adb usually already exists and the missing piece is
 // the wireless-debugging connection.
 func TestErrNoDeviceNamesTargetAndOmitsAndroidToolsWhenAdbExists(t *testing.T) {
-	withAdb := errNoDevice{onAndroid: true, packageName: "com.example.notify", adbFound: true}.Error()
+	withAdb := (&NoDeviceError{Platform: PlatformTermux, Package: "com.example.notify", ADBFound: true}).Error()
 	if !strings.Contains(withAdb, "com.example.notify") {
 		t.Errorf("error does not name the target package: %q", withAdb)
 	}
 	if strings.Contains(withAdb, "android-tools") {
 		t.Errorf("error suggests android-tools although adb exists: %q", withAdb)
 	}
-	withoutAdb := errNoDevice{onAndroid: true, packageName: "com.example.notify"}.Error()
+	withoutAdb := (&NoDeviceError{Platform: PlatformTermux, Package: "com.example.notify"}).Error()
 	if !strings.Contains(withoutAdb, "android-tools") {
 		t.Errorf("error without adb should keep the android-tools hint: %q", withoutAdb)
 	}
-	desktop := errNoDevice{packageName: "com.example.notify", adbFound: true}.Error()
+	desktop := (&NoDeviceError{Platform: PlatformLinux, Package: "com.example.notify", ADBFound: true}).Error()
 	if !strings.Contains(desktop, "com.example.notify") {
 		t.Errorf("desktop error does not name the target package: %q", desktop)
 	}
@@ -266,6 +266,7 @@ func TestLogsSourceFileNoAdbNamesTriedPaths(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("ANDROID_HOME", "")
 	t.Setenv("ANDROID_SDK_ROOT", "")
+	t.Setenv("TAMK_ADB", "")
 	t.Setenv("EXTERNAL_STORAGE", "")
 	home := t.TempDir()
 	t.Setenv("HOME", home)

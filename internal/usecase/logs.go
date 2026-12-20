@@ -3,13 +3,13 @@ package usecase
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +38,8 @@ import (
 //     another app's Android/data directory too. When neither path
 //     works the command says so and names the way that does:
 //     wireless debugging paired to the same phone, then
-//     `tamk logs --device <host:port>`.
+//     `tamk device pair`/`connect`, after which plain `tamk logs`
+//     reuses the remembered connection.
 
 type LogLevel int
 
@@ -309,8 +310,15 @@ func FormatLogEntry(e LogEntry, color bool) string {
 
 // LogsOptions is one `tamk logs` invocation.
 type LogsOptions struct {
-	Package  string
-	Device   string // adb serial or host:port; empty = the only device
+	Package string
+	// Device is an adb serial or Wi-Fi host:port. Empty means the
+	// remembered device ('tamk device connect' / 'use'), else the
+	// only ready device.
+	Device string
+	// Method optionally pins how the device is reached: usb, wifi,
+	// emulator, or local (same phone, log file only). lan cannot
+	// log and is reported as such, with the recommended method.
+	Method   string
 	Source   string // auto, logcat, file
 	MinLevel LogLevel
 	Tag      string
@@ -322,11 +330,12 @@ type LogsOptions struct {
 }
 
 type LogsUseCase struct {
-	cfg *config.Config
+	cfg     *config.Config
+	devices *DeviceUseCase
 }
 
 func NewLogsUseCase(cfg *config.Config) *LogsUseCase {
-	return &LogsUseCase{cfg: cfg}
+	return &LogsUseCase{cfg: cfg, devices: NewDeviceUseCase(cfg)}
 }
 
 // appLogFileDevicePath is where the generated logger writes on the
@@ -362,66 +371,7 @@ func appLogFileLocalPaths(packageName string) []string {
 }
 
 func (uc *LogsUseCase) onAndroid() bool {
-	if uc.cfg != nil && uc.cfg.IsTermux() {
-		return true
-	}
-	return os.Getenv("ANDROID_ROOT") != "" || runtime.GOOS == "android"
-}
-
-// findADB locates the adb binary: PATH first, then the usual SDK
-// locations, then the tamk tools directory.
-func (uc *LogsUseCase) findADB() string {
-	name := "adb"
-	if runtime.GOOS == "windows" {
-		name = "adb.exe"
-	}
-	if path, err := exec.LookPath(name); err == nil {
-		return path
-	}
-	var roots []string
-	for _, env := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
-		if v := os.Getenv(env); v != "" {
-			roots = append(roots, v)
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		roots = append(roots,
-			filepath.Join(home, "Android", "Sdk"),
-			filepath.Join(home, "Library", "Android", "sdk"),
-			filepath.Join(home, "AppData", "Local", "Android", "Sdk"),
-		)
-	}
-	if uc.cfg != nil && uc.cfg.ToolsDir != "" {
-		roots = append(roots, uc.cfg.ToolsDir)
-	}
-	for _, root := range roots {
-		for _, candidate := range []string{
-			filepath.Join(root, "platform-tools", name),
-			filepath.Join(root, name),
-		} {
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() { // #nosec G703 -- SDK roots from the user environment, stat only
-				return candidate
-			}
-		}
-	}
-	return ""
-}
-
-type adbDevice struct {
-	Serial string
-	State  string
-}
-
-func parseADBDevices(output string) []adbDevice {
-	var devices []adbDevice
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) < 2 || fields[0] == "List" || fields[0] == "*" {
-			continue
-		}
-		devices = append(devices, adbDevice{Serial: fields[0], State: fields[1]})
-	}
-	return devices
+	return uc.devices.Platform() == PlatformTermux || os.Getenv("ANDROID_ROOT") != ""
 }
 
 func (uc *LogsUseCase) adbOutput(ctx context.Context, adb, serial string, args ...string) (string, error) {
@@ -430,92 +380,8 @@ func (uc *LogsUseCase) adbOutput(ctx context.Context, adb, serial string, args .
 		full = append(full, "-s", serial)
 	}
 	full = append(full, args...)
-	out, err := exec.CommandContext(ctx, adb, full...).CombinedOutput() // #nosec G204 -- adb resolved by findADB, fixed argv
+	out, err := exec.CommandContext(ctx, adb, full...).CombinedOutput() // #nosec G204 -- adb resolved by the device resolver, fixed argv
 	return string(out), err
-}
-
-// selectDevice resolves which adb target to use, connecting first
-// when the user named a host:port that is not connected yet (the
-// wireless-debugging path, including to the same phone).
-func (uc *LogsUseCase) selectDevice(ctx context.Context, adb, want string) (string, error) {
-	out, err := uc.adbOutput(ctx, adb, "", "devices")
-	if err != nil {
-		return "", fmt.Errorf("adb devices failed: %s", strings.TrimSpace(out))
-	}
-	devices := parseADBDevices(out)
-	ready := []adbDevice{}
-	for _, d := range devices {
-		if d.State == "device" {
-			ready = append(ready, d)
-		}
-	}
-	if want != "" {
-		for _, d := range ready {
-			if d.Serial == want {
-				return want, nil
-			}
-		}
-		if strings.Contains(want, ":") {
-			connectOut, _ := uc.adbOutput(ctx, adb, "", "connect", want)
-			out, err = uc.adbOutput(ctx, adb, "", "devices")
-			if err == nil {
-				for _, d := range parseADBDevices(out) {
-					if d.Serial == want && d.State == "device" {
-						return want, nil
-					}
-				}
-			}
-			return "", fmt.Errorf("could not connect to %s over adb: %s\nPair first if this is wireless debugging: on the phone, Settings > Developer options > Wireless debugging > Pair device with pairing code, then 'adb pair <host:port>' once, and retry with the connect port shown on the Wireless debugging screen", want, strings.TrimSpace(connectOut))
-		}
-		return "", fmt.Errorf("device %q is not connected and ready; connected: %s", want, deviceList(devices))
-	}
-	switch len(ready) {
-	case 1:
-		return ready[0].Serial, nil
-	case 0:
-		return "", errNoDevice{onAndroid: uc.onAndroid(), devices: devices, adbFound: true}
-	default:
-		return "", fmt.Errorf("more than one device is connected (%s); pick one with --device <serial>", deviceList(ready))
-	}
-}
-
-func deviceList(devices []adbDevice) string {
-	if len(devices) == 0 {
-		return "none"
-	}
-	parts := make([]string, len(devices))
-	for i, d := range devices {
-		parts[i] = d.Serial + " (" + d.State + ")"
-	}
-	return strings.Join(parts, ", ")
-}
-
-type errNoDevice struct {
-	onAndroid bool
-	devices   []adbDevice
-	// packageName names the app whose logs were asked for, so the
-	// error says what could not be shown, not just that a device
-	// is missing. adbFound records that adb itself exists: the
-	// android-tools install hint is only for when it does not.
-	packageName string
-	adbFound    bool
-}
-
-func (e errNoDevice) Error() string {
-	target := "the app"
-	if e.packageName != "" {
-		target = e.packageName
-	}
-	if e.onAndroid {
-		adbHint := ""
-		if !e.adbFound {
-			adbHint = " (needs the android-tools package for adb in Termux)"
-		}
-		return fmt.Sprintf("no adb device is connected to show logs for %s, and Android does not let this process read another app's logs directly: logcat is isolated by uid, so Termux only sees its own logs, and scoped storage blocks the app's log file too.\n", target) +
-			"The path that works on this same phone is wireless debugging: Settings > Developer options > Wireless debugging, pair once with 'adb pair <host:port>', then run 'tamk logs --device <host:port>' with the connect address shown there" + adbHint + ".\n" +
-			"From a computer or emulator, connect USB or start the emulator and retry"
-	}
-	return fmt.Sprintf("no adb device or emulator is connected to show logs for %s: connect the phone by USB with USB debugging on, start an emulator, or use Wi-Fi with 'tamk logs --device <host:port>' after pairing wireless debugging on the phone", target)
 }
 
 // logPackageRe is the shell-safe package shape: the name reaches
@@ -536,8 +402,31 @@ func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
 	if source == "" {
 		source = "auto"
 	}
+	method, err := ParseDeviceMethod(opts.Method)
+	if err != nil {
+		return err
+	}
+	// A method that cannot log here fails before anything else,
+	// naming the method to use and the recommended one. local is
+	// the same-phone log file; lan is install-only.
+	if err := uc.devices.CheckMethod(method, PurposeLogs); err != nil {
+		return err
+	}
+	if method == MethodLocal {
+		if opts.Device != "" {
+			return fmt.Errorf("--method local reads the log file on this same phone and takes no --device; drop one of them (for a connected device use --method wifi, usb or emulator)")
+		}
+		if source == "logcat" {
+			return fmt.Errorf("--method local cannot read logcat: Android isolates it by uid, so this process only sees its own logs. Use --source file for the app's log file, or Wi-Fi ('tamk device connect <host:port>' after pairing) for full logs")
+		}
+		if path := readableLocalLogFile(opts.Package); path != "" {
+			return uc.runLocalFile(ctx, opts, path)
+		}
+		return fmt.Errorf("the log file of %s is not readable from here (%s): scoped storage normally blocks another app's files. The reliable path on this same phone is Wi-Fi: pair once with 'tamk device pair <host:port>', connect with 'tamk device connect <host:port>', then 'tamk logs' reuses that connection",
+			opts.Package, strings.Join(appLogFileLocalPaths(opts.Package), ", "))
+	}
 
-	adb := uc.findADB()
+	adb := uc.devices.ADBPath()
 	if adb == "" {
 		if source == "file" || source == "auto" {
 			if path := readableLocalLogFile(opts.Package); path != "" {
@@ -545,27 +434,34 @@ func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
 			}
 		}
 		if source == "file" {
-			return fmt.Errorf("could not read the log file of %s: none of the local paths is readable from here (%s), and adb was not found to read it from the device either. On the same phone, scoped storage normally blocks another app's files; pair wireless debugging once and pass --device <host:port>, or drop --source file to read logcat", opts.Package, strings.Join(appLogFileLocalPaths(opts.Package), ", "))
+			return fmt.Errorf("could not read the log file of %s: none of the local paths is readable from here (%s), and adb was not found to read it from the device either. On the same phone, scoped storage normally blocks another app's files; pair wireless debugging once ('tamk device pair <host:port>'), connect ('tamk device connect <host:port>'), or drop --source file to read logcat. To get adb on %s: %s",
+				opts.Package, strings.Join(appLogFileLocalPaths(opts.Package), ", "), uc.devices.Platform().Label(), uc.devices.ADBInstallGuidance())
 		}
 		if uc.onAndroid() {
-			return fmt.Errorf("adb was not found and the log file of %s is not readable from here: Android isolates logcat by uid, so Termux cannot read the app's logs directly.\nInstall adb in Termux (android-tools package), pair wireless debugging to this same phone once ('adb pair <host:port>'), then run 'tamk logs --device <host:port>'", opts.Package)
+			return fmt.Errorf("adb was not found and the log file of %s is not readable from here: Android isolates logcat by uid, so Termux cannot read the app's logs directly.\nInstall adb in Termux ('pkg install android-tools'), pair wireless debugging to this same phone once ('tamk device pair <host:port>'), then 'tamk device connect <host:port>' and 'tamk logs'", opts.Package)
 		}
-		return fmt.Errorf("adb was not found, so there is no way to reach %s: install the Android platform-tools and put adb on the PATH (or set ANDROID_HOME), then connect a device or start an emulator", opts.Package)
+		return fmt.Errorf("adb was not found, so there is no way to reach %s from %s: %s. Then connect a device ('tamk device connect --method usb', or Wi-Fi with 'tamk device connect <host:port>') or start an emulator",
+			opts.Package, uc.devices.Platform().Label(), uc.devices.ADBInstallGuidance())
 	}
 
-	serial, err := uc.selectDevice(ctx, adb, opts.Device)
+	// One resolver for every command: explicit --device (connecting
+	// a Wi-Fi address first, with bounded retries), else the
+	// remembered device, else the only ready one.
+	serial, err := uc.devices.Resolve(ctx, opts.Device, method, PurposeLogs, opts.Out)
 	if err != nil {
-		// Same-phone fallback: the log file may be readable even
-		// with no adb target, on older Android or with storage
-		// access granted.
-		if source != "logcat" {
+		// Same-phone fallback, only when the user did not name a
+		// device or method: the log file may be readable even with
+		// no adb target, on older Android or with storage access
+		// granted. An explicit target that failed is reported, not
+		// silently swapped for a local file.
+		if source != "logcat" && opts.Device == "" && method == "" {
 			if path := readableLocalLogFile(opts.Package); path != "" {
 				return uc.runLocalFile(ctx, opts, path)
 			}
 		}
-		if noDevice, ok := err.(errNoDevice); ok {
-			noDevice.packageName = opts.Package
-			err = noDevice
+		var noDevice *NoDeviceError
+		if errors.As(err, &noDevice) {
+			noDevice.Package = opts.Package
 		}
 		if source == "file" {
 			return fmt.Errorf("could not read the log file of %s: it is not readable locally (%s) and no device could be reached to read %s from it: %w", opts.Package, strings.Join(appLogFileLocalPaths(opts.Package), ", "), appLogFileDevicePath(opts.Package), err)
@@ -576,7 +472,7 @@ func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
 	// The app must be installed; an empty stream with no
 	// explanation is the failure mode this check exists to avoid.
 	if out, err := uc.adbOutput(ctx, adb, serial, "shell", "pm", "path", opts.Package); err != nil || !strings.Contains(out, "package:") {
-		return fmt.Errorf("%s is not installed on %s: build and install it first ('tamk build', then 'tamk install' or adb install), then run 'tamk logs' again", opts.Package, serial)
+		return fmt.Errorf("%s is not installed on %s: build and install it first ('tamk build', then 'tamk install --adb' or the QR page from 'tamk install'), then run 'tamk logs' again", opts.Package, serial)
 	}
 
 	if source == "file" {
@@ -750,7 +646,7 @@ func (uc *LogsUseCase) runDeviceFile(ctx context.Context, opts LogsOptions, adb,
 // until the context ends (Ctrl+C) or the command exits.
 func (uc *LogsUseCase) stream(ctx context.Context, opts LogsOptions, adb, serial string, args []string, handle func(string)) error {
 	full := append([]string{"-s", serial}, args...)
-	cmd := exec.CommandContext(ctx, adb, full...) // #nosec G204 -- adb resolved by findADB, fixed argv
+	cmd := exec.CommandContext(ctx, adb, full...) // #nosec G204 -- adb resolved by the device resolver, fixed argv
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

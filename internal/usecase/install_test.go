@@ -21,7 +21,7 @@ func TestInstallServe_RequiresToken(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	out, err := NewInstallUseCase().Serve(ctx, dir, 0)
+	out, err := NewInstallUseCase(nil).Serve(ctx, dir, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
