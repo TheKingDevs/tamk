@@ -50,6 +50,23 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   the whole app process plus system lines about the package, with
   secret redaction in both modes.
 
+- **Pairing code from a connected device (optional shortcut)**:
+  `tamk device pair --from-connected [id|serial]`, also offered
+  inside the guided flow when exactly one phone is ready, asks an
+  already connected, trusted device to enable its wireless
+  pairing code (`adb mdns enable-code`, platform-tools 37.0.4+ —
+  still a canary in December 2026, so most adb installs do not
+  have it yet). Capability is probed first and the attempt is
+  bounded by a short timeout against a ready serial only, so an
+  adb without mDNS (for example Termux `android-tools`), no ready
+  device, or a device that does not answer falls back to the
+  manual pairing screen with a clean message instead of a raw adb
+  error or a hang. It cannot do a first pairing (an untrusted host
+  has no connection to ask through) and does not pair by itself:
+  the pairing address and code are still read on the phone, and
+  the code is never stored or logged. See
+  documentation/DEVICE_CONNECTION.md.
+
 ### Fixed
 
 - **Device input validation and output format**: an address that

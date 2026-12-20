@@ -98,7 +98,7 @@ tamk version
 | `tamk setup` | Baixa as ferramentas de build e a plataforma Android e cria a chave de assinatura de debug |
 | `tamk install [porta] [-p projeto]` | Instala o APK: pagina QR na rede local (padrao), ou direto no aparelho conectado com `--adb`/`--device id-ou-serial-ou-host:porta`/`--method usb\|wifi\|emulator\|local` |
 | `tamk logs [-p projeto]` | Logs do app instalado: so linhas do app por padrao (`--all` alarga para processo + sistema), seguir em tempo real, filtro por nivel/tag, crash com stack (`--source file`, `--device id-ou-serial-ou-host:porta`, `--method usb\|wifi\|emulator\|local`; sem `--device`, usa o aparelho lembrado; ver documentation/APP_LOGS.md) |
-| `tamk device` | Aparelhos conhecidos e conexao: `--list` (ids e estados reais), `--connect` (fluxo guiado Wi-Fi com as duas portas, ou `--connect <endereco|id>`), `--remove <id>`, mais os alias `list`, `status`, `methods` (matriz metodo x sistema), `connect`, `pair` (codigo so no prompt mascarado), `disconnect`, `use`; metodo nao suportado no sistema informa o recomendado (ver documentation/DEVICE_CONNECTION.md) |
+| `tamk device` | Aparelhos conhecidos e conexao: `--list` (ids e estados reais), `--connect` (fluxo guiado Wi-Fi com as duas portas, ou `--connect <endereco|id>`), `--remove <id>`, mais os alias `list`, `status`, `methods` (matriz metodo x sistema), `connect`, `pair` (codigo so no prompt mascarado; `pair --from-connected` pede o codigo ao aparelho ja conectado, com adb novo, e cai no manual sem ele), `disconnect`, `use`; metodo nao suportado no sistema informa o recomendado (ver documentation/DEVICE_CONNECTION.md) |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
 | `tamk shell` | REPL interativo |

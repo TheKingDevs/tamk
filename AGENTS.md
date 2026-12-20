@@ -250,7 +250,7 @@ tamk/
 | `tamk dev` | `newDevCmd` | HMR development mode with live reload |
 | `tamk run [ARQUIVO]` | `newRunCmd` | Execute Kotlin/Java snippet |
 | `tamk install [port]` | `newInstallCmd` | Install APK: HTTP + QR page by default, or straight to a connected device (`--adb`/`--device <id|serial|host:port>`/`--method`) |
-| `tamk device` | `newDeviceCmd` | Connect phone/emulator (USB, Wi-Fi pairing, emulator, LAN, same-phone); literal `--list`/`--connect` (guided two-port Wi-Fi flow)/`--remove <id>` plus subcommand aliases `list`/`status`/`methods`/`connect`/`pair`/`remove`/`disconnect`/`use`; known-device registry with stable ids (`~/.tamk/devices.json`) feeds `--device <id>` in `logs`/`install`, remembered default feeds plain `logs` and `install --adb` |
+| `tamk device` | `newDeviceCmd` | Connect phone/emulator (USB, Wi-Fi pairing, emulator, LAN, same-phone); literal `--list`/`--connect` (guided two-port Wi-Fi flow)/`--remove <id>` plus subcommand aliases `list`/`status`/`methods`/`connect`/`pair`/`remove`/`disconnect`/`use`; known-device registry with stable ids (`~/.tamk/devices.json`) feeds `--device <id>` in `logs`/`install`, remembered default feeds plain `logs` and `install --adb`; optional `pair --from-connected [id]` asks a ready trusted device to enable its wireless pairing code (`adb mdns enable-code`, platform-tools 37.0.4+ canary) with capability probe, short timeout and clean fallback to manual pairing — never a first pairing, code still read on the phone |
 | `tamk logs` | `newLogsCmd` | Installed app logs, app lines only by default (`--all` widens, `--device <id>`, `--method`, `--source file`) |
 | `tamk setup` | `newSetupCmd` | Download SDK + generate debug keystore |
 | `tamk update` | `newUpdateCmd` | Check and install updates |

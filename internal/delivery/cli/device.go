@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,8 @@ import (
 //	tamk device list|status|methods
 //	tamk device connect [--method usb|emulator] [host:port|serial|id]
 //	tamk device pair 192.168.0.10:40231   code at a masked prompt
+//	tamk device pair --from-connected     ask a connected device to
+//	                                      enable its pairing code
 //	tamk device remove 1
 //	tamk device disconnect 192.168.0.10:37123
 //	tamk device use emulator-5554   remember the default device
@@ -77,6 +80,7 @@ The same actions as subcommands (aliases, same behavior):
   tamk device connect --method emulator
   tamk device connect 192.168.0.10:37123 --pair 192.168.0.10:40231
   tamk device pair 192.168.0.10:40231
+  tamk device pair --from-connected 1
   tamk device remove 1           same as --remove 1
   tamk device disconnect 192.168.0.10:37123
   tamk device use emulator-5554  remember the default device
@@ -99,7 +103,17 @@ is typed where the connect address belongs.
 A successful connect is remembered as the default: plain 'tamk
 logs' and 'tamk install --adb' then reach that device. 'tamk
 device use --clear' forgets the default. A method that does not
-exist on this system says so and names the one to use instead.`,
+exist on this system says so and names the one to use instead.
+
+One optional shortcut: when a phone is already connected and
+trusted (USB, or Wi-Fi it paired with before), newer adb
+(platform-tools 37.0.4+) can ask it to enable its wireless
+pairing code, so the pairing screen may not need opening by hand:
+'tamk device pair --from-connected [id]', also offered inside the
+guided flow. It cannot do a first pairing (an untrusted host has
+no connection to ask through), the code still has to be read on
+the phone, and an adb without the feature falls back to the
+manual pairing screen with a clean message.`,
 		// One positional argument is allowed because
 		// '--connect <target>' (space form) leaves the target
 		// positional: a flag with an optional value cannot also
@@ -397,6 +411,7 @@ func runGuidedWiFiConnect(cmd *cobra.Command, uc *usecase.DeviceUseCase, attempt
 	}
 	alreadyPaired := isYes(answer)
 	if !alreadyPaired {
+		offerEnablePairingCode(cmd, uc, out)
 		fmt.Fprintln(out)
 		fmt.Fprintln(out, "Step 1 of 2 — Pairing (first time only)")
 		fmt.Fprintln(out, "  On the phone, tap 'Pair device with pairing code'. That screen shows")
@@ -445,6 +460,63 @@ func runGuidedWiFiConnect(cmd *cobra.Command, uc *usecase.DeviceUseCase, attempt
 			attempts: attempts, noSelect: noSelect,
 		})
 	}
+}
+
+// offerEnablePairingCode is the optional shortcut inside the
+// guided flow: when exactly one phone is already connected and
+// ready, ask whether to have it enable its wireless pairing code
+// (newer adb only) before opening the pairing screen by hand.
+// Declining, an adb without the feature, a timeout, or any other
+// failure all land in the same place: a clean line and the manual
+// step 1 below. Success only asks the phone to show a code; the
+// pairing address and code are still read on the phone in step 1,
+// and the text says so instead of promising automatic pairing.
+func offerEnablePairingCode(cmd *cobra.Command, uc *usecase.DeviceUseCase, out io.Writer) {
+	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	dev, ok := uc.ReadyTrustedDevice(ctx)
+	cancel()
+	if !ok {
+		return
+	}
+	name := dev.Serial
+	if dev.Model != "" {
+		name += " (" + dev.Model + ")"
+	}
+	fmt.Fprintln(out)
+	fmt.Fprintf(out, "%s is already connected and ready. With a newer adb, tamk can ask\n", name)
+	fmt.Fprintln(out, "it to enable its wireless pairing code, so you may not need to open")
+	fmt.Fprintln(out, "the pairing screen by hand. The code still has to be read on the")
+	fmt.Fprintln(out, "phone either way.")
+	answer, err := ask("Try asking the connected device to show a pairing code first? [y/N]", "")
+	if err != nil || !isYes(answer) {
+		return
+	}
+	ctx, cancel = signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	asked, err := uc.EnablePairingCode(ctx, dev.Serial)
+	cancel()
+	if err != nil {
+		printWrapped(out, "That shortcut did not work: "+err.Error(), termWidth(), "  ")
+		fmt.Fprintln(out, "Continuing with pairing by hand below.")
+		return
+	}
+	renderPairingCodeEnabled(out, asked)
+}
+
+// renderPairingCodeEnabled states exactly what the shortcut did
+// and did not do: the phone was asked to show a code, nothing is
+// paired yet, and the code is read on the phone, never by tamk.
+func renderPairingCodeEnabled(out io.Writer, dev usecase.DeviceInfo) {
+	name := dev.Serial
+	if dev.Model != "" {
+		name += " (" + dev.Model + ")"
+	}
+	fmt.Fprintf(out, "Asked %s to enable its wireless pairing code.\n", name)
+	fmt.Fprintln(out, "Look at the phone: the pairing code screen (or a notification for")
+	fmt.Fprintln(out, "it) should appear there. tamk cannot read the code for you and")
+	fmt.Fprintln(out, "nothing is paired yet: pairing still needs the pairing address")
+	fmt.Fprintln(out, "and the 6-digit code from that screen. If nothing appears on the")
+	fmt.Fprintln(out, "phone, open 'Pair device with pairing code' by hand instead")
+	fmt.Fprintln(out, "(Settings > Developer options > Wireless debugging).")
 }
 
 // askEndpoint prompts until a valid host:port is typed, explaining
@@ -500,7 +572,7 @@ func renderConnected(out io.Writer, dev usecase.DeviceInfo, noSelect bool) {
 }
 
 func newDevicePairCmd(uc *usecase.DeviceUseCase) *cobra.Command {
-	var noConnect bool
+	var noConnect, fromConnected bool
 	cmd := &cobra.Command{
 		Use:   "pair [host:port]",
 		Short: "Pair with wireless debugging (code asked at a masked prompt)",
@@ -515,74 +587,125 @@ Pairing alone does not connect the device. On a terminal tamk then
 asks for the connect address from the main Wireless debugging
 screen (a different port) and connects right away; --no-connect
 skips that. The guided 'tamk device --connect' does both steps
-with the screens explained in order.`,
+with the screens explained in order.
+
+With --from-connected, tamk instead asks a phone that is already
+connected and trusted (USB, or Wi-Fi it paired with before; pass
+its id or serial when several are ready) to enable its wireless
+pairing code, so the pairing screen may not need opening by hand.
+That needs a newer adb (platform-tools 37.0.4+); an older adb, no
+ready device, or a device that does not answer falls back to
+pairing by hand on a terminal, with a clean message either way.
+It cannot do a first pairing — an untrusted host has no
+connection to ask through — and it does not pair by itself: the
+pairing address and code still have to be read on the phone and
+given to 'tamk device pair <host:port>' or the guided flow.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			endpoint := ""
+			arg := ""
 			if len(args) > 0 {
-				endpoint = args[0]
+				arg = args[0]
 			}
-			out := cmd.OutOrStdout()
-			if endpoint == "" {
-				if !stdinIsTerminal() {
-					return fmt.Errorf("which pairing address? Use 'tamk device pair <host:port>' with the address from the phone's 'Pair device with pairing code' screen, or 'tamk device --connect' for the guided flow")
-				}
-				fmt.Fprintln(out, "On the phone: Settings > Developer options > Wireless debugging >")
-				fmt.Fprintln(out, "'Pair device with pairing code'. That screen shows the pairing")
-				fmt.Fprintln(out, "address and the 6-digit code; keep it open.")
-				asked, err := askEndpoint(out, "Pairing address (host:port from the pairing screen)")
-				if err != nil {
-					return err
-				}
-				endpoint = asked
+			if fromConnected {
+				return runEnablePairingCode(cmd, uc, arg, noConnect)
 			}
-			// Validate the address before asking the code, so a
-			// mistyped address never costs a code entry (the code
-			// changes when the pairing screen closes).
-			normalized, err := usecase.ParseDeviceEndpoint(endpoint)
-			if err != nil {
-				return err
-			}
-			if err := uc.CheckMethod(usecase.MethodWiFi, usecase.PurposeConnect); err != nil {
-				return err
-			}
-			code, err := askPairingCode()
-			if err != nil {
-				return err
-			}
-			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			err = uc.Pair(ctx, normalized, code)
-			cancel()
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(out, "Paired. Pairing alone does not connect the device.")
-			if noConnect || !stdinIsTerminal() {
-				fmt.Fprintln(out, "Now connect to the address on the phone's main Wireless debugging screen (a different port):")
-				fmt.Fprintln(out, "  tamk device --connect <host:port>")
-				return nil
-			}
-			fmt.Fprintln(out, "Go back to the main Wireless debugging screen: it shows the connect")
-			fmt.Fprintln(out, "address, with a different port from the pairing address.")
-			for {
-				connectEndpoint, err := askEndpoint(out, "Connect address (host:port from the main Wireless debugging screen)")
-				if err != nil {
-					return err
-				}
-				if connectEndpoint == normalized {
-					fmt.Fprintf(out, "  That is the pairing address (%s), not the connect address: the pairing\n", connectEndpoint)
-					fmt.Fprintln(out, "  port only accepts the pairing code and refuses connections. Type the")
-					fmt.Fprintln(out, "  address from the main Wireless debugging screen instead.")
-					continue
-				}
-				return runDeviceConnect(cmd, uc, connectRequest{
-					method: usecase.MethodWiFi, target: connectEndpoint, attempts: 3,
-				})
-			}
+			return runManualPair(cmd, uc, arg, noConnect)
 		},
 	}
 	cmd.Flags().BoolVar(&noConnect, "no-connect", false, "Only pair; do not ask for the connect address afterwards")
+	cmd.Flags().BoolVar(&fromConnected, "from-connected", false, "Ask an already connected, trusted device to enable its wireless pairing code (newer adb; optional id/serial argument); falls back to pairing by hand")
 	return cmd
+}
+
+// runEnablePairingCode is `pair --from-connected [id|serial]`:
+// ask the trusted device to show a pairing code, then say exactly
+// what remains to be done by hand. An adb without the feature, no
+// ready device, or a timeout falls back to the manual pairing
+// flow on a terminal instead of failing; off a terminal it is a
+// clean error naming the manual path, never a fake success.
+func runEnablePairingCode(cmd *cobra.Command, uc *usecase.DeviceUseCase, target string, noConnect bool) error {
+	out := cmd.OutOrStdout()
+	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	dev, err := uc.EnablePairingCode(ctx, target)
+	cancel()
+	if err == nil {
+		renderPairingCodeEnabled(out, dev)
+		fmt.Fprintln(out, "Then pair with the address and code on that screen:")
+		fmt.Fprintln(out, "  tamk device pair <pairing-host:port>")
+		fmt.Fprintln(out, "or run 'tamk device --connect' and answer that you have not paired yet.")
+		return nil
+	}
+	fallback := errors.Is(err, usecase.ErrEnablePairingCodeUnsupported) ||
+		errors.Is(err, usecase.ErrEnablePairingCodeTimeout) ||
+		errors.Is(err, usecase.ErrNoReadyDeviceForPairingCode)
+	if fallback && stdinIsTerminal() {
+		printWrapped(out, "That shortcut did not work: "+err.Error(), termWidth(), "")
+		fmt.Fprintln(out, "Falling back to pairing by hand.")
+		return runManualPair(cmd, uc, "", noConnect)
+	}
+	return err
+}
+
+// runManualPair is the pairing flow by hand: pairing address and
+// code from the phone's pairing screen, then the connect address.
+func runManualPair(cmd *cobra.Command, uc *usecase.DeviceUseCase, endpoint string, noConnect bool) error {
+	out := cmd.OutOrStdout()
+	if endpoint == "" {
+		if !stdinIsTerminal() {
+			return fmt.Errorf("which pairing address? Use 'tamk device pair <host:port>' with the address from the phone's 'Pair device with pairing code' screen, or 'tamk device --connect' for the guided flow")
+		}
+		fmt.Fprintln(out, "On the phone: Settings > Developer options > Wireless debugging >")
+		fmt.Fprintln(out, "'Pair device with pairing code'. That screen shows the pairing")
+		fmt.Fprintln(out, "address and the 6-digit code; keep it open.")
+		asked, err := askEndpoint(out, "Pairing address (host:port from the pairing screen)")
+		if err != nil {
+			return err
+		}
+		endpoint = asked
+	}
+	// Validate the address before asking the code, so a
+	// mistyped address never costs a code entry (the code
+	// changes when the pairing screen closes).
+	normalized, err := usecase.ParseDeviceEndpoint(endpoint)
+	if err != nil {
+		return err
+	}
+	if err := uc.CheckMethod(usecase.MethodWiFi, usecase.PurposeConnect); err != nil {
+		return err
+	}
+	code, err := askPairingCode()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	err = uc.Pair(ctx, normalized, code)
+	cancel()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "Paired. Pairing alone does not connect the device.")
+	if noConnect || !stdinIsTerminal() {
+		fmt.Fprintln(out, "Now connect to the address on the phone's main Wireless debugging screen (a different port):")
+		fmt.Fprintln(out, "  tamk device --connect <host:port>")
+		return nil
+	}
+	fmt.Fprintln(out, "Go back to the main Wireless debugging screen: it shows the connect")
+	fmt.Fprintln(out, "address, with a different port from the pairing address.")
+	for {
+		connectEndpoint, err := askEndpoint(out, "Connect address (host:port from the main Wireless debugging screen)")
+		if err != nil {
+			return err
+		}
+		if connectEndpoint == normalized {
+			fmt.Fprintf(out, "  That is the pairing address (%s), not the connect address: the pairing\n", connectEndpoint)
+			fmt.Fprintln(out, "  port only accepts the pairing code and refuses connections. Type the")
+			fmt.Fprintln(out, "  address from the main Wireless debugging screen instead.")
+			continue
+		}
+		return runDeviceConnect(cmd, uc, connectRequest{
+			method: usecase.MethodWiFi, target: connectEndpoint, attempts: 3,
+		})
+	}
 }
 
 func newDeviceRemoveCmd(uc *usecase.DeviceUseCase) *cobra.Command {
