@@ -46,11 +46,19 @@ func TestCLISweepInvalidInvocationsFail(t *testing.T) {
 		{"install", "--method", "lan", "--device", "emulator-5554"},
 		{"install", "8080", "--adb"},
 		{"device", "bogus"},
-		{"device", "list", "extra"},
-		{"device", "connect", "a", "b"},
-		{"device", "connect", "--attempts", "0"},
-		{"device", "connect", "--attempts", "9"},
-		{"device", "connect", "--method", "bogus"},
+		{"device", "list"},
+		{"device", "status"},
+		{"device", "connect", "--method", "usb"},
+		{"device", "remove", "1"},
+		{"device", "--connect", "a", "b"},
+		{"device", "--connect", "--attempts", "0"},
+		{"device", "--connect", "--attempts", "9"},
+		{"device", "--connect", "--method", "bogus"},
+		{"install", "device", "1"},
+		{"install", "device"},
+		{"logs", "device", "1"},
+		{"help", "device-connect"},
+		{"help", "device-usr"},
 		{"device", "pair", "a", "b"},
 		{"device", "disconnect", "--all", "192.168.0.10:37123"},
 		{"device", "use", "--clear", "emulator-5554"},
@@ -70,7 +78,7 @@ func TestCLISweepInvalidInvocationsFail(t *testing.T) {
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetArgs(args)
-		if err := cmd.ExecuteContext(context.Background()); err == nil {
+		if err := executeCommand(context.Background(), cmd); err == nil {
 			t.Errorf("tamk %s: succeeded, want usage error (output: %q)", strings.Join(args, " "), out.String())
 		}
 	}
@@ -95,8 +103,12 @@ func TestCLISweepValidInvocations(t *testing.T) {
 		{"device", "--help"},
 		{"help", "device"},
 		{"device", "methods"},
-		{"device", "connect", "--help"},
 		{"device", "pair", "--help"},
+		{"help", "device-pair"},
+		{"help", "device-use"},
+		{"help", "device", "use"},
+		{"help", "libs-install"},
+		{"help", "completion-bash"},
 		{"install", "--help"},
 	} {
 		cmd := NewRootCmd()
@@ -104,7 +116,7 @@ func TestCLISweepValidInvocations(t *testing.T) {
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetArgs(args)
-		if err := cmd.ExecuteContext(context.Background()); err != nil {
+		if err := executeCommand(context.Background(), cmd); err != nil {
 			t.Errorf("tamk %s: %v", strings.Join(args, " "), err)
 		}
 		if out.Len() == 0 {
@@ -122,7 +134,7 @@ func TestBuildFlagsScopedToBuild(t *testing.T) {
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetArgs(args)
-		if err := cmd.ExecuteContext(context.Background()); err != nil {
+		if err := executeCommand(context.Background(), cmd); err != nil {
 			t.Fatalf("tamk %s: %v", strings.Join(args, " "), err)
 		}
 		return out.String()

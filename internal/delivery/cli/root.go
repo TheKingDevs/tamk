@@ -45,7 +45,6 @@ func NewRootCmd() *cobra.Command {
 	setupUC := usecase.NewSetupEnvironmentUseCase(cfg)
 	devUC := usecase.NewDevModeUseCase(cfg, buildUC, projRepo)
 	updateUC := usecase.NewUpdateUseCase(cfg, updateRepo)
-	runUC := usecase.NewRunUseCase(toolMgr)
 
 	cmd := &cobra.Command{
 		// main prints the returned error once; cobra must not also print
@@ -69,9 +68,7 @@ func NewRootCmd() *cobra.Command {
 	// commands that operate on a project. The password prompt is the
 	// normal way in; --password stays for scripts.
 	cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the password prompt; a flag value is visible in shell history and process lists)")
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		return flagErrorWithMigration(err)
-	})
+	cmd.SetFlagErrorFunc(humanFlagError)
 	// Build-only flags (--guardian/--optimize/--parallel/--debug)
 	// live on the build command itself, not here: as persistent
 	// flags they showed up in every command's help and were silently
@@ -94,7 +91,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newDeviceCmd(cfg))
 	cmd.AddCommand(newUpdateCmd(updateUC))
 	cmd.AddCommand(newVersionCmd())
-	cmd.AddCommand(newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, runUC, projRepo))
+	cmd.AddCommand(newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, toolMgr, projRepo))
 	cmd.AddCommand(newLibsCmd(cfg))
 	cmd.AddCommand(newCompletionCmd())
 
@@ -139,7 +136,7 @@ app name when --name is omitted (an informed name always wins).
 Template names ignore case: weblab, WEBLAB and webLab are the same
 template. Run 'tamk templates' (or 'tamk create --list-templates')
 for the full list.`,
-		Args: cobra.NoArgs,
+		Args: noArgs("Create with flags, e.g. 'tamk create --template simple', or plain 'tamk create' for the wizard."),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			changed := make(map[string]bool, len(createFlags))
 			for _, flag := range createFlags {
@@ -216,7 +213,7 @@ points at from anywhere: tamk build -p MyApp. The keystore password
 is asked at a password prompt that shows one asterisk per character
 (or passed with --password). The build log shows only the clean
 stages; add -V/--verbose for tool names, versions and other detail.`,
-		Args: cobra.NoArgs,
+		Args: noArgs("To build another project folder, use -p/--project: 'tamk build -p MyApp'."),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			ctx := cmd.Context()
@@ -320,7 +317,7 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 	cmd := &cobra.Command{
 		Use:   "dev",
 		Short: "Start development mode with live preview",
-		Args:  cobra.NoArgs,
+		Args:  noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -365,7 +362,7 @@ func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
 tested with, and create the debug signing key. Tools already on
 this device at a supported version are left alone; missing or
 outdated ones are provisioned so builds use the pinned copies.`,
-		Args: cobra.NoArgs,
+		Args: noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			// On an interactive Termux terminal, offer the pkg
@@ -391,7 +388,7 @@ func newRunCmd(tools tools.ToolManager) *cobra.Command {
 		Use:   "run [file]",
 		Short: "Execute Kotlin/Java snippet",
 		Long:  `Compile and run a Kotlin or Java file. If no file is specified, looks for Main.kt in src/`,
-		Args:  cobra.MaximumNArgs(1),
+		Args:  maxArgs(1, "Run one file at a time: 'tamk run Main.kt'."),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			fileName := ""
@@ -435,7 +432,7 @@ debugging, including to this same phone from Termux). --device
 takes a known-device id from 'tamk device --list', a serial, or a
 Wi-Fi host:port, which is connected first; the device's real state
 is verified before installing. Without --device, the remembered device from
-'tamk device connect' is used, else the only ready one.
+'tamk device --connect' is used, else the only ready one.
 
   tamk install                          QR page (local network)
   tamk install 8080                     QR page on port 8080
@@ -449,7 +446,7 @@ is verified before installing. Without --device, the remembered device from
 A method that does not exist on this system (for example usb in
 Termux, or local on a computer) says so and names the method to
 use instead. 'tamk device methods' shows the full matrix.`,
-		Args: cobra.MaximumNArgs(1),
+		Args: installArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -477,7 +474,7 @@ use instead. 'tamk device methods' shows the full matrix.`,
 			if len(args) > 0 {
 				parsed, err := strconv.Atoi(args[0])
 				if err != nil || parsed < 1 || parsed > 65535 {
-					return fmt.Errorf("invalid port %q: use a number between 1 and 65535", args[0])
+					return fmt.Errorf("invalid port %q: the positional argument is the QR page port, a number between 1 and 65535 (e.g. 'tamk install 8080'). To install to a device instead, use 'tamk install --device <id>'", args[0])
 				}
 				port = parsed
 			}
@@ -517,7 +514,7 @@ func newUpdateCmd(uc *usecase.UpdateUseCase) *cobra.Command {
 	return &cobra.Command{
 		Use:   "update",
 		Short: "Check and install updates",
-		Args:  cobra.NoArgs,
+		Args:  noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, err := runUpdateFlow(cmd.Context(), uc, func() (string, error) {
 				var answer string
@@ -567,7 +564,7 @@ func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Show version information",
-		Args:  cobra.NoArgs,
+		Args:  noArgs(""),
 		Run: func(cmd *cobra.Command, args []string) {
 			cfg := config.New()
 			// Logo only on a terminal; piped version output stays
@@ -589,7 +586,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 		Use:   "libs",
 		Short: "Manage Android libraries",
 		Long:  `Download, install, and manage Android libraries (AndroidX, Jetpack, etc.)`,
-		Args:  cobra.NoArgs,
+		Args:  groupArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
 		},
@@ -598,7 +595,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List available libraries",
-		Args:  cobra.NoArgs,
+		Args:  noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return libMgr.ListLibraries()
 		},
@@ -607,7 +604,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 	installCmd := &cobra.Command{
 		Use:   "install [artifact]",
 		Short: "Install a library",
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1, "one library artifact, e.g. 'tamk libs install okhttp3'"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return libMgr.InstallLibrary(cmd.Context(), args[0])
 		},
@@ -616,7 +613,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 	removeCmd := &cobra.Command{
 		Use:   "remove [artifact]",
 		Short: "Remove an installed library",
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1, "one library artifact, e.g. 'tamk libs remove okhttp3'"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return libMgr.RemoveLibrary(args[0])
 		},
@@ -625,7 +622,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 	cpCmd := &cobra.Command{
 		Use:   "classpath",
 		Short: "Show library classpath",
-		Args:  cobra.NoArgs,
+		Args:  noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cp, err := libMgr.GetClasspath()
 			if err != nil {
@@ -643,7 +640,7 @@ func newLibsCmd(cfg *config.Config) *cobra.Command {
 	installedCmd := &cobra.Command{
 		Use:   "installed",
 		Short: "List installed libraries",
-		Args:  cobra.NoArgs,
+		Args:  noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			libs := libMgr.GetInstalledLibraries()
 			if len(libs) == 0 {

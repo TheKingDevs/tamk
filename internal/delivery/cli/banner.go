@@ -177,13 +177,14 @@ func renderTextBanner(captions []string, style bannerStyle) string {
 	return strings.Join(lines, "\n")
 }
 
-// paintError renders a shell error in red when color is allowed and
-// as plain text otherwise.
+// paintError renders a shell error in the same format as the
+// CLI's own error line ([ERROR] ...), red when color is allowed
+// and plain otherwise. No date, no second format to learn.
 func paintError(style bannerStyle, err error) string {
 	if style == styleNone {
-		return "Error: " + err.Error()
+		return "[ERROR] " + err.Error()
 	}
-	return logger.AnsiRed + "Error: " + err.Error() + logger.AnsiReset
+	return logger.AnsiRed + "[ERROR]" + logger.AnsiReset + " " + err.Error()
 }
 
 // versionHeader is the logo shown above `tamk version` details. It

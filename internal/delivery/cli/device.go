@@ -18,24 +18,27 @@ import (
 // tamk device: connect the phone or emulator tamk installs to and
 // logs from, by the method that fits this system.
 //
-// The literal flag forms are the primary surface:
+// One canonical form per action. The everyday actions are flags
+// on `tamk device` itself; the remaining actions are subcommands
+// because they have no flag form:
 //
-//	tamk device --list                 known devices, ids, real states
-//	tamk device --connect              guided Wi-Fi flow (two ports)
+//	tamk device                    status and the recommended method
+//	tamk device --list             known devices, ids, real states
+//	tamk device --connect          guided Wi-Fi flow (two ports)
 //	tamk device --connect 192.168.0.10:37123
-//	tamk device --connect 1            reconnect a known device by id
-//	tamk device --remove 1             forget a known device
-//
-// The subcommands say the same things and stay as aliases:
-//
-//	tamk device list|status|methods
-//	tamk device connect [--method usb|emulator] [host:port|serial|id]
+//	tamk device --connect 1        reconnect a known device by id
+//	tamk device --connect --method usb
+//	tamk device --remove 1         forget a known device
 //	tamk device pair 192.168.0.10:40231   code at a masked prompt
 //	tamk device pair --from-connected     ask a connected device to
 //	                                      enable its pairing code
-//	tamk device remove 1
 //	tamk device disconnect 192.168.0.10:37123
-//	tamk device use emulator-5554   remember the default device
+//	tamk device use emulator-5554  remember the default device
+//	tamk device methods            which methods exist where
+//
+// The older subcommand spellings of the flag actions (list,
+// status, connect, remove) are not accepted anymore: typing one
+// answers with the canonical form to use instead.
 //
 // Every connected device becomes known with a short stable id, so
 // `tamk install --device <id>` and `tamk logs --device <id>` never
@@ -51,6 +54,11 @@ import (
 // form. No real serial or address is the word "guided".
 const guidedConnectValue = "guided"
 
+// deviceCommandName is the one spelling of the device command,
+// shared by the shell, the help topics and the argument guards
+// that recognize `install device 1` as a mistyped --device flag.
+const deviceCommandName = "device"
+
 func newDeviceCmd(cfg *config.Config) *cobra.Command {
 	uc := usecase.NewDeviceUseCase(cfg)
 	var listFlag bool
@@ -58,7 +66,7 @@ func newDeviceCmd(cfg *config.Config) *cobra.Command {
 	var attempts int
 	var noSelect bool
 	cmd := &cobra.Command{
-		Use:   "device",
+		Use:   deviceCommandName,
 		Short: "Connect a phone or emulator (USB, Wi-Fi, emulator) for install and logs",
 		Long: `Connect the device tamk installs to and shows logs from, by the
 method that fits this system: USB or an emulator on a computer,
@@ -66,22 +74,17 @@ Wi-Fi (wireless debugging) anywhere including Termux on the same
 phone. The local-network QR page ('tamk install') needs no
 connection at all.
 
+  tamk device                    status and the recommended method here
   tamk device --list             known devices with ids and real states
   tamk device --connect          guided Wi-Fi flow (pairing, then connect)
   tamk device --connect 192.168.0.10:37123
   tamk device --connect 1        reconnect known device 1
+  tamk device --connect --method usb
+  tamk device --connect --method emulator
+  tamk device --connect 192.168.0.10:37123 --pair 192.168.0.10:40231
   tamk device --remove 1         forget known device 1
-  tamk device                    status and the recommended method here
-
-The same actions as subcommands (aliases, same behavior):
-
-  tamk device list               same as --list
-  tamk device connect --method usb
-  tamk device connect --method emulator
-  tamk device connect 192.168.0.10:37123 --pair 192.168.0.10:40231
   tamk device pair 192.168.0.10:40231
   tamk device pair --from-connected 1
-  tamk device remove 1           same as --remove 1
   tamk device disconnect 192.168.0.10:37123
   tamk device use emulator-5554  remember the default device
   tamk device methods            which methods exist on which system
@@ -114,16 +117,20 @@ guided flow. It cannot do a first pairing (an untrusted host has
 no connection to ask through), the code still has to be read on
 the phone, and an adb without the feature falls back to the
 manual pairing screen with a clean message.`,
-		// One positional argument is allowed because
-		// '--connect <target>' (space form) leaves the target
-		// positional: a flag with an optional value cannot also
-		// consume the next word. '--connect=<target>' sets the
-		// flag value directly. Both forms mean the same.
-		Args: cobra.MaximumNArgs(1),
+		// Positional words are validated in RunE, not by an arg
+		// counter: '--connect <target>' (space form) leaves the
+		// target positional, because a flag with an optional
+		// value cannot also consume the next word, and the old
+		// subcommand spellings (list/status/connect/remove) must
+		// answer with the canonical form instead of running.
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 && connectFlag == "" && !listFlag && removeFlag == "" {
+				return deviceWordError(args, methodName, pairEndpoint)
+			}
 			if len(args) > 0 {
-				if connectFlag != guidedConnectValue {
-					return fmt.Errorf("unexpected argument %q: use 'tamk device --connect %s' to connect it, 'tamk device --list' to list devices, or a subcommand ('tamk device --help')", args[0], args[0])
+				if connectFlag != guidedConnectValue || len(args) > 1 {
+					return fmt.Errorf("unexpected argument %s for 'tamk device'.\n  Usage: tamk device [--list | --connect [<host:port|serial|id>] | --remove <id>]", quoteArgs(args))
 				}
 				connectFlag = args[0]
 			}
@@ -174,7 +181,7 @@ manual pairing screen with a clean message.`,
 			}
 		},
 	}
-	cmd.Flags().BoolVar(&listFlag, "list", false, "List known devices with ids and real states (same as 'tamk device list')")
+	cmd.Flags().BoolVar(&listFlag, "list", false, "List known devices with ids and real states")
 	cmd.Flags().StringVar(&connectFlag, "connect", "", "Connect a device: a Wi-Fi host:port, a serial, or a known id; with no value, the guided Wi-Fi flow")
 	cmd.Flags().Lookup("connect").NoOptDefVal = guidedConnectValue
 	cmd.Flags().StringVar(&removeFlag, "remove", "", "Remove a known device by id (disconnects it first when connected over Wi-Fi)")
@@ -182,15 +189,52 @@ manual pairing screen with a clean message.`,
 	cmd.Flags().StringVar(&pairEndpoint, "pair", "", "With --connect <host:port>: pair first with this pairing host:port (code at a masked prompt)")
 	cmd.Flags().IntVar(&attempts, "attempts", 3, "Wi-Fi connect attempts before giving up (1-5, with a wait between)")
 	cmd.Flags().BoolVar(&noSelect, "no-remember", false, "Connect without remembering this as the default device")
-	cmd.AddCommand(newDeviceListCmd(uc))
-	cmd.AddCommand(newDeviceStatusCmd(uc))
-	cmd.AddCommand(newDeviceMethodsCmd(uc))
-	cmd.AddCommand(newDeviceConnectCmd(uc))
 	cmd.AddCommand(newDevicePairCmd(uc))
-	cmd.AddCommand(newDeviceRemoveCmd(uc))
 	cmd.AddCommand(newDeviceDisconnectCmd(uc))
 	cmd.AddCommand(newDeviceUseCmd(uc))
+	cmd.AddCommand(newDeviceMethodsCmd(uc))
 	return cmd
+}
+
+// deviceWordError answers a positional word on `tamk device`
+// when no action flag was given. The old subcommand spellings of
+// the flag actions get the canonical form with the user's own
+// target filled in, so scripts and muscle memory migrate in one
+// step; anything else is an unknown command with a suggestion
+// when a real action is close.
+func deviceWordError(args []string, methodName, pairEndpoint string) error {
+	word := args[0]
+	rest := args[1:]
+	switch word {
+	case "list", "ls":
+		return fmt.Errorf("'tamk device %s' is not a command anymore: use 'tamk device --list' to list known devices", word)
+	case "status":
+		return fmt.Errorf("'tamk device status' is not a command anymore: plain 'tamk device' shows the status")
+	case "remove", "rm":
+		id := "<id>"
+		if len(rest) > 0 {
+			id = rest[0]
+		}
+		return fmt.Errorf("'tamk device %s' is not a command anymore: use 'tamk device --remove %s' to forget that device (ids from 'tamk device --list')", word, id)
+	case "connect":
+		canonical := "tamk device --connect"
+		if len(rest) > 0 {
+			canonical += " " + rest[0]
+		}
+		if methodName != "" {
+			canonical += " --method " + methodName
+		}
+		if pairEndpoint != "" {
+			canonical += " --pair " + pairEndpoint
+		}
+		return fmt.Errorf("'tamk device connect' is not a command anymore: use '%s' instead", canonical)
+	}
+	msg := fmt.Sprintf("unknown command %q for 'tamk device'.", word)
+	if near := closestName(word, []string{"pair", "disconnect", "use", "methods"}); near != "" {
+		msg += fmt.Sprintf("\n  Did you mean 'tamk device %s'?", near)
+	}
+	msg += "\n  Device actions: 'tamk device' (status), '--list', '--connect', '--remove <id>', or the subcommands pair, disconnect, use, methods. Run 'tamk device --help'."
+	return fmt.Errorf("%s", msg)
 }
 
 func runDeviceStatus(cmd *cobra.Command, uc *usecase.DeviceUseCase) error {
@@ -205,29 +249,6 @@ func capitalize(s string) string {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
-}
-
-func newDeviceStatusCmd(uc *usecase.DeviceUseCase) *cobra.Command {
-	return &cobra.Command{
-		Use:   "status",
-		Short: "Show this system, adb, connected devices and the recommended method",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDeviceStatus(cmd, uc)
-		},
-	}
-}
-
-func newDeviceListCmd(uc *usecase.DeviceUseCase) *cobra.Command {
-	return &cobra.Command{
-		Use:     "list",
-		Aliases: []string{"ls"},
-		Short:   "List known devices with ids and real states (same as --list)",
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDeviceList(cmd, uc)
-		},
-	}
 }
 
 func runDeviceList(cmd *cobra.Command, uc *usecase.DeviceUseCase) error {
@@ -255,7 +276,7 @@ recommended method per system is marked; a method marked "no" on
 your system is refused with the alternative named, never faked.
 Installing has one extra path everywhere: the local-network QR
 page ('tamk install'), which needs no connection.`,
-		Args: cobra.NoArgs,
+		Args: noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			renderDeviceMethods(cmd.OutOrStdout(), uc.Platform(), termWidth())
 			return nil
@@ -263,9 +284,8 @@ page ('tamk install'), which needs no connection.`,
 	}
 }
 
-// connectRequest is one connect invocation, shared by the
-// --connect flag form and the connect subcommand so the two can
-// never drift apart.
+// connectRequest is one --connect invocation: the flag form on
+// `tamk device`, and the guided flow's final step.
 type connectRequest struct {
 	method       usecase.DeviceMethod
 	target       string
@@ -321,73 +341,6 @@ func runDeviceConnect(cmd *cobra.Command, uc *usecase.DeviceUseCase, req connect
 	return nil
 }
 
-func newDeviceConnectCmd(uc *usecase.DeviceUseCase) *cobra.Command {
-	var methodName, pairEndpoint string
-	var attempts int
-	var noSelect bool
-	cmd := &cobra.Command{
-		Use:   "connect [host:port | serial | id]",
-		Short: "Connect a device by USB, emulator or Wi-Fi and remember it",
-		Long: `Connect a device and remember it as the default for 'tamk logs'
-and 'tamk install --adb'. Same as the --connect flag form:
-'tamk device --connect <host:port|serial|id>'.
-
-  tamk device connect --method usb
-  tamk device connect --method emulator
-  tamk device connect emulator-5554
-  tamk device connect 192.168.0.10:37123
-  tamk device connect 1
-  tamk device connect 192.168.0.10:37123 --pair 192.168.0.10:40231
-
-The Wi-Fi address is the connect address on the phone's main
-Wireless debugging screen, not the pairing address (the ports
-differ; the pairing port refuses connections). With --pair, tamk
-pairs first using the pairing address and the 6-digit code it asks
-at a masked prompt (never a flag, never logged, never stored).
-Connect retries a few times with a wait between attempts, then
-reports the reason and what to check. Run without arguments on a
-terminal for the guided two-step Wi-Fi flow, the same as plain
-'tamk device --connect'.`,
-		Args: cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			method, err := usecase.ParseDeviceMethod(methodName)
-			if err != nil {
-				return err
-			}
-			target := ""
-			if len(args) > 0 {
-				target = args[0]
-			}
-			if target == "" && method == "" && pairEndpoint == "" {
-				if stdinIsTerminal() {
-					return runGuidedWiFiConnect(cmd, uc, attempts, noSelect)
-				}
-				return fmt.Errorf("which device? Run 'tamk device --connect' for the guided Wi-Fi flow, or pass an address or id: 'tamk device --connect 192.168.0.10:37123', 'tamk device --connect 1' (ids from 'tamk device --list'), or a method: 'tamk device connect --method usb'")
-			}
-			if target == "" && pairEndpoint != "" {
-				return fmt.Errorf("--pair needs the connect address too: 'tamk device connect <connect-host:port> --pair <pairing-host:port>', or plain 'tamk device --connect' for the guided flow")
-			}
-			return runDeviceConnect(cmd, uc, connectRequest{
-				method: method, target: target,
-				pairEndpoint: pairEndpoint, attempts: attempts, noSelect: noSelect,
-			})
-		},
-	}
-	cmd.Flags().StringVar(&methodName, "method", "", "Connection method: usb, wifi, emulator (lan/local install without connecting; see 'tamk device methods')")
-	cmd.Flags().StringVar(&pairEndpoint, "pair", "", "Pair first with this pairing host:port (the code is asked at a masked prompt)")
-	cmd.Flags().IntVar(&attempts, "attempts", 3, "Wi-Fi connect attempts before giving up (1-5, with a wait between)")
-	cmd.Flags().BoolVar(&noSelect, "no-remember", false, "Connect without remembering this as the default device")
-	return cmd
-}
-
-// runGuidedWiFiConnect is the two-port wireless-debugging flow,
-// step by step as the phone shows it: pairing first (address and
-// code from the 'Pair device with pairing code' screen), then the
-// connect address from the main Wireless debugging screen, with
-// the difference stated at each step. Typing the pairing address
-// where the connect address belongs is warned about on the spot
-// and asked again, and a mistyped address is explained and asked
-// again, so neither mistake reaches adb.
 func runGuidedWiFiConnect(cmd *cobra.Command, uc *usecase.DeviceUseCase, attempts int, noSelect bool) error {
 	if attempts < 1 || attempts > 5 {
 		return fmt.Errorf("--attempts must be between 1 and 5 (retries are bounded on purpose)")
@@ -600,7 +553,7 @@ It cannot do a first pairing — an untrusted host has no
 connection to ask through — and it does not pair by itself: the
 pairing address and code still have to be read on the phone and
 given to 'tamk device pair <host:port>' or the guided flow.`,
-		Args: cobra.MaximumNArgs(1),
+		Args: maxArgs(1, "Pair one address at a time: 'tamk device pair <host:port>'."),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			arg := ""
 			if len(args) > 0 {
@@ -708,24 +661,6 @@ func runManualPair(cmd *cobra.Command, uc *usecase.DeviceUseCase, endpoint strin
 	}
 }
 
-func newDeviceRemoveCmd(uc *usecase.DeviceUseCase) *cobra.Command {
-	return &cobra.Command{
-		Use:     "remove <id>",
-		Aliases: []string{"rm"},
-		Short:   "Remove a known device by id (same as --remove <id>)",
-		Long: `Remove a known device from the registry by its id (from
-'tamk device --list'; a serial or host:port also works). When the
-device is connected over Wi-Fi it is disconnected first. Removing
-the remembered default also clears the default. Pairing is not
-undone on the phone: reconnecting later needs only the connect
-address, not a new pairing code.`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDeviceRemove(cmd, uc, args[0])
-		},
-	}
-}
-
 func runDeviceRemove(cmd *cobra.Command, uc *usecase.DeviceUseCase, target string) error {
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -779,7 +714,7 @@ func newDeviceDisconnectCmd(uc *usecase.DeviceUseCase) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "disconnect [id | host:port]",
 		Short: "Disconnect a Wi-Fi device (USB/emulator: unplug or stop it)",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  maxArgs(1, ""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := ""
 			if len(args) > 0 {
@@ -813,7 +748,7 @@ func newDeviceUseCmd(uc *usecase.DeviceUseCase) *cobra.Command {
 		Long: `Remember a device as the default 'tamk logs' and
 'tamk install --adb' reach. A Wi-Fi address is connected first.
 'tamk device use --clear' forgets the remembered device.`,
-		Args: cobra.MaximumNArgs(1),
+		Args: maxArgs(1, ""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if clear {
 				if len(args) > 0 {
@@ -830,7 +765,7 @@ func newDeviceUseCmd(uc *usecase.DeviceUseCase) *cobra.Command {
 					fmt.Fprintf(cmd.OutOrStdout(), "Remembered device: %s\n", selected)
 					return nil
 				}
-				return fmt.Errorf("no device remembered yet: connect one ('tamk device connect ...') or pass one here ('tamk device use <serial or host:port>')")
+				return fmt.Errorf("no device remembered yet: connect one ('tamk device --connect ...') or pass one here ('tamk device use <serial or host:port>')")
 			}
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()

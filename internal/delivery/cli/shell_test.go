@@ -1,6 +1,9 @@
 package cli
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestMaskSecrets(t *testing.T) {
 	cases := map[string]string{
@@ -41,12 +44,12 @@ func TestRootCmdSilencesCobraErrorPrinting(t *testing.T) {
 	}
 }
 
-// The shell mirrors the device command tree and the install flags:
-// unsupported methods and unknown arguments are errors there too,
-// never silently ignored.
+// The shell runs the CLI commands themselves: unsupported
+// methods, removed spellings and unknown arguments are errors
+// there too, in the same words, never silently ignored.
 func TestShellDeviceAndInstallArgs(t *testing.T) {
 	s := &shellState{cwd: t.TempDir()}
-	if err := s.exec("device connect --method local"); err == nil {
+	if err := s.exec("device --connect --method local"); err == nil {
 		t.Error("shell device connect --method local succeeded on a non-Termux host")
 	}
 	if err := s.exec("device bogus"); err == nil {
@@ -60,5 +63,27 @@ func TestShellDeviceAndInstallArgs(t *testing.T) {
 	}
 	if err := s.exec("logs --method bogus"); err == nil {
 		t.Error("shell logs --method bogus succeeded")
+	}
+	if err := s.exec("device list"); err == nil ||
+		!strings.Contains(err.Error(), "tamk device --list") {
+		t.Errorf("shell device list migration error = %v", err)
+	}
+	if err := s.exec("install device 1"); err == nil ||
+		!strings.Contains(err.Error(), "tamk install --device 1") {
+		t.Errorf("shell install device 1 error = %v", err)
+	}
+	if err := s.exec("boguscmd"); err == nil ||
+		!strings.Contains(err.Error(), "unknown command") {
+		t.Errorf("shell boguscmd error = %v", err)
+	}
+	if err := s.exec("versio"); err == nil ||
+		!strings.Contains(err.Error(), "Did you mean 'version'?") {
+		t.Errorf("shell versio suggestion error = %v", err)
+	}
+	if err := s.exec("exit extra"); err == nil {
+		t.Error("shell exit extra succeeded")
+	}
+	if err := s.exec("libs bogus"); err == nil {
+		t.Error("shell libs bogus succeeded")
 	}
 }

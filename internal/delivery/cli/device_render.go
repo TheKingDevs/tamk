@@ -9,7 +9,7 @@ import (
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
-// Rendering for `tamk device`, `tamk device list` and
+// Rendering for `tamk device`, `tamk device --list` and
 // `tamk device methods`. One rule throughout: aligned columns when
 // they fit the terminal, stacked labeled blocks when they do not
 // (a phone terminal can be 44 columns), instructions on their own

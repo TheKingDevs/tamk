@@ -24,8 +24,13 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	cmd := cli.NewRootCmd()
-	if err := cmd.ExecuteContext(ctx); err != nil {
+	// The logger exists before argument parsing, so even a usage
+	// error (unknown command, bad flag) prints in the clean CLI
+	// format instead of the default handler's date-stamped line.
+	// The root command re-initializes it with the verbose setting
+	// once flags are parsed.
+	logger.Init(false)
+	if err := cli.Execute(ctx); err != nil {
 		logger.Error(fmt.Sprintf("%v", err))
 		os.Exit(1)
 	}

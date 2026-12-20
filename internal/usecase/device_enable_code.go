@@ -277,7 +277,7 @@ func pickTrustedDevice(devices []DeviceInfo, target string) (DeviceInfo, error) 
 			}
 			return d, nil
 		}
-		return DeviceInfo{}, enableCodeError(ErrNoReadyDeviceForPairingCode, "%s is not connected now, so there is no trusted connection to ask for a pairing code through. Connect it first ('tamk device --connect <host:port>' for Wi-Fi, 'tamk device connect --method usb' for a cable), or pair by hand: %s",
+		return DeviceInfo{}, enableCodeError(ErrNoReadyDeviceForPairingCode, "%s is not connected now, so there is no trusted connection to ask for a pairing code through. Connect it first ('tamk device --connect <host:port>' for Wi-Fi, 'tamk device --connect --method usb' for a cable), or pair by hand: %s",
 			target, enableCodeManualFallback)
 	}
 	ready := trustedReady(devices)

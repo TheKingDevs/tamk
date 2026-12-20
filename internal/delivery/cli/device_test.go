@@ -17,7 +17,7 @@ func runTamk(t *testing.T, args ...string) (string, error) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 	cmd.SetArgs(args)
-	err := cmd.ExecuteContext(context.Background())
+	err := executeCommand(context.Background(), cmd)
 	return out.String(), err
 }
 
@@ -42,7 +42,7 @@ func TestDeviceMethodsMatrixOutput(t *testing.T) {
 func TestDeviceStatusWithoutADB(t *testing.T) {
 	t.Setenv("TAMK_ADB", filepath.Join(t.TempDir(), "no-adb-here"))
 	t.Setenv("TAMK_HOME", t.TempDir())
-	out, err := runTamk(t, "device", "status")
+	out, err := runTamk(t, "device")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,10 +51,10 @@ func TestDeviceStatusWithoutADB(t *testing.T) {
 			t.Errorf("status output missing %q:\n%s", want, out)
 		}
 	}
-	// list, unlike status, cannot fulfill its job without adb.
-	if _, err := runTamk(t, "device", "list"); err == nil ||
+	// --list, unlike plain device, cannot fulfill its job without adb.
+	if _, err := runTamk(t, "device", "--list"); err == nil ||
 		!strings.Contains(err.Error(), "adb was not found") {
-		t.Errorf("device list without adb error = %v", err)
+		t.Errorf("device --list without adb error = %v", err)
 	}
 }
 
@@ -66,12 +66,12 @@ func TestDeviceConnectUnsupportedMethod(t *testing.T) {
 	if stdinIsTerminal() {
 		t.Skip("interactive terminal")
 	}
-	_, err := runTamk(t, "device", "connect", "--method", "local")
+	_, err := runTamk(t, "device", "--connect", "--method", "local")
 	if err == nil || !strings.Contains(err.Error(), "not supported") ||
 		!strings.Contains(err.Error(), "Recommended") {
 		t.Errorf("connect --method local error = %v", err)
 	}
-	_, err = runTamk(t, "device", "connect", "--method", "lan")
+	_, err = runTamk(t, "device", "--connect", "--method", "lan")
 	if err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Errorf("connect --method lan error = %v", err)
 	}
@@ -99,7 +99,7 @@ func TestDeviceConnectInvalidEndpoint(t *testing.T) {
 	// Endpoint validation happens in the use case after the method
 	// check; with adb missing the guidance comes first, which is
 	// also a clean, actionable error. Either way: no raw failure.
-	_, err := runTamk(t, "device", "connect", "192.168.0.999:37123")
+	_, err := runTamk(t, "device", "--connect", "192.168.0.999:37123")
 	if err == nil {
 		t.Fatal("connect to invalid endpoint succeeded")
 	}
@@ -185,9 +185,10 @@ func TestDeviceLiteralFlags(t *testing.T) {
 	if _, err := runTamk(t, "device", "--connect=192.168.1.154:43017"); err != nil {
 		t.Fatal(err)
 	}
-	// Subcommand alias still works.
-	if _, err := runTamk(t, "device", "list"); err != nil {
-		t.Fatal(err)
+	// The old subcommand spelling answers with the canonical form.
+	if _, err := runTamk(t, "device", "list"); err == nil ||
+		!strings.Contains(err.Error(), "tamk device --list") {
+		t.Errorf("device list migration error = %v", err)
 	}
 
 	// Mistyped address: explained, and adb never sees a connect.
@@ -281,9 +282,10 @@ func TestDeviceGuidedConnectFlow(t *testing.T) {
 	}
 }
 
-// Help shows the literal flags first and the subcommand aliases,
-// without confusion between the two.
-func TestDeviceHelpShowsBothForms(t *testing.T) {
+// Help shows one canonical form per action: the flag forms, then
+// the subcommands that have no flag form. The removed alias
+// spellings appear nowhere in it.
+func TestDeviceHelpShowsCanonicalSurface(t *testing.T) {
 	out, err := runTamk(t, "device", "--help")
 	if err != nil {
 		t.Fatal(err)
@@ -292,8 +294,10 @@ func TestDeviceHelpShowsBothForms(t *testing.T) {
 		"tamk device --list",
 		"tamk device --connect",
 		"tamk device --remove 1",
-		"tamk device list",
-		"tamk device connect --method usb",
+		"tamk device --connect --method usb",
+		"tamk device disconnect",
+		"tamk device use",
+		"tamk device methods",
 		"tamk device pair",
 		"tamk device pair --from-connected 1",
 		"37.0.4",
@@ -302,6 +306,11 @@ func TestDeviceHelpShowsBothForms(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("device help missing %q:\n%s", want, out)
+		}
+	}
+	for _, gone := range []string{"tamk device list", "tamk device connect ", "tamk device remove", "tamk device status", "aliases"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("device help still shows removed form %q:\n%s", gone, out)
 		}
 	}
 	out, err = runTamk(t, "logs", "--help")

@@ -356,7 +356,7 @@ type LogsOptions struct {
 	Package string
 	// Device is a known-device id, an adb serial or a Wi-Fi
 	// host:port. Empty means the
-	// remembered device ('tamk device connect' / 'use'), else the
+	// remembered device ('tamk device --connect' / 'use'), else the
 	// only ready device.
 	Device string
 	// Method optionally pins how the device is reached: usb, wifi,
@@ -462,12 +462,12 @@ func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
 			return fmt.Errorf("--method local reads the log file on this same phone and takes no --device; drop one of them (for a connected device use --method wifi, usb or emulator)")
 		}
 		if source == "logcat" {
-			return fmt.Errorf("--method local cannot read logcat: Android isolates it by uid, so this process only sees its own logs. Use --source file for the app's log file, or Wi-Fi ('tamk device connect <host:port>' after pairing) for full logs")
+			return fmt.Errorf("--method local cannot read logcat: Android isolates it by uid, so this process only sees its own logs. Use --source file for the app's log file, or Wi-Fi ('tamk device --connect <host:port>' after pairing) for full logs")
 		}
 		if path := readableLocalLogFile(opts.Package); path != "" {
 			return uc.runLocalFile(ctx, opts, path)
 		}
-		return fmt.Errorf("the log file of %s is not readable from here (%s): scoped storage normally blocks another app's files. The reliable path on this same phone is Wi-Fi: pair once with 'tamk device pair <host:port>', connect with 'tamk device connect <host:port>', then 'tamk logs' reuses that connection",
+		return fmt.Errorf("the log file of %s is not readable from here (%s): scoped storage normally blocks another app's files. The reliable path on this same phone is Wi-Fi: pair once with 'tamk device pair <host:port>', connect with 'tamk device --connect <host:port>', then 'tamk logs' reuses that connection",
 			opts.Package, strings.Join(appLogFileLocalPaths(opts.Package), ", "))
 	}
 
@@ -479,13 +479,13 @@ func (uc *LogsUseCase) Run(ctx context.Context, opts LogsOptions) error {
 			}
 		}
 		if source == "file" {
-			return fmt.Errorf("could not read the log file of %s: none of the local paths is readable from here (%s), and adb was not found to read it from the device either. On the same phone, scoped storage normally blocks another app's files; pair wireless debugging once ('tamk device pair <host:port>'), connect ('tamk device connect <host:port>'), or drop --source file to read logcat. To get adb on %s: %s",
+			return fmt.Errorf("could not read the log file of %s: none of the local paths is readable from here (%s), and adb was not found to read it from the device either. On the same phone, scoped storage normally blocks another app's files; pair wireless debugging once ('tamk device pair <host:port>'), connect ('tamk device --connect <host:port>'), or drop --source file to read logcat. To get adb on %s: %s",
 				opts.Package, strings.Join(appLogFileLocalPaths(opts.Package), ", "), uc.devices.Platform().Label(), uc.devices.ADBInstallGuidance())
 		}
 		if uc.onAndroid() {
-			return fmt.Errorf("adb was not found and the log file of %s is not readable from here: Android isolates logcat by uid, so Termux cannot read the app's logs directly.\nInstall adb in Termux ('pkg install android-tools'), pair wireless debugging to this same phone once ('tamk device pair <host:port>'), then 'tamk device connect <host:port>' and 'tamk logs'", opts.Package)
+			return fmt.Errorf("adb was not found and the log file of %s is not readable from here: Android isolates logcat by uid, so Termux cannot read the app's logs directly.\nInstall adb in Termux ('pkg install android-tools'), pair wireless debugging to this same phone once ('tamk device pair <host:port>'), then 'tamk device --connect <host:port>' and 'tamk logs'", opts.Package)
 		}
-		return fmt.Errorf("adb was not found, so there is no way to reach %s from %s: %s. Then connect a device ('tamk device connect --method usb', or Wi-Fi with 'tamk device connect <host:port>') or start an emulator",
+		return fmt.Errorf("adb was not found, so there is no way to reach %s from %s: %s. Then connect a device ('tamk device --connect --method usb', or Wi-Fi with 'tamk device --connect <host:port>') or start an emulator",
 			opts.Package, uc.devices.Platform().Label(), uc.devices.ADBInstallGuidance())
 	}
 
