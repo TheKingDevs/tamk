@@ -1,0 +1,24 @@
+package terminal
+
+import osTemp from "os"
+import { describe, expect, it } from "gecko/test"
+
+func TestTerminal() {
+  describe("terminal", () => {
+      it("reports a regular file as not a terminal", () => {
+          var file, err = osTemp.CreateTemp("", "tamk-terminal-test-*")
+          expect(err).toBeNull()
+          defer osTemp.Remove(file.Name())
+          defer file.Close()
+          expect(IsTerminal(file)).toBe(false)
+        })
+      it("errors on the size of a regular file", () => {
+          var file, err = osTemp.CreateTemp("", "tamk-terminal-test-*")
+          expect(err).toBeNull()
+          defer osTemp.Remove(file.Name())
+          defer file.Close()
+          var _, _, sizeErr = Size(file)
+          expect(sizeErr).not.toBeNull()
+        })
+    })
+}

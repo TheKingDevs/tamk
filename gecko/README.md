@@ -22,13 +22,20 @@
   package name and semantic version validation), rewritten in
   Gecko with the same behavior and the same test cases as the Go
   originals in `internal/domain/valueobject/`.
+- `src/qrcode/` — the install QR code renderer (`pkg/qrcode` in
+  Go), on the same external QR library, resolved through `gpm`.
+- `src/terminal/` — terminal detection and size over
+  `golang.org/x/term`, the leaf behind the logger, progress bar
+  and wizard call sites. The masked password prompt stays with
+  the CLI slice.
 - `src/main.gk` — the beta entry point. It announces the
   experimental status in `version` and `help`, and exposes the
-  migrated validation as a real command:
+  migrated pieces as real commands:
 
 ```bash
 tamk-beta version
 tamk-beta validate <project-name> <package-name> <version>
+tamk-beta qr <url>
 ```
 
 Everything else — project creation, builds, devices, logs — still
@@ -41,6 +48,7 @@ installation is needed to build or run this project.
 
 ```bash
 cd gecko
+gpm install
 gecko test
 gecko build -o tamk-beta .
 ./tamk-beta version
