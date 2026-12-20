@@ -15,12 +15,18 @@ tamk logs --no-follow      # só as recentes, e sai
 tamk logs --clear          # limpa o buffer e segue (com --no-follow, só limpa)
 tamk logs --source file    # arquivo de log do próprio app
 tamk logs --device 192.168.0.10:37123   # Wi-Fi / depuração sem fio
+tamk logs --method usb                  # o aparelho USB (ou emulator/wifi/local)
 tamk logs --package com.exemplo.app     # sem pasta de projeto
 ```
 
-Ctrl+C para de seguir. Sem aparelho conectado, com vários
-conectados ou com o app não instalado, o comando diz exatamente o
-que falta em vez de abrir um fluxo vazio.
+Ctrl+C para de seguir. Sem `--device`, vale o aparelho lembrado
+pelo `tamk device connect` (ver
+[DEVICE_CONNECTION.md](DEVICE_CONNECTION.md)), senão o único
+pronto. Sem aparelho conectado, com vários conectados ou com o app
+não instalado, o comando diz exatamente o que falta em vez de
+abrir um fluxo vazio. Método que não mostra logs neste sistema
+(ex.: `--method lan`, que é só instalação) é recusado nomeando o
+recomendado.
 
 ## O que aparece
 
@@ -59,9 +65,9 @@ quem tem adb ou o aparelho desbloqueado lê esses logs.
 | :--- | :--- | :--- |
 | Computador + USB | Sim | `tamk logs` (adb) |
 | Emulador | Sim | `tamk logs` (adb) |
-| Wi-Fi / depuração sem fio | Sim | pareie uma vez (`adb pair <host:porta>`), depois `tamk logs --device <host:porta>` com o endereço de conexão da tela de depuração sem fio |
+| Wi-Fi / depuração sem fio | Sim | pareie uma vez (`tamk device pair <host:porta>`), conecte (`tamk device connect <host:porta>` com o endereço de conexão da tela de depuração sem fio) e `tamk logs` reusa a conexão |
 | Mesmo aparelho, Termux, sem adb | **Não direto** | ver abaixo |
-| Mesmo aparelho, Termux + depuração sem fio | Sim | pareie para o próprio aparelho e use `--device` como acima (adb vem do pacote `android-tools` do Termux) |
+| Mesmo aparelho, Termux + depuração sem fio | Sim | pareie e conecte para o próprio aparelho como acima (adb vem do pacote `android-tools` do Termux); `--method local --source file` lê só o arquivo do app, quando o Android deixa |
 | Arquivo do app | Sim | `tamk logs --source file` (via adb, ou direto quando a plataforma deixa ler) |
 
 O limite do mesmo aparelho é da plataforma, não do tamk: desde o
