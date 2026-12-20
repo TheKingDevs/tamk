@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F7F8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101514">
+<meta name="robots" content="noindex, nofollow">
+<title>{{.AppName}} — instalar pelo tamk</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230F766E'/%3E%3Cpath d='M16 7v11m0 0 4.5-4.5M16 18l-4.5-4.5M9 23.5h14' stroke='%233DDC84' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/install.css?t={{.Token}}">
+<script src="/assets/install.js?t={{.Token}}"></script>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <p class="brand"><span class="brand-mark" aria-hidden="true"></span>tamk<span class="brand-dot" aria-hidden="true">.</span></p>
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M20.6 14.2A8.6 8.6 0 1 1 9.8 3.4a7.2 7.2 0 1 0 10.8 10.8Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <span id="theme-toggle-label">Tema escuro</span>
+    </button>
+  </header>
+
+  <main>
+    <section class="card" aria-labelledby="app-name">
+      <div class="app-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="40" height="40" focusable="false"><path d="M24 8v19m0 0 7.5-7.5M24 27l-7.5-7.5M11 35.5h26" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <p class="eyebrow">Pronto para instalar</p>
+      <h1 id="app-name">{{.AppName}}</h1>
+      <p class="file-name">{{.FileName}}</p>
+
+      <dl class="meta">
+        {{if .Version}}<div><dt>Versão</dt><dd>{{.Version}}</dd></div>{{end}}
+        <div><dt>Tamanho</dt><dd>{{.Size}}</dd></div>
+        <div><dt>Formato</dt><dd>APK</dd></div>
+      </dl>
+
+      <a class="download" id="download" href="{{.DownloadURL}}" download>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Baixar e instalar
+      </a>
+      <p class="status" id="status" role="status" aria-live="polite">O download começa neste aparelho, direto do computador que está servindo o app.</p>
+    </section>
+
+    <section class="steps" aria-labelledby="steps-title">
+      <h2 id="steps-title">Depois de baixar</h2>
+      <ol>
+        <li><strong>Abra o arquivo baixado.</strong> Toque na notificação do download ou abra a pasta Downloads e toque em {{.FileName}}.</li>
+        <li><strong>Permita esta fonte, se o Android pedir.</strong> Na tela de permissão, ative “Permitir desta fonte” e volte para a instalação.</li>
+        <li><strong>Toque em Instalar.</strong> Se já houver uma versão do app, o Android atualiza por cima e mantém os dados.</li>
+      </ol>
+      <p class="note">Mantenha o celular na mesma rede Wi-Fi e o tamk aberto no computador até o download terminar. Este link é pessoal desta sessão — não compartilhe.</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>Servido pelo tamk na sua rede local.</p>
+  </footer>
+</div>
+</body>
+</html>

@@ -139,3 +139,26 @@ func TestTemplateCreditsAndLauncherIcons(t *testing.T) {
 		}
 	}
 }
+
+// The install page ships inside the binary as real files; a lone
+// executable must serve it without an asset tree next to it.
+func TestInstallPageEmbedded(t *testing.T) {
+	for name, marker := range map[string]string{
+		"install/index.html.tmpl": "{{.AppName}}",
+		"install/install.css":     "prefers-color-scheme",
+		"install/install.js":      "tamk-install-theme",
+	} {
+		data, err := Page(name)
+		if err != nil {
+			t.Fatalf("Page(%q): %v", name, err)
+		}
+		if !strings.Contains(string(data), marker) {
+			t.Errorf("Page(%q) missing %q", name, marker)
+		}
+	}
+	for _, name := range []string{"../templates/webapp/index.html.tmpl", "/etc/passwd", `install\install.css`, ""} {
+		if _, err := Page(name); err == nil {
+			t.Errorf("Page(%q) accepted, want rejection", name)
+		}
+	}
+}

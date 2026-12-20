@@ -8,6 +8,17 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Changed
 
+- **`tamk install` page**: the download page served to the phone is
+  now a real page (HTML/CSS/JS under `internal/bundled/pages/install/`,
+  embedded in the binary, no override) instead of markup embedded in
+  Go source. It shows the app name, version (from `tamk.config`),
+  size and file name, follows the phone's light/dark theme with a
+  manual toggle, and walks through the Android install steps. The
+  session token still gates the page, its assets and the APK; every
+  response carries a restrictive CSP, `nosniff`, `no-store` and
+  `no-referrer`, and the APK bytes are served exactly as built.
+
+
 - **No readable generated names in distribution builds**: the
   signature-check classes (component factory, Application, provider
   and the verifier) are now generated with illegible names in the

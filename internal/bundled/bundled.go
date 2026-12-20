@@ -1,5 +1,6 @@
 // Package bundled carries the read-only assets that ship inside the
-// tamk binary: the project templates and the library catalog.
+// tamk binary: the project templates, the library catalog, and the
+// pages tamk itself serves (pages/, for example the install page).
 //
 // The binary is the distribution unit. A user copies one executable to
 // a global location ($PREFIX/bin on Termux, ~/.local/bin on Linux and
@@ -29,8 +30,27 @@ import (
 // turn a future dotfile template into a missing-template failure at
 // runtime instead of a build-time fact.
 //
-//go:embed all:templates libraries.json
+//go:embed all:templates all:pages libraries.json
 var assets embed.FS
+
+// Page returns one file of a page tamk serves itself, for example
+// Page("install/index.html.tmpl") or Page("install/install.css").
+//
+// Unlike templates, pages have no TAMK_HOME override: the install
+// page carries the session token and is served on the LAN, so its
+// markup, style and script must be exactly what shipped in the
+// binary, never a file dropped next to it. The same path validation
+// as templates applies.
+func Page(name string) ([]byte, error) {
+	if err := ValidatePath(name); err != nil {
+		return nil, fmt.Errorf("invalid page name: %w", err)
+	}
+	data, err := assets.ReadFile(path.Join("pages", name))
+	if err != nil {
+		return nil, fmt.Errorf("bundled page %s not found: %w", name, err)
+	}
+	return data, nil
+}
 
 // Template returns the bundled template for a project type, for
 // example Template("ui_apk", "xml/AndroidManifestCompose.xml.tmpl") or
