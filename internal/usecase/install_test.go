@@ -72,7 +72,7 @@ func startInstallServer(t *testing.T, dir string) (string, string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	out, err := NewInstallUseCase().Serve(ctx, dir, 0)
+	out, err := NewInstallUseCase(nil).Serve(ctx, dir, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
