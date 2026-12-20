@@ -1,0 +1,12 @@
+{
+  "name": "tamk",
+  "version": "2.0.0-beta",
+  "description": "Experimental Gecko migration of tamk. Not the official release.",
+  "main": "src/main.gk",
+  "type": "common",
+  "source": { "root": "src" },
+  "scripts": {
+    "build": "gecko build -o tamk-beta .",
+    "test": "gecko test"
+  }
+}
