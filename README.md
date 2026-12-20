@@ -39,7 +39,7 @@ T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvol
 | **Template Engine** | Arquivos `.tmpl` com placeholders — customizacao sem alterar o nucleo |
 | **Sistema de Updates** | Verificacao via GitHub API com niveis de prioridade |
 | **Instalacao via QR Code** | Servidor HTTP + QR code no terminal (`tamk install`) |
-| **Conexao de Dispositivos** | `tamk device`: USB, Wi-Fi com pareamento (Android 11+), emulador, rede local e mesmo aparelho (Termux), com o metodo recomendado por sistema; o aparelho conectado e lembrado para `tamk logs` e `tamk install --adb` (ver documentation/DEVICE_CONNECTION.md) |
+| **Conexao de Dispositivos** | `tamk device --list` (aparelhos conhecidos com id e estado real), `--connect` (fluxo guiado Wi-Fi separando porta de pareamento e de conexao), `--remove <id>`; USB, emulador, rede local e mesmo aparelho (Termux), com o metodo recomendado por sistema; o aparelho conectado e lembrado para `tamk logs` e `tamk install --adb`, e `--device <id>` funciona nos dois (ver documentation/DEVICE_CONNECTION.md) |
 | **Shell Interativo** | REPL com comandos create, build, dev, setup, install, update |
 
 ---
@@ -96,9 +96,9 @@ tamk version
 | `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
 | `tamk setup` | Baixa as ferramentas de build e a plataforma Android e cria a chave de assinatura de debug |
-| `tamk install [porta] [-p projeto]` | Instala o APK: pagina QR na rede local (padrao), ou direto no aparelho conectado com `--adb`/`--device serial-ou-host:porta`/`--method usb\|wifi\|emulator\|local` |
-| `tamk logs [-p projeto]` | Logs do app instalado: seguir em tempo real, filtro por nivel/tag, crash com stack (`--source file`, `--device serial-ou-host:porta`, `--method usb\|wifi\|emulator\|local`; sem `--device`, usa o aparelho lembrado; ver documentation/APP_LOGS.md) |
-| `tamk device` | Conecta o aparelho/emulador para instalar e logs: `list`, `status`, `methods` (matriz metodo x sistema), `connect`, `pair` (codigo so no prompt mascarado), `disconnect`, `use`; metodo nao suportado no sistema informa o recomendado (ver documentation/DEVICE_CONNECTION.md) |
+| `tamk install [porta] [-p projeto]` | Instala o APK: pagina QR na rede local (padrao), ou direto no aparelho conectado com `--adb`/`--device id-ou-serial-ou-host:porta`/`--method usb\|wifi\|emulator\|local` |
+| `tamk logs [-p projeto]` | Logs do app instalado: so linhas do app por padrao (`--all` alarga para processo + sistema), seguir em tempo real, filtro por nivel/tag, crash com stack (`--source file`, `--device id-ou-serial-ou-host:porta`, `--method usb\|wifi\|emulator\|local`; sem `--device`, usa o aparelho lembrado; ver documentation/APP_LOGS.md) |
+| `tamk device` | Aparelhos conhecidos e conexao: `--list` (ids e estados reais), `--connect` (fluxo guiado Wi-Fi com as duas portas, ou `--connect <endereco|id>`), `--remove <id>`, mais os alias `list`, `status`, `methods` (matriz metodo x sistema), `connect`, `pair` (codigo so no prompt mascarado), `disconnect`, `use`; metodo nao suportado no sistema informa o recomendado (ver documentation/DEVICE_CONNECTION.md) |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
 | `tamk shell` | REPL interativo |

@@ -23,12 +23,32 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   retries a bounded number of times with clean reasons, raw adb
   detail only under `-V/--verbose`; missing adb names the exact
   install step per system and downloads nothing in silence. A
-  successful connect is remembered (`~/.tamk/device.json`, serial
-  only), so plain `tamk logs` and the new `tamk install --adb`
-  reach that device; `tamk install` and `tamk logs` both accept
-  `--device <serial|host:port>` and `--method
-  <usb|wifi|emulator|lan|local>` with the same meaning, existing
-  flags unchanged. See documentation/DEVICE_CONNECTION.md.
+  successful connect is remembered, so plain `tamk logs` and the
+  new `tamk install --adb` reach that device; `tamk install` and
+  `tamk logs` both accept `--device <serial|host:port>` and
+  `--method <usb|wifi|emulator|lan|local>` with the same meaning,
+  existing flags unchanged. See documentation/DEVICE_CONNECTION.md.
+- **Known devices with ids, guided wireless flow, quiet logs**:
+  `tamk device --list` lists known devices with short stable ids
+  and real states (ready, unauthorized, offline, known but
+  disconnected), `tamk device --connect` walks the two
+  wireless-debugging ports in order (pairing address and code from
+  the 'Pair device with pairing code' screen, then the connect
+  address from the main screen) and warns on the spot when the
+  pairing address is typed where the connect address belongs —
+  including a later connect to the address that just paired — and
+  `tamk device --remove <id>` forgets a device, disconnecting it
+  first when connected over Wi-Fi. The subcommands remain as
+  aliases. The registry (`~/.tamk/devices.json`, 0600, atomic;
+  the old `device.json` migrates into it) never holds a pairing
+  code, ids survive Wi-Fi port changes and are never reused, and
+  `tamk install --device <id>` / `tamk logs --device <id>` resolve
+  an id with the real state verified first. Mistyped addresses
+  (an IP part over 255, a missing port, `user@host`) are refused
+  with the problem named before adb ever sees them. `tamk logs`
+  now shows only the app's own lines by default; `--all` widens to
+  the whole app process plus system lines about the package, with
+  secret redaction in both modes.
 
 ### Changed
 

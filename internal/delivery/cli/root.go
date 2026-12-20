@@ -432,13 +432,15 @@ port (default 9090).
 With --adb, --device or an adb --method, the APK goes straight to a
 connected device instead: USB, an emulator, or Wi-Fi (wireless
 debugging, including to this same phone from Termux). --device
-takes a serial from 'tamk device list' or a Wi-Fi host:port, which
-is connected first. Without --device, the remembered device from
+takes a known-device id from 'tamk device --list', a serial, or a
+Wi-Fi host:port, which is connected first; the device's real state
+is verified before installing. Without --device, the remembered device from
 'tamk device connect' is used, else the only ready one.
 
   tamk install                          QR page (local network)
   tamk install 8080                     QR page on port 8080
   tamk install --adb                    remembered / only device
+  tamk install --device 1               known device 1 (ids: 'tamk device --list')
   tamk install --device emulator-5554   that emulator
   tamk install --device 192.168.0.10:37123   Wi-Fi device
   tamk install --method usb             the USB device
@@ -505,7 +507,7 @@ use instead. 'tamk device methods' shows the full matrix.`,
 		},
 	}
 	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose APK to install (folder name or path; default: current folder)")
-	cmd.Flags().StringVar(&device, "device", "", "Install straight to this device: a serial from 'tamk device list' or a Wi-Fi host:port")
+	cmd.Flags().StringVar(&device, "device", "", "Install straight to this device: a known-device id from 'tamk device --list', a serial, or a Wi-Fi host:port")
 	cmd.Flags().StringVar(&methodName, "method", "", "Install method: lan (QR page, default), usb, wifi, emulator, or local (Termux, same phone)")
 	cmd.Flags().BoolVar(&viaADB, "adb", false, "Install to the connected device (the remembered one, else the only ready one) instead of serving the QR page")
 	return cmd

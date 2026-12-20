@@ -7,27 +7,59 @@ existe dentro do Termux (o aparelho não faz depuração USB de si
 mesmo), emulador não existe no celular, e a página de instalação
 na rede local instala sem conexão nenhuma, mas não mostra logs.
 
+As formas com flag são a superfície principal:
+
 ```bash
+tamk device --list             # aparelhos conhecidos: id, estado real
+tamk device --connect          # fluxo guiado Wi-Fi (parear, depois conectar)
+tamk device --connect 192.168.0.10:37123
+tamk device --connect 1        # reconectar o aparelho conhecido 1
+tamk device --remove 1         # esquecer o aparelho 1
 tamk device                    # status: sistema, adb, aparelhos, recomendado
-tamk device list               # aparelhos que o adb vê, com estado real
+```
+
+Os subcomandos dizem o mesmo e continuam como alias:
+
+```bash
+tamk device list               # mesmo que --list
 tamk device methods            # matriz método x sistema
 tamk device connect --method usb
 tamk device connect --method emulator
 tamk device connect 192.168.0.10:37123                 # Wi-Fi
 tamk device pair 192.168.0.10:40231                    # parear (código no prompt)
 tamk device connect 192.168.0.10:37123 --pair 192.168.0.10:40231
+tamk device remove 1           # mesmo que --remove 1
 tamk device disconnect 192.168.0.10:37123
 tamk device use emulator-5554  # lembrar como padrão
 tamk device use --clear        # esquecer o padrão
 ```
 
-Um `connect` que dá certo é lembrado em `~/.tamk/device.json` (só
-o serial ou `host:porta`, nunca código de pareamento) — e o mesmo
-vale para um `--device`/`--method` explícito em `tamk logs` ou
-`tamk install`, que também é uma escolha de conexão. A partir
+Todo aparelho que conecta (ou que o adb vê) vira **conhecido** e
+ganha um **id curto e estável** (`1`, `2`, ...), gravado em
+`~/.tamk/devices.json` (permissão `0600`, escrita atômica; nunca
+código de pareamento). O id não muda quando a porta Wi-Fi muda —
+a depuração sem fio entrega porta nova a cada reinício, e o
+registro reconhece o mesmo aparelho pelo host — e id de aparelho
+removido não é reusado para outro. `--list` mostra cada conhecido
+com o estado real consultado na hora: `ready` (pronto),
+`unauthorized` (não autorizado), `offline`, ou `disconnected`
+(conhecido, mas não conectado agora). `--remove <id>` tira do
+registro e desconecta antes se estiver conectado via Wi-Fi; id
+desconhecido falha listando os conhecidos. Remover não desfaz o
+pareamento no aparelho: reconectar depois pede só o endereço de
+conexão. Aparelho USB/emulador removido mas ainda conectado
+reaparece no `--list` (com id novo), porque ele continua
+conectado — desplugue ou pare antes se quer esquecer de vez.
+
+Um `connect` que dá certo também vira o padrão lembrado — e o
+mesmo vale para um `--device`/`--method` explícito em `tamk logs`
+ou `tamk install`, que também é uma escolha de conexão. A partir
 daí, `tamk logs` sem `--device` e `tamk install --adb` usam esse
-aparelho. Se o aparelho lembrado sumir, o comando diz isso e nomeia
-os que estão prontos — ele nunca troca de aparelho em silêncio.
+aparelho, e `--device <id>` alcança qualquer conhecido sem
+redigitar endereço. Se o aparelho lembrado sumir, o comando diz
+isso e nomeia os que estão prontos — ele nunca troca de aparelho
+em silêncio. (O arquivo antigo `~/.tamk/device.json` é migrado
+para o registro e removido.)
 
 ## Matriz método x sistema
 
@@ -60,21 +92,46 @@ nomeia o recomendado.
 
 ## Wi-Fi e depuração sem fio (Android 11+)
 
+São **dois endereços diferentes**, e misturar os dois é a falha
+clássica: a porta de pareamento só aceita o código e **recusa
+conexão** — parear não conecta, e `adb devices` continua vazio até
+conectar no endereço certo. O fluxo guiado separa os passos na
+ordem em que o aparelho os mostra:
+
+```bash
+tamk device --connect
+```
+
 1. No aparelho: **Configurações > Opções do desenvolvedor >
    Depuração sem fio**, ative.
-2. Toque em **Parear dispositivo com código de pareamento**. A tela
-   mostra um endereço (`IP:porta` de pareamento) e um código de 6
-   dígitos.
-3. No tamk: `tamk device pair <IP:porta-de-pareamento>` e digite o
-   código no prompt mascarado.
-4. Volte à tela **Depuração sem fio**: ela mostra outro endereço
-   (`IP:porta` de conexão — a porta é diferente da de pareamento).
-5. `tamk device connect <IP:porta-de-conexão>`.
+2. **Passo 1 — pareamento (só na primeira vez):** toque em
+   **Parear dispositivo com código de pareamento**. A tela mostra
+   um endereço (`IP:porta` de pareamento) e um código de 6
+   dígitos. O tamk pede esse endereço e o código no prompt
+   mascarado.
+3. **Passo 2 — conexão:** volte à tela principal **Depuração sem
+   fio**: ela mostra outro endereço (`IP:porta` de conexão — a
+   porta é diferente da de pareamento). O tamk pede esse endereço
+   e conecta.
 
-Um comando só faz os passos 3–5:
-`tamk device connect <conexão> --pair <pareamento>`, pedindo o
-código no prompt. Sem argumentos num terminal, `tamk device
-connect` pergunta os endereços.
+Se o endereço de pareamento for digitado no passo de conexão, o
+tamk avisa na hora que aquela é a porta de pareamento e pede o
+endereço de conexão de novo — inclusive depois, num
+`tamk device --connect <endereço-de-pareamento>` avulso, porque o
+último endereço de pareamento fica lembrado por um tempo (só
+`host:porta`, nunca o código). Endereço digitado errado também é
+recusado antes de chegar ao adb, com o problema nomeado: IP com
+número fora de 0–255 (um dígito a mais, por exemplo), endereço sem
+a porta, ou `usuário@host` (adb não aceita nome de usuário) nunca
+viram o erro cru de protocolo do adb.
+
+Os passos também existem separados:
+`tamk device pair <IP:porta-de-pareamento>` (num terminal, depois
+de parear ele já pede o endereço de conexão e conecta;
+`--no-connect` pula) e `tamk device --connect <IP:porta-de-conexão>`.
+Um comando só faz os dois:
+`tamk device --connect <conexão> --pair <pareamento>`, pedindo o
+código no prompt.
 
 O código de pareamento só existe no prompt mascarado: não há flag
 para ele (flag cairia no histórico do shell e na lista de
@@ -117,20 +174,29 @@ ou esquecer o padrão com `tamk device use --clear`.
 ```bash
 tamk install                    # página QR na rede local (padrão, sem adb)
 tamk install --adb              # aparelho lembrado, ou o único pronto
+tamk install --device 1         # aparelho conhecido 1 (ids: tamk device --list)
 tamk install --device emulator-5554
 tamk install --device 192.168.0.10:37123   # conecta antes, se preciso
 tamk install --method usb       # o aparelho USB
 tamk install --method local     # Termux: abrir a página neste aparelho
 
 tamk logs                       # aparelho lembrado, ou o único pronto
+tamk logs --device 1            # aparelho conhecido 1
 tamk logs --device 192.168.0.10:37123
+tamk logs --all                 # processo + sistema, não só linhas do app
 tamk logs --method emulator
 tamk logs --method local --source file   # mesmo aparelho, arquivo do app
 ```
 
-`--device` e `--method` valem nos dois comandos com o mesmo
-significado, e as flags antigas continuam valendo (`tamk install
-[porta]`, `tamk logs --device host:porta`). Falha de instalação
+`--device` aceita id de conhecido, serial ou `host:porta`, com o
+mesmo significado nos dois comandos, e as flags antigas continuam
+valendo (`tamk install [porta]`, `tamk logs --device host:porta`).
+O estado real do aparelho é verificado antes de instalar: id
+desconhecido lista os conhecidos, aparelho não autorizado ou
+offline é recusado com o estado e o próximo passo, e conhecido
+Wi-Fi desconectado é reconectado no endereço lembrado (se a porta
+mudou, o erro diz isso e aponta o fluxo guiado). Sem `--device`,
+`tamk install` continua servindo a página local com QR. Falha de instalação
 (versão mais nova já instalada, assinatura diferente, sem espaço,
 Android antigo demais) é explicada em linguagem limpa; o código
 cru do adb só aparece com `-V/--verbose`.

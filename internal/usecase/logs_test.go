@@ -45,16 +45,21 @@ func TestParseLogFileLine(t *testing.T) {
 }
 
 func TestLogFilterByPIDAndLevel(t *testing.T) {
+	// Default is app-only: system lines about the package teach
+	// the filter the pid but do not show; the app's own lines do.
 	f := NewLogFilter("com.example.app", LogInfo, "")
-	// App start teaches the pid; the ready line names the package.
-	if got := f.Accept(entry(t, "12-19 14:02:10.000  1000  1000 I ActivityManager: Start proc 4242:com.example.app/u0a123 for activity")); len(got) != 1 {
-		t.Fatalf("start line shown = %v, want 1", got)
+	if got := f.Accept(entry(t, "12-19 14:02:10.000  1000  1000 I ActivityManager: Start proc 4242:com.example.app/u0a123 for activity")); len(got) != 0 {
+		t.Fatalf("start line shown by default = %v, want 0 (system noise)", got)
 	}
 	if got := f.Accept(entry(t, "12-19 14:02:10.100  4242  4242 I tamk: [app] log capture ready (com.example.app)")); len(got) != 1 {
 		t.Errorf("ready line shown = %v, want 1", got)
 	}
 	if got := f.Accept(entry(t, "12-19 14:02:10.200  4242  4242 I tamk: [app] started")); len(got) != 1 {
 		t.Errorf("app line shown = %v, want 1", got)
+	}
+	// Framework chatter from the app's own process is noise too.
+	if got := f.Accept(entry(t, "12-19 14:02:10.250  4242  4242 I ViewRootImpl: Relayout returned: viewVisibility=0")); len(got) != 0 {
+		t.Errorf("framework line shown by default = %v, want 0", got)
 	}
 	// Another app's tamk tag and pid stay out.
 	if got := f.Accept(entry(t, "12-19 14:02:10.300  5555  5555 I tamk: [app] started")); len(got) != 0 {
@@ -64,14 +69,35 @@ func TestLogFilterByPIDAndLevel(t *testing.T) {
 	if got := f.Accept(entry(t, "12-19 14:02:10.400  4242  4242 D tamk: [app] debug detail")); len(got) != 0 {
 		t.Errorf("debug line at info floor shown = %v, want 0", got)
 	}
-	// Death line for the package shows and keeps the pid known.
-	if got := f.Accept(entry(t, "12-19 14:02:11.000  1000  1000 W ActivityManager: Process com.example.app (pid 4242) has died: fg TOP")); len(got) != 1 {
-		t.Errorf("death line shown = %v, want 1", got)
+	// Death line: hidden by default, but the pid stays known.
+	if got := f.Accept(entry(t, "12-19 14:02:11.000  1000  1000 W ActivityManager: Process com.example.app (pid 4242) has died: fg TOP")); len(got) != 0 {
+		t.Errorf("death line shown by default = %v, want 0", got)
 	}
 	// Restart with a new pid is learned again.
 	f.Accept(entry(t, "12-19 14:02:12.000  1000  1000 I ActivityManager: Start proc 6000:com.example.app/u0a123 for activity"))
 	if got := f.Accept(entry(t, "12-19 14:02:12.100  6000  6000 E tamk: [js] boom (https://example.com/app.js:3)")); len(got) != 1 {
 		t.Errorf("restarted app line shown = %v, want 1", got)
+	}
+
+	// --all widens to the whole process plus system lines that
+	// name the package: start, framework and death lines show,
+	// foreign lines still do not.
+	all := NewLogFilter("com.example.app", LogInfo, "")
+	all.All = true
+	if got := all.Accept(entry(t, "12-19 14:02:10.000  1000  1000 I ActivityManager: Start proc 4242:com.example.app/u0a123 for activity")); len(got) != 1 {
+		t.Fatalf("--all start line shown = %v, want 1", got)
+	}
+	if got := all.Accept(entry(t, "12-19 14:02:10.250  4242  4242 I ViewRootImpl: Relayout returned: viewVisibility=0")); len(got) != 1 {
+		t.Errorf("--all framework line shown = %v, want 1", got)
+	}
+	if got := all.Accept(entry(t, "12-19 14:02:11.000  1000  1000 W ActivityManager: Process com.example.app (pid 4242) has died: fg TOP")); len(got) != 1 {
+		t.Errorf("--all death line shown = %v, want 1", got)
+	}
+	if got := all.Accept(entry(t, "12-19 14:02:11.100  1000  1000 I ActivityManager: Start proc 7777:com.other.app/u0a124 for activity")); len(got) != 0 {
+		t.Errorf("--all foreign start line shown = %v, want 0", got)
+	}
+	if got := all.Accept(entry(t, "12-19 14:02:11.200  9999  9999 I SomeSystemTag: unrelated")); len(got) != 0 {
+		t.Errorf("--all unrelated system line shown = %v, want 0", got)
 	}
 }
 
@@ -89,8 +115,10 @@ func TestLogFilterCrashBlock(t *testing.T) {
 	for _, line := range lines {
 		shown = append(shown, f.Accept(entry(t, line))...)
 	}
-	if len(shown) != len(lines) {
-		t.Fatalf("crash block shown %d lines, want %d: %v", len(shown), len(lines), shown)
+	// The whole crash block shows by default; the system death
+	// line after it is noise until --all.
+	if len(shown) != len(lines)-1 {
+		t.Fatalf("crash block shown %d lines, want %d: %v", len(shown), len(lines)-1, shown)
 	}
 	if !strings.Contains(shown[0].Message, "FATAL EXCEPTION") ||
 		!strings.Contains(shown[3].Message, "MainActivity.onCreate") {

@@ -2,7 +2,6 @@ package usecase
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -209,14 +208,12 @@ func scrubSecret(text, secret string) string {
 	return strings.ReplaceAll(text, secret, "***")
 }
 
-// List returns every device adb knows, with the remembered one
-// marked.
+// List returns every known device with its registry id and the
+// state adb reports right now; live devices become known, known
+// devices adb does not see are disconnected. This is the
+// `tamk device --list` view.
 func (uc *DeviceUseCase) List(ctx context.Context) ([]DeviceInfo, error) {
-	adb, err := uc.requireADB()
-	if err != nil {
-		return nil, err
-	}
-	return uc.list(ctx, adb)
+	return uc.KnownDevices(ctx)
 }
 
 func (uc *DeviceUseCase) list(ctx context.Context, adb string) ([]DeviceInfo, error) {
@@ -249,40 +246,6 @@ func verboseDetail(out string) string {
 	return ": " + trimmed
 }
 
-// --- remembered selection -------------------------------------------
-
-type selectedDeviceFile struct {
-	Serial    string `json:"serial"`
-	Kind      string `json:"kind"`
-	UpdatedAt string `json:"updated_at"`
-}
-
-func (uc *DeviceUseCase) selectionPath() string {
-	if uc.cfg == nil || uc.cfg.TAMKHome == "" {
-		return ""
-	}
-	return filepath.Join(uc.cfg.TAMKHome, "device.json")
-}
-
-// Selected returns the remembered device serial, if any. A missing
-// or unreadable file is simply "no selection", never an error the
-// user has to fix by hand.
-func (uc *DeviceUseCase) Selected() (string, bool) {
-	path := uc.selectionPath()
-	if path == "" {
-		return "", false
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed state file under TAMK_HOME
-	if err != nil {
-		return "", false
-	}
-	var file selectedDeviceFile
-	if json.Unmarshal(data, &file) != nil || !validSerial(file.Serial) {
-		return "", false
-	}
-	return file.Serial, true
-}
-
 // validSerial is the shape a serial or endpoint may have before it
 // is stored or handed back to adb: no spaces, no shell or control
 // characters, bounded length.
@@ -296,50 +259,6 @@ func validSerial(serial string) bool {
 		}
 	}
 	return !strings.ContainsAny(serial, ";|&$`\"'\\<>(){}")
-}
-
-// Select remembers a device as the default for logs and installs.
-// Only the serial is stored; a pairing code never is.
-func (uc *DeviceUseCase) Select(serial string) error {
-	if !validSerial(serial) {
-		return fmt.Errorf("invalid device %q", serial)
-	}
-	path := uc.selectionPath()
-	if path == "" {
-		return nil // no state root (tests); selection is best-effort
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("could not remember the selected device: %w", err)
-	}
-	data, err := json.MarshalIndent(selectedDeviceFile{
-		Serial:    serial,
-		Kind:      string(classifySerial(serial)),
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
-	}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return fmt.Errorf("could not remember the selected device: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("could not remember the selected device: %w", err)
-	}
-	return nil
-}
-
-// ClearSelection forgets the remembered device.
-func (uc *DeviceUseCase) ClearSelection() error {
-	path := uc.selectionPath()
-	if path == "" {
-		return nil
-	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("could not forget the selected device: %w", err)
-	}
-	return nil
 }
 
 // --- pairing ---------------------------------------------------------
@@ -366,6 +285,10 @@ func (uc *DeviceUseCase) Pair(ctx context.Context, endpoint, code string) error 
 	defer cancel()
 	out, runErr := uc.adbOutput(pairCtx, adb, cleaned+"\n", "pair", normalized)
 	if strings.Contains(out, "Successfully paired") {
+		// Remember the pairing endpoint (never the code) so a
+		// connect to that same address is caught and explained:
+		// the pairing port refuses connections by design.
+		uc.recordPairing(normalized)
 		return nil
 	}
 	return fmt.Errorf("pairing with %s did not complete: %s.\nOn the phone open Settings > Developer options > Wireless debugging > Pair device with pairing code, and use the address and code on that screen (the pairing port differs from the connect port, and the code changes every time the screen opens). Both devices must be on the same Wi-Fi network. Then run 'tamk device pair %s' again%s",
@@ -375,8 +298,10 @@ func (uc *DeviceUseCase) Pair(ctx context.Context, endpoint, code string) error 
 func pairFailureReason(out string, runErr error) string {
 	lower := strings.ToLower(out)
 	switch {
-	case strings.Contains(lower, "connection refused") || strings.Contains(lower, "protocol fault"):
-		return "the phone refused the connection, so wireless debugging is off or that is not the pairing address"
+	case strings.Contains(lower, "protocol fault"):
+		return "the phone answered but not as a pairing endpoint, so that address is probably the connect address (or another service), not the pairing address"
+	case strings.Contains(lower, "connection refused"):
+		return "the phone refused the connection, so wireless debugging is off, the pairing screen closed, or that is not the pairing address"
 	case strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
 		return "the phone did not answer in time"
 	case strings.Contains(lower, "failed to authenticate") || strings.Contains(lower, "authentication"):
@@ -423,12 +348,23 @@ func (uc *DeviceUseCase) Connect(ctx context.Context, opts ConnectOptions) (Devi
 	if opts.Out == nil {
 		opts.Out = io.Discard
 	}
+	// A registry id resolves to its serial first, so --connect 1,
+	// --device 1 and connect 1 all reach the same known device.
+	// An unknown id fails here listing the known devices.
+	fromID := false
+	if opts.Target != "" {
+		serial, isID, err := uc.resolveTarget(opts.Target)
+		if err != nil {
+			return DeviceInfo{}, err
+		}
+		opts.Target, fromID = serial, isID
+	}
 	method := opts.Method
 	if method == "" {
 		method = inferMethod(opts.Target)
 	}
 	if method == "" {
-		return DeviceInfo{}, fmt.Errorf("which device? Pass a Wi-Fi address ('tamk device connect 192.168.0.10:37123'), or a method ('tamk device connect --method usb'). Recommended on %s: %s. Run 'tamk device methods' for every method on this system",
+		return DeviceInfo{}, fmt.Errorf("which device? Run 'tamk device --connect' for the guided Wi-Fi flow, pass a Wi-Fi address ('tamk device --connect 192.168.0.10:37123'), a known id from 'tamk device --list', or a method ('tamk device connect --method usb'). Recommended on %s: %s. Run 'tamk device methods' for every method on this system",
 			uc.platform.Label(), RecommendedDeviceMethod(uc.platform, PurposeConnect).Label())
 	}
 	if err := uc.CheckMethod(method, PurposeConnect); err != nil {
@@ -438,15 +374,23 @@ func (uc *DeviceUseCase) Connect(ctx context.Context, opts ConnectOptions) (Devi
 		return DeviceInfo{}, fmt.Errorf("pairing belongs to the wifi method; drop --pair or use --method wifi")
 	}
 	// Address shape is validated before adb is even looked for: a
-	// mistyped address is the user's to fix, whatever adb's state.
+	// mistyped address is the user's to fix, whatever adb's state,
+	// and it must never reach adb as a protocol fault.
 	if method == MethodWiFi {
 		if _, err := ParseDeviceEndpoint(opts.Target); err != nil {
 			return DeviceInfo{}, err
 		}
 	}
 	if opts.PairEndpoint != "" {
-		if _, err := ParseDeviceEndpoint(opts.PairEndpoint); err != nil {
+		pairEndpoint, err := ParseDeviceEndpoint(opts.PairEndpoint)
+		if err != nil {
 			return DeviceInfo{}, err
+		}
+		// Connecting to the pairing address itself is the classic
+		// wireless-debugging mistake: refuse it before pairing,
+		// while the pairing screen (and its code) is still open.
+		if connectEndpoint, err := ParseDeviceEndpoint(opts.Target); err == nil && connectEndpoint == pairEndpoint {
+			return DeviceInfo{}, pairingPortError(pairEndpoint)
 		}
 	}
 	adb, err := uc.requireADB()
@@ -471,13 +415,23 @@ func (uc *DeviceUseCase) Connect(ctx context.Context, opts ConnectOptions) (Devi
 		return DeviceInfo{}, unsupportedMethodError(uc.platform, method, PurposeConnect)
 	}
 	if err != nil {
+		if fromID && method == MethodWiFi {
+			return DeviceInfo{}, fmt.Errorf("%w\nThat was the remembered address of a known device: Wi-Fi ports change when wireless debugging restarts, so the address may simply be stale. Open the phone's Wireless debugging screen and reconnect with the address shown there ('tamk device --connect' walks through it); the device keeps its id", err)
+		}
 		return DeviceInfo{}, err
 	}
+	// A connected device becomes known (it gets an id) whether or
+	// not it also becomes the remembered default.
+	reg := uc.loadRegistry()
+	entry := reg.upsert(dev.Serial, dev.Model)
+	dev.ID = entry.ID
+	dev.Known = true
 	if !opts.NoSelect {
-		if err := uc.Select(dev.Serial); err != nil {
-			return dev, err
-		}
+		reg.Selected = dev.Serial
 		dev.Selected = true
+	}
+	if err := uc.saveRegistry(reg); err != nil {
+		return dev, err
 	}
 	return dev, nil
 }
@@ -487,7 +441,10 @@ func inferMethod(target string) DeviceMethod {
 	if target == "" {
 		return ""
 	}
-	if _, err := ParseDeviceEndpoint(target); err == nil {
+	if looksLikeEndpoint(target) {
+		// Valid or mistyped, an address-shaped target is Wi-Fi:
+		// validation then names the exact problem instead of the
+		// target being mistaken for a USB serial.
 		return MethodWiFi
 	}
 	return classifySerial(target)
@@ -518,6 +475,13 @@ func (uc *DeviceUseCase) connectWiFi(ctx context.Context, adb string, opts Conne
 				return d, nil
 			}
 		}
+	}
+
+	// The pairing port refuses connections by design. When this
+	// endpoint is the one that just paired, say so now instead of
+	// retrying against a port that will never accept.
+	if opts.PairEndpoint == "" && uc.isRecentPairingEndpoint(endpoint) {
+		return DeviceInfo{}, pairingPortError(endpoint)
 	}
 
 	var lastReason string
@@ -580,6 +544,8 @@ func (uc *DeviceUseCase) verifyConnected(ctx context.Context, adb, endpoint stri
 func connectFailureReason(endpoint, out string, runErr error) string {
 	lower := strings.ToLower(out)
 	switch {
+	case strings.Contains(lower, "protocol fault"):
+		return "the phone answered but not as a connect endpoint, so that is probably the pairing port (which only accepts the pairing code) or the address changed; use the connect address on the main Wireless debugging screen"
 	case strings.Contains(lower, "connection refused"):
 		return "the phone refused the connection, so wireless debugging is off, the port is the pairing port instead of the connect port, or the address changed"
 	case strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
@@ -673,6 +639,13 @@ func (uc *DeviceUseCase) noAttachedError(method DeviceMethod) error {
 // cannot be disconnected through adb; the command says what to do
 // instead of pretending.
 func (uc *DeviceUseCase) Disconnect(ctx context.Context, target string, all bool) error {
+	if target != "" {
+		serial, _, err := uc.resolveTarget(target)
+		if err != nil {
+			return err
+		}
+		target = serial
+	}
 	adb, err := uc.requireADB()
 	if err != nil {
 		return err
@@ -688,7 +661,7 @@ func (uc *DeviceUseCase) Disconnect(ctx context.Context, target string, all bool
 		return nil
 	}
 	if strings.TrimSpace(target) == "" {
-		return fmt.Errorf("which device? Pass its address ('tamk device disconnect 192.168.0.10:37123'), or --all for every Wi-Fi connection")
+		return fmt.Errorf("which device? Pass its id or address ('tamk device disconnect 1', 'tamk device disconnect 192.168.0.10:37123'), or --all for every Wi-Fi connection")
 	}
 	// A host:port is a Wi-Fi endpoint; validate it before adb.
 	if strings.Contains(target, ":") {
@@ -748,8 +721,13 @@ func (uc *DeviceUseCase) Resolve(ctx context.Context, target string, method Devi
 	}
 
 	if target != "" {
+		serial, _, err := uc.resolveTarget(target)
+		if err != nil {
+			return "", err
+		}
+		target = serial
 		if !validSerial(target) {
-			return "", fmt.Errorf("invalid device %q: use a serial from 'tamk device list' or a Wi-Fi host:port", target)
+			return "", fmt.Errorf("invalid device %q: use an id or serial from 'tamk device --list', or a Wi-Fi host:port", target)
 		}
 		if method != "" && inferMethod(target) != method {
 			return "", fmt.Errorf("device %q is reached by %s, not %s; drop --method or pass a %s device", target, inferMethod(target), method, method)
@@ -942,6 +920,7 @@ func (uc *DeviceUseCase) Status(ctx context.Context) DeviceStatus {
 	}
 	adb := uc.findADB()
 	if adb == "" {
+		status.Devices = uc.mergeKnown(nil)
 		return status
 	}
 	status.ADBFound = true
@@ -954,8 +933,9 @@ func (uc *DeviceUseCase) Status(ctx context.Context) DeviceStatus {
 	devices, err := uc.list(ctx, adb)
 	if err != nil {
 		status.ListError = err
+		status.Devices = uc.mergeKnown(nil)
 		return status
 	}
-	status.Devices = devices
+	status.Devices = uc.mergeKnown(devices)
 	return status
 }
