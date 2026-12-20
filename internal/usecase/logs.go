@@ -143,10 +143,21 @@ var (
 // pids as the app starts and restarts, and keeps the whole
 // AndroidRuntime crash block for the package even though the pid is
 // dead by the time the stack prints.
+//
+// By default only the app's own lines show: the structured "tamk"
+// tag the templates and runtime emit, plus the crash block. The
+// app process also carries framework noise (view, window and
+// graphics chatter at info level) and the system logs about the
+// package from other processes; mixing those in buries the app's
+// lines, so they appear only with All (--all), which widens the
+// filter to every line from the app's pid plus system lines that
+// name the package. An explicit Tag always shows that tag from the
+// app's pid, in either mode.
 type LogFilter struct {
 	Package  string
 	MinLevel LogLevel
 	Tag      string
+	All      bool
 
 	mu sync.Mutex
 	// pids this app has run as; kept after death so the crash
@@ -200,14 +211,26 @@ func (f *LogFilter) Accept(e LogEntry) []LogEntry {
 	if f.Tag != "" && e.Tag != f.Tag {
 		return nil
 	}
+	// The TamkLog ready line names the package; learnPID already
+	// recorded its pid, so it passes the pid check below on the
+	// next line. This line itself must show too, in either mode.
+	if e.Tag == "tamk" && strings.Contains(e.Message, "("+f.Package+")") {
+		return []LogEntry{e}
+	}
+	if !f.All && f.Tag == "" {
+		// App-only default: the app's own structured lines. The
+		// crash block is handled above; everything else from the
+		// process or the system is noise until --all asks for it.
+		if e.Tag == "tamk" && f.pids[e.PID] {
+			return []LogEntry{e}
+		}
+		return nil
+	}
 	if f.pids[e.PID] {
 		return []LogEntry{e}
 	}
-	// The TamkLog ready line names the package; learnPID already
-	// recorded its pid, so it passes the pid check above on the
-	// next line. This line itself must show too.
-	if e.Tag == "tamk" && strings.Contains(e.Message, "("+f.Package+")") {
-		return []LogEntry{e}
+	if !f.All {
+		return nil
 	}
 	// System lines about the app: start, death, ANR, tombstone.
 	switch e.Tag {
@@ -276,11 +299,31 @@ func (f *LogFilter) acceptCrashLine(e LogEntry) []LogEntry {
 		return nil
 	}
 	// Runtime lines outside a crash block (VM shutdown notices and
-	// the like) belong to the app only by pid.
-	if f.pids[e.PID] && e.Level >= f.MinLevel && (f.Tag == "" || e.Tag == f.Tag) {
+	// the like) belong to the app only by pid, and are system
+	// noise in the app-only default unless --all or an explicit
+	// --tag AndroidRuntime asks for them.
+	if f.pids[e.PID] && e.Level >= f.MinLevel && (f.All || f.Tag == "AndroidRuntime") {
 		return []LogEntry{e}
 	}
 	return nil
+}
+
+var (
+	logBearerRe   = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	logSecretRe   = regexp.MustCompile(`(?i)(password|passwd|pwd|token|secret|api[-_]?key|authorization|cookie)(\s*[:=]\s*)\S+`)
+	logURLQueryRe = regexp.MustCompile(`(https?://[^\s?#]+)[?#]\S*`)
+)
+
+// sanitizeLogMessage redacts secrets from a line before it is
+// shown. The app's own logger already sanitizes its lines; this
+// covers the rest (--all system lines, crash stacks, other tags),
+// so a token never reaches the terminal just because the filter
+// widened.
+func sanitizeLogMessage(message string) string {
+	message = logBearerRe.ReplaceAllString(message, "${1}***")
+	message = logSecretRe.ReplaceAllString(message, "${1}${2}***")
+	message = logURLQueryRe.ReplaceAllString(message, "${1}")
+	return message
 }
 
 // FormatLogEntry renders one entry for the terminal:
@@ -290,7 +333,7 @@ func FormatLogEntry(e LogEntry, color bool) string {
 	if len(tag) > 16 {
 		tag = tag[:16]
 	}
-	line := fmt.Sprintf("%s %c %-16s %s", e.Time, e.Level.Char(), tag, e.Message)
+	line := fmt.Sprintf("%s %c %-16s %s", e.Time, e.Level.Char(), tag, sanitizeLogMessage(e.Message))
 	if !color {
 		return line
 	}
@@ -311,7 +354,8 @@ func FormatLogEntry(e LogEntry, color bool) string {
 // LogsOptions is one `tamk logs` invocation.
 type LogsOptions struct {
 	Package string
-	// Device is an adb serial or Wi-Fi host:port. Empty means the
+	// Device is a known-device id, an adb serial or a Wi-Fi
+	// host:port. Empty means the
 	// remembered device ('tamk device connect' / 'use'), else the
 	// only ready device.
 	Device string
@@ -322,6 +366,7 @@ type LogsOptions struct {
 	Source   string // auto, logcat, file
 	MinLevel LogLevel
 	Tag      string
+	All      bool // widen beyond the app's own lines to the whole process and system lines about the package
 	Lines    int  // recent lines to show first; 0 = none
 	Follow   bool // keep streaming until interrupted
 	Clear    bool // clear the buffer/file first
@@ -493,6 +538,7 @@ func readableLocalLogFile(packageName string) string {
 
 func (uc *LogsUseCase) runLogcat(ctx context.Context, opts LogsOptions, adb, serial string) error {
 	filter := NewLogFilter(opts.Package, opts.MinLevel, opts.Tag)
+	filter.All = opts.All
 	if pid := uc.appPID(ctx, adb, serial, opts.Package); pid > 0 {
 		filter.AddPID(pid)
 	} else if opts.Follow {

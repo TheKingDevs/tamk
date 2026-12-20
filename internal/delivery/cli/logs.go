@@ -24,7 +24,9 @@ import (
 //	tamk logs --no-follow      recent lines, then exit
 //	tamk logs --clear          clear the buffer, then follow
 //	tamk logs --source file    the app's own log file instead
+//	tamk logs --device 1                    known device by id
 //	tamk logs --device 192.168.0.10:37123   Wi-Fi / wireless debugging
+//	tamk logs --all                         process + system lines too
 //	tamk logs --method usb                  the USB device
 //
 // Without --device, the remembered device from `tamk device
@@ -47,6 +49,7 @@ func newLogsCmd(projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.C
 		lines      int
 		noFollow   bool
 		clear      bool
+		all        bool
 	)
 	cmd := &cobra.Command{
 		Use:   "logs",
@@ -55,11 +58,15 @@ func newLogsCmd(projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.C
 folder, or the one -p/--project points at: tamk logs -p MyApp.
 
 By default it prints the recent lines for the app and then follows
-new ones until Ctrl+C, over adb (USB, emulator or Wi-Fi). App logs
-from the templates, WebView console messages and load errors, and
-the crash stack when the app dies all appear, filtered to this app
-across restarts. --level filters by severity, --tag by log tag,
---clear clears the buffer first, --no-follow prints and exits.
+new ones until Ctrl+C, over adb (USB, emulator or Wi-Fi). Only the
+app's own lines show: its structured logs from the templates,
+WebView console messages and load errors, and the crash stack when
+the app dies, across restarts. Framework and system noise from the
+same process stays out; --all widens the stream to every line from
+the app's process plus system lines that name the package, for
+when the noise is the point. --level filters by severity, --tag by
+log tag, --clear clears the buffer first, --no-follow prints and
+exits. Secrets are redacted from shown lines in either mode.
 
 --source file reads the app's own log file (logs/app.log in its
 external files directory) instead of logcat, which survives the
@@ -68,8 +75,9 @@ one app read another's logs: pair wireless debugging once
 ('tamk device pair <host:port>'), connect ('tamk device connect
 <host:port>'), and plain 'tamk logs' reuses that connection.
 
---device takes a serial or a Wi-Fi host:port (connected first,
-with bounded retries); without it, the remembered device is used,
+--device takes a known-device id (from 'tamk device --list'), a
+serial or a Wi-Fi host:port (connected first, with bounded
+retries); without it, the remembered device is used,
 else the only ready one. --method pins how the device is reached
 (usb, wifi, emulator, or local for the same-phone log file); a
 method that cannot log on this system (for example lan, which is
@@ -124,6 +132,7 @@ documentation/APP_LOGS.md and documentation/DEVICE_CONNECTION.md.`,
 				MinLevel: minLevel,
 				Tag:      tag,
 				Lines:    lines,
+				All:      all,
 				Follow:   !noFollow,
 				Clear:    clear,
 				Out:      cmd.OutOrStdout(),
@@ -133,7 +142,7 @@ documentation/APP_LOGS.md and documentation/DEVICE_CONNECTION.md.`,
 	}
 	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose app logs to show (folder name or path; default: current folder)")
 	cmd.Flags().StringVar(&pkg, "package", "", "Package name to show logs for, without a project folder")
-	cmd.Flags().StringVar(&device, "device", "", "Device serial or Wi-Fi host:port (connected first); default: the remembered device, else the only ready one")
+	cmd.Flags().StringVar(&device, "device", "", "Known-device id, device serial or Wi-Fi host:port (connected first); default: the remembered device, else the only ready one")
 	cmd.Flags().StringVar(&method, "method", "", "How to reach the device: usb, wifi, emulator, or local (same phone, log file only)")
 	cmd.Flags().StringVar(&source, "source", "auto", "Log source: auto, logcat or file (the app's own logs/app.log)")
 	cmd.Flags().StringVar(&level, "level", "i", "Minimum level: v, d, i, w or e")
@@ -141,5 +150,6 @@ documentation/APP_LOGS.md and documentation/DEVICE_CONNECTION.md.`,
 	cmd.Flags().IntVarP(&lines, "lines", "n", 100, "Recent lines to show before following (0 = none)")
 	cmd.Flags().BoolVar(&noFollow, "no-follow", false, "Print recent lines and exit instead of following")
 	cmd.Flags().BoolVar(&clear, "clear", false, "Clear the log buffer (or file) first")
+	cmd.Flags().BoolVar(&all, "all", false, "Show every line from the app's process and system lines about the package, not only the app's own lines")
 	return cmd
 }
