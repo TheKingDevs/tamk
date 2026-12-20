@@ -43,10 +43,15 @@ import (
 //
 // The pairing code is only ever read at a masked prompt and handed
 // to adb on its stdin: never in argv (visible in process lists),
-// never logged, never persisted. The one piece of state kept is the
-// selected device (serial or host:port) in $TAMK_HOME/device.json,
-// so `tamk logs` and `tamk install --adb` reach the device the user
-// connected without retyping its address.
+// never logged, never persisted. The state kept is the registry of
+// known devices in $TAMK_HOME/devices.json: each device gets a
+// short stable id (1, 2, ...) so `tamk device --list`,
+// `tamk device --remove <id>` and `tamk install --device <id>`
+// never need the full serial or address retyped, and the selected
+// default feeds `tamk logs` and `tamk install --adb`. The last
+// pairing endpoint (host:port only, never the code) is remembered
+// briefly so connecting to the pairing port by mistake is caught
+// and explained instead of refused by the phone.
 
 // DevicePlatform is where tamk is running, for method support.
 type DevicePlatform string
@@ -238,7 +243,7 @@ func methodCommand(method DeviceMethod, purpose DevicePurpose) string {
 	case MethodUSB:
 		return "plug the phone in with USB debugging on, then 'tamk device connect --method usb'"
 	case MethodWiFi:
-		return "'tamk device pair <host:port>' once (pairing address and code from the phone), then 'tamk device connect <host:port>' with the connect address"
+		return "'tamk device --connect' for the guided flow (pairing address and code first, then the connect address), or 'tamk device pair <host:port>' once and 'tamk device --connect <host:port>' with the connect address"
 	case MethodEmulator:
 		return "start the emulator, then 'tamk device connect --method emulator'"
 	case MethodLAN:
@@ -290,28 +295,38 @@ func checkMethod(platform DevicePlatform, method DeviceMethod, purpose DevicePur
 
 // ParseDeviceEndpoint validates a host:port target (the Wi-Fi
 // connect or pairing address). It returns the normalized endpoint
-// as adb should receive it. Schemes, paths, credentials, missing
-// ports and impossible hosts are refused here, in plain language,
-// before adb ever sees them.
+// as adb should receive it. Every mistyped shape is refused here,
+// in plain language naming the exact problem, before adb ever sees
+// it: adb's own answer to a bad address is a cryptic protocol
+// fault that tells the user nothing.
 func ParseDeviceEndpoint(s string) (string, error) {
 	raw := strings.TrimSpace(s)
 	if raw == "" {
 		return "", fmt.Errorf("missing address: use host:port, for example 192.168.0.10:37123 (the address the phone shows on its wireless debugging screen)")
 	}
-	if strings.Contains(raw, "://") || strings.ContainsAny(raw, "/\\?#@ \t") {
+	if strings.Contains(raw, "@") {
+		return "", fmt.Errorf("invalid address %q: adb takes no user name, so drop everything up to the @ and use plain host:port, for example 192.168.0.10:37123", s)
+	}
+	if strings.Contains(raw, "://") || strings.ContainsAny(raw, "/\\?# \t") {
 		return "", fmt.Errorf("invalid address %q: use plain host:port, for example 192.168.0.10:37123, with no scheme, path or spaces", s)
 	}
 	host, portText, err := net.SplitHostPort(raw)
 	if err != nil {
+		// The common case is the address without its port. The
+		// port is not optional and cannot be guessed: the pairing
+		// screen and the connect screen show different ones.
+		if !strings.Contains(raw, ":") {
+			return "", fmt.Errorf("invalid address %q: the port is missing. Use host:port with the port the phone shows, for example 192.168.0.10:37123; the pairing port and the connect port are different, so copy the one from the screen you are using", s)
+		}
 		return "", fmt.Errorf("invalid address %q: use host:port, for example 192.168.0.10:37123", s)
 	}
 	port, err := strconv.Atoi(portText)
 	if err != nil || port < 1 || port > 65535 {
-		return "", fmt.Errorf("invalid port in %q: the port is a number between 1 and 65535, as shown on the phone", s)
+		return "", fmt.Errorf("invalid port in %q: the port after the colon is a number between 1 and 65535, as shown on the phone", s)
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if host == "" {
-		return "", fmt.Errorf("invalid address %q: the host before the port is empty", s)
+		return "", fmt.Errorf("invalid address %q: the host before the port is empty; use the phone's IP address, for example 192.168.0.10:37123", s)
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.IsUnspecified() {
@@ -320,14 +335,58 @@ func ParseDeviceEndpoint(s string) (string, error) {
 		return net.JoinHostPort(ip.String(), portText), nil
 	}
 	// A dotted all-numeric host is a mistyped IPv4 address, not a
-	// hostname: say so instead of letting DNS fail mysteriously.
+	// hostname: name the exact problem (wrong part count, a part
+	// over 255, a leading zero) instead of letting it reach adb.
 	if strings.Contains(host, ".") && isAllNumericLabels(host) {
-		return "", fmt.Errorf("invalid IP address %q: check the four numbers of the phone's address", s)
+		return "", invalidIPv4Error(s, host)
 	}
 	if !validHostname(host) {
-		return "", fmt.Errorf("invalid host in %q: use the phone's IP address or a plain hostname", s)
+		return "", fmt.Errorf("invalid host in %q: use the phone's IP address (four numbers separated by dots, for example 192.168.0.10) or a plain hostname with letters, digits and hyphens", s)
 	}
 	return net.JoinHostPort(host, portText), nil
+}
+
+// invalidIPv4Error explains why a dotted numeric host is not an
+// IPv4 address, pointing at the offending part.
+func invalidIPv4Error(original, host string) error {
+	parts := strings.Split(host, ".")
+	if len(parts) != 4 {
+		return fmt.Errorf("invalid IP address in %q: an IP address has four numbers separated by dots, for example 192.168.1.154, but %q has %d part(s); copy the address exactly as the phone shows it", original, host, len(parts))
+	}
+	for _, part := range parts {
+		if part == "" {
+			return fmt.Errorf("invalid IP address in %q: one of the four numbers is empty (a doubled or trailing dot?); copy the address exactly as the phone shows it, for example 192.168.1.154", original)
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n > 255 {
+			return fmt.Errorf("invalid IP address in %q: %s is not a valid part of an IP address; each of the four numbers is between 0 and 255, so check for an extra digit and copy the address exactly as the phone shows it", original, part)
+		}
+		if len(part) > 1 && part[0] == '0' {
+			return fmt.Errorf("invalid IP address in %q: the part %q has a leading zero; copy the address exactly as the phone shows it, for example 192.168.1.154", original, part)
+		}
+	}
+	return fmt.Errorf("invalid IP address in %q: check the four numbers against the address the phone shows", original)
+}
+
+// looksLikeEndpoint reports whether a target was meant as a
+// host:port address (valid or mistyped), as opposed to a USB or
+// emulator serial. A mistyped address must fail address
+// validation, never be mistaken for a serial.
+func looksLikeEndpoint(target string) bool {
+	target = strings.TrimSpace(target)
+	if strings.Contains(target, ":") || strings.Contains(target, "@") {
+		return true
+	}
+	// A bare dotted numeric host is an address missing its port.
+	return strings.Contains(target, ".") && isAllNumericLabels(strings.ToLower(target))
+}
+
+// pairingPortError is the refusal for connecting to the pairing
+// address: that port only pairs, it never accepts a connection,
+// and the phone would just refuse. Name both screens so the next
+// step is obvious.
+func pairingPortError(endpoint string) error {
+	return fmt.Errorf("%s is the pairing address, not the connect address: the pairing port only accepts the pairing code and refuses connections. Go back to the phone's main Wireless debugging screen (Settings > Developer options > Wireless debugging) and use the address shown there; its port is different from the pairing port. Then run 'tamk device --connect <that host:port>'", endpoint)
 }
 
 func isAllNumericLabels(host string) bool {
@@ -380,13 +439,20 @@ func ValidatePairingCode(code string) (string, error) {
 
 // DeviceInfo is one device adb knows about.
 type DeviceInfo struct {
+	// ID is the short stable registry id ("1", "2", ...) used by
+	// --list, --remove <id> and --device <id>. Empty only for a
+	// device seen live before any registry exists to record it.
+	ID      string
 	Serial  string
 	State   string // device, unauthorized, offline, ...
 	Kind    DeviceMethod
 	Model   string
 	Product string
-	// Selected marks the remembered device (device.json).
+	// Selected marks the remembered default device.
 	Selected bool
+	// Known marks a registry device; combined with State it tells
+	// "known but disconnected" apart from a live device.
+	Known bool
 }
 
 // Ready reports whether adb can install to and log from it now.
@@ -405,6 +471,8 @@ func (d DeviceInfo) StateHint() string {
 		return "the system refused USB access: on Linux add your user to the plugdev group (or install the android udev rules), replug the phone, then retry"
 	case "recovery", "sideload", "bootloader":
 		return "the device is in " + d.State + " mode, which cannot install or log apps; boot Android normally first"
+	case "disconnected":
+		return "known device, not connected now: reconnect it with 'tamk device --connect <host:port>' (Wi-Fi ports change when wireless debugging restarts), or remove it with 'tamk device --remove <id>'"
 	case "connecting", "authorizing":
 		return "still connecting; wait a moment and check 'tamk device list' again"
 	default:

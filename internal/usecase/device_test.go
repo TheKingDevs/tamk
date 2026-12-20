@@ -344,19 +344,22 @@ func TestConnectWiFiRetriesThenSucceeds(t *testing.T) {
 	if !ok || selected != endpoint {
 		t.Errorf("selected = %q, %v", selected, ok)
 	}
-	data, err := os.ReadFile(filepath.Join(uc.cfg.TAMKHome, "device.json"))
+	data, err := os.ReadFile(filepath.Join(uc.cfg.TAMKHome, "devices.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), endpoint) {
-		t.Errorf("device.json = %s", data)
+	if !strings.Contains(string(data), endpoint) || !strings.Contains(string(data), `"id": "1"`) {
+		t.Errorf("devices.json = %s", data)
 	}
-	info, err := os.Stat(filepath.Join(uc.cfg.TAMKHome, "device.json"))
+	info, err := os.Stat(filepath.Join(uc.cfg.TAMKHome, "devices.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0o600 {
-		t.Errorf("device.json perms = %v, want 0600", info.Mode().Perm())
+		t.Errorf("devices.json perms = %v, want 0600", info.Mode().Perm())
+	}
+	if dev.ID != "1" || !dev.Known {
+		t.Errorf("connected device id/known = %q/%v, want 1/true", dev.ID, dev.Known)
 	}
 }
 
@@ -633,12 +636,12 @@ func TestSelectionPersistenceGuards(t *testing.T) {
 		t.Errorf("selected = %q, %v", selected, ok)
 	}
 	// A corrupt state file is "no selection", not a crash.
-	path := filepath.Join(uc.cfg.TAMKHome, "device.json")
+	path := filepath.Join(uc.cfg.TAMKHome, "devices.json")
 	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := uc.Selected(); ok {
-		t.Error("corrupt device.json produced a selection")
+		t.Error("corrupt devices.json produced a selection")
 	}
 	if err := uc.ClearSelection(); err != nil {
 		t.Fatal(err)
