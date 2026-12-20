@@ -46,7 +46,7 @@ func TestDeviceStatusWithoutADB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"System:", "Recommended method", "adb: not found", "tamk install"} {
+	for _, want := range []string{"Device status", "System:", "Recommended:", "adb:", "not found", "Next steps:", "tamk install"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output missing %q:\n%s", want, out)
 		}
@@ -155,7 +155,7 @@ func TestDeviceLiteralFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"1", "emulator-5554", "ready", "2", "192.168.1.154:43017", "wifi", "--device <id>"} {
+	for _, want := range []string{"1", "emulator-5554", "ready", "2", "192.168.1.154:43017", "WiFi", "ADDRESS", "STATUS", "--device <id>"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("--list output missing %q:\n%s", want, out)
 		}

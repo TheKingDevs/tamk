@@ -50,6 +50,22 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   the whole app process plus system lines about the package, with
   secret redaction in both modes.
 
+### Fixed
+
+- **Device input validation and output format**: an address that
+  starts with a digit and contains dots is an IP address, which is
+  only numbers and dots, so a letter inside it (for example
+  `192.1y81.18:28189`) is now refused on the spot instead of
+  passing as a hostname and advancing the guided flow to the
+  pairing code; ports are digits only, and the pairing code is
+  exactly six digits with no letters or spaces, re-asked when
+  mistyped so no pairing attempt is spent on it. `tamk device
+  list` prints an aligned table (ID, address, method, status,
+  name) that stacks into labeled blocks on narrow terminals, with
+  hints and id instructions on their own lines below; `tamk
+  device` is spaced blocks (system, devices, default, next steps)
+  and `tamk device methods` fits a phone-width terminal.
+
 ### Changed
 
 - **`tamk install` page**: the download page served to the phone is
