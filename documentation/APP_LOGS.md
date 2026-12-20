@@ -14,13 +14,22 @@ tamk logs -n 200           # 200 linhas recentes antes de seguir
 tamk logs --no-follow      # só as recentes, e sai
 tamk logs --clear          # limpa o buffer e segue (com --no-follow, só limpa)
 tamk logs --source file    # arquivo de log do próprio app
+tamk logs --device 1                    # aparelho conhecido 1 (tamk device --list)
 tamk logs --device 192.168.0.10:37123   # Wi-Fi / depuração sem fio
+tamk logs --all                         # processo + sistema, não só o app
 tamk logs --method usb                  # o aparelho USB (ou emulator/wifi/local)
 tamk logs --package com.exemplo.app     # sem pasta de projeto
 ```
 
-Ctrl+C para de seguir. Sem `--device`, vale o aparelho lembrado
-pelo `tamk device connect` (ver
+Ctrl+C para de seguir. Por padrão só aparecem as **linhas do
+próprio app** (a tag estruturada `tamk` e o bloco de crash): o
+processo do app também carrega ruído do framework e o sistema
+loga sobre o pacote a partir de outros processos, e misturar isso
+enterra as linhas do app. `tamk logs --all` alarga para todas as
+linhas do processo do app mais as linhas do sistema que nomeiam o
+pacote; `--tag <tag>` mostra uma tag específica do processo do
+app nos dois modos. Sem `--device`, vale o aparelho lembrado
+pelo `tamk device --connect` (ver
 [DEVICE_CONNECTION.md](DEVICE_CONNECTION.md)), senão o único
 pronto. Sem aparelho conectado, com vários conectados ou com o app
 não instalado, o comando diz exatamente o que falta em vez de
@@ -52,7 +61,9 @@ recomendado.
   abrir o app durante o `tamk logs` continua mostrando, sem misturar
   log de outro app (nem de outro app feito com o tamk).
 
-Mensagens passam por saneamento antes de qualquer destino: query
+Mensagens passam por saneamento antes de qualquer destino — e as
+linhas exibidas pelo `tamk logs` são saneadas de novo na saída,
+inclusive no modo `--all`: query
 string e fragmento de URL são cortados, atribuições comuns de
 segredo (`password=`, `token=`, `api-key=`, `authorization=`,
 `cookie=`, `Bearer ...`) são mascaradas e linhas longas são
@@ -65,7 +76,7 @@ quem tem adb ou o aparelho desbloqueado lê esses logs.
 | :--- | :--- | :--- |
 | Computador + USB | Sim | `tamk logs` (adb) |
 | Emulador | Sim | `tamk logs` (adb) |
-| Wi-Fi / depuração sem fio | Sim | pareie uma vez (`tamk device pair <host:porta>`), conecte (`tamk device connect <host:porta>` com o endereço de conexão da tela de depuração sem fio) e `tamk logs` reusa a conexão |
+| Wi-Fi / depuração sem fio | Sim | `tamk device --connect` guia pareamento e conexão (portas diferentes); depois `tamk logs` reusa a conexão, ou `tamk logs --device <id>` |
 | Mesmo aparelho, Termux, sem adb | **Não direto** | ver abaixo |
 | Mesmo aparelho, Termux + depuração sem fio | Sim | pareie e conecte para o próprio aparelho como acima (adb vem do pacote `android-tools` do Termux); `--method local --source file` lê só o arquivo do app, quando o Android deixa |
 | Arquivo do app | Sim | `tamk logs --source file` (via adb, ou direto quando a plataforma deixa ler) |
