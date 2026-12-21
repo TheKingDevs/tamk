@@ -1,0 +1,236 @@
+// Package download provides the single hardened download path used
+// for SDKs, tools and libraries: HTTPS only (loopback HTTP allowed
+// for local development), status checked, size limited, redirects
+// cannot downgrade to plain HTTP, and files land via temp file +
+// rename so an interrupted download never leaves a truncated
+// artifact that later looks cached.
+package download
+
+import context from "context"
+import io from "io"
+import math from "math"
+import net from "net"
+import http from "net/http"
+import url from "net/url"
+import os from "os"
+import filepath from "path/filepath"
+import time from "time"
+
+// HTTPError reports a non-200 response so callers can distinguish a
+// missing artifact (404, try the next repository) from a real
+// failure. It is a data shape with an Error method, so callers can
+// recover it from an error chain with errors.As.
+interface HTTPError {
+  StatusCode: int
+  URL: string
+}
+
+func (e: *HTTPError) Error(): string {
+  return `download failed: HTTP ${e.StatusCode} from ${e.URL}`
+}
+
+var client = &http.Client{
+  Timeout: 10 * time.Minute,
+  CheckRedirect: checkRedirect,
+}
+
+// checkRedirect bounds the redirect chain and revalidates every
+// hop: a redirect may never leave HTTPS, and may never downgrade
+// an HTTPS download to plain HTTP, not even to loopback (the
+// loopback exception exists only for a download that started as
+// local HTTP).
+func checkRedirect(req: *http.Request, via: []*http.Request): error {
+  if (len(via) >= 10) {
+    return error("too many redirects")
+  }
+  var err = ValidateURL(req.URL.String())
+  if (err != null) {
+    return err
+  }
+  if (len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https") {
+    return error(`refusing redirect downgrade from HTTPS to ${quote(req.URL.String())}`)
+  }
+  return null
+}
+
+// ValidateURL accepts HTTPS URLs, plus HTTP on loopback for local
+// testing. Credentials embedded in the URL are refused: they would
+// leak into error messages and logs.
+func ValidateURL(raw: string): error {
+  var u, parseErr = url.Parse(raw)
+  if (parseErr != null || u.Host == "") {
+    return error(`invalid download URL ${quote(raw)}`)
+  }
+  if (u.User != null) {
+    return error(`refusing download URL with embedded credentials ${quote(raw)}`)
+  }
+  if (u.Scheme == "https") {
+    return null
+  }
+  if (u.Scheme == "http") {
+    var host = u.Hostname()
+    if (host == "localhost") {
+      return null
+    }
+    var ip = net.ParseIP(host)
+    if (ip != null && ip.IsLoopback()) {
+      return null
+    }
+  }
+  return error(`refusing non-HTTPS download URL ${quote(raw)}`)
+}
+
+// limitReader reads at most limit+1 bytes so an oversized body is
+// detected instead of silently truncated. The +1 must not wrap
+// for the largest limit a caller can pass.
+func limitReader(r: io.Reader, limit: int64): io.Reader {
+  if (limit == math.MaxInt64) {
+    return io.LimitReader(r, limit)
+  }
+  return io.LimitReader(r, limit + 1)
+}
+
+func checkLimit(limit: int64): error {
+  if (limit < 0) {
+    return error(`invalid download limit ${limit} bytes`)
+  }
+  return null
+}
+
+func get(ctx: context.Context, rawURL: string, limit: int64): (*http.Response, error) {
+  var limitErr = checkLimit(limit)
+  if (limitErr != null) {
+    return null, limitErr
+  }
+  var urlErr = ValidateURL(rawURL)
+  if (urlErr != null) {
+    return null, urlErr
+  }
+  var req, reqErr = http.NewRequestWithContext(ctx, "GET", rawURL, null)
+  if (reqErr != null) {
+    return null, reqErr
+  }
+  var resp, doErr = client.Do(req)
+  if (doErr != null) {
+    return null, doErr
+  }
+  if (resp.StatusCode != http.StatusOK) {
+    resp.Body.Close()
+    return null, &HTTPError{StatusCode: resp.StatusCode, URL: rawURL}
+  }
+  // A declared length over the limit fails before a single byte is
+  // written; the streamed count still decides for servers that lie
+  // or declare nothing.
+  if (resp.ContentLength > limit) {
+    resp.Body.Close()
+    return null, error(`download from ${rawURL} exceeds ${limit} bytes`)
+  }
+  return resp, null
+}
+
+// Fetch downloads at most limit bytes into memory.
+func Fetch(ctx: context.Context, rawURL: string, limit: int64): ([]byte, error) {
+  var resp, err = get(ctx, rawURL, limit)
+  if (err != null) {
+    return null, err
+  }
+  defer resp.Body.Close()
+  var data, readErr = io.ReadAll(limitReader(resp.Body, limit))
+  if (readErr != null) {
+    return null, readErr
+  }
+  if (int64(len(data)) > limit) {
+    return null, error(`download from ${rawURL} exceeds ${limit} bytes`)
+  }
+  return data, null
+}
+
+// ToFile downloads at most limit bytes to destPath atomically.
+func ToFile(ctx: context.Context, rawURL: string, destPath: string, limit: int64): error {
+  return ToFileWithProgress(ctx, rawURL, destPath, limit, null)
+}
+
+// ToFileWithProgress is ToFile plus a measured-progress callback:
+// onProgress receives the real bytes written so far and the total
+// from Content-Length (-1 when the server does not declare one, in
+// which case callers must not invent a percentage). The callback
+// is throttled to at most one call per 100ms plus a final call, so
+// it can drive a spinner directly. The destination lands by rename
+// over whatever was there: a symlink at destPath is replaced, never
+// followed, and a failed download leaves the previous file intact.
+func ToFileWithProgress(ctx: context.Context, rawURL: string, destPath: string, limit: int64, onProgress: func(written: int64, total: int64)): error {
+  var resp, err = get(ctx, rawURL, limit)
+  if (err != null) {
+    return err
+  }
+  defer resp.Body.Close()
+  var dir = filepath.Dir(destPath)
+  var mkdirErr = os.MkdirAll(dir, 0o755)
+  if (mkdirErr != null) {
+    return mkdirErr
+  }
+  var tmp, tmpErr = os.CreateTemp(dir, ".tamk-download-*")
+  if (tmpErr != null) {
+    return tmpErr
+  }
+  var tmpName = tmp.Name()
+  defer os.Remove(tmpName)
+  var sink: io.Writer = tmp
+  if (onProgress != null) {
+    sink = &ProgressWriter{w: tmp, total: resp.ContentLength, report: onProgress}
+  }
+  var written, copyErr = io.Copy(sink, limitReader(resp.Body, limit))
+  if (copyErr != null) {
+    tmp.Close()
+    return copyErr
+  }
+  if (written > limit) {
+    tmp.Close()
+    return error(`download from ${rawURL} exceeds ${limit} bytes`)
+  }
+  if (onProgress != null) {
+    onProgress(written, resp.ContentLength)
+  }
+  // Flush before the rename so a crash right after it cannot leave
+  // a renamed but empty artifact that later looks cached.
+  var syncErr = tmp.Sync()
+  if (syncErr != null) {
+    tmp.Close()
+    return syncErr
+  }
+  var closeErr = tmp.Close()
+  if (closeErr != null) {
+    return closeErr
+  }
+  return os.Rename(tmpName, destPath)
+}
+
+// ProgressWriter counts bytes through to the destination file and
+// reports them, throttled, to the progress callback.
+interface ProgressWriter {
+  w: io.Writer
+  total: int64
+  report: func(written: int64, total: int64)
+  written: int64
+  last: time.Time
+}
+
+func (p: *ProgressWriter) Write(b: []byte): (int, error) {
+  var n, err = p.w.Write(b)
+  p.written += int64(n)
+  if (time.Since(p.last) >= 100 * time.Millisecond) {
+    p.last = time.Now()
+    p.report(p.written, p.total)
+  }
+  return n, err
+}
+
+export {
+  HTTPError,
+  Error,
+  ValidateURL,
+  Fetch,
+  ToFile,
+  ToFileWithProgress,
+  Write
+}

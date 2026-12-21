@@ -1,0 +1,298 @@
+package filesystem
+
+import templateContext from "context"
+import templateOs from "os"
+import templateFilepath from "path/filepath"
+import templateStrings from "strings"
+import templateBundled from "tamk/bundled"
+import templateConfig from "tamk/config"
+import templateEntity from "tamk/entity"
+import templateLogger from "tamk/logger"
+import { TemplateRepository as TemplateContract } from "tamk/repository"
+
+/**
+ * TemplateRepository loads project templates from exactly two
+ * places, in this order:
+ *
+ *  1. a user override at $TAMK_HOME/templates/<type>/<name>, when
+ *     that file exists;
+ *  2. the template embedded in the binary (the bundled package).
+ *
+ * Nothing is read from the working directory or from an install
+ * tree: a cloned repository must never be able to inject code
+ * into a generated project by shipping a templates/ directory,
+ * and the binary must work when it is the only file that was
+ * installed. An override that exists but cannot be read is an
+ * error, not a silent fallback, because the user put it there on
+ * purpose. It extends the repository contract, so callers depend
+ * on the base class.
+ */
+export class TemplateRepository extends TemplateContract {
+  cfg: *templateConfig.Config
+
+  constructor(cfg: *templateConfig.Config) {
+    super()
+    this.cfg = cfg
+  }
+
+  LoadTemplateForType(ctx: templateContext.Context, projectType: string, name: string): (string, error) {
+    if (this.cfg == null) {
+      return "", error("template repository has no configuration")
+    }
+    var templateName = name
+    if (!templateStrings.HasSuffix(templateName, ".tmpl") && !templateStrings.HasSuffix(templateName, ".png")) {
+      templateName += ".tmpl"
+    }
+    var data, override, err = templateBundled.Load(this.cfg.TAMKHome, projectType, templateName)
+    if (err != null) {
+      return "", err
+    }
+    if (override != "") {
+      templateLogger.Debug(`Using template override ${override}`)
+    }
+    return string(data), null
+  }
+
+  // ApplyPlaceholdersFor substitutes placeholders in a single
+  // pass (a value containing "{{OTHER}}" is never re-expanded)
+  // and escapes free-form values for the destination file type,
+  // so a company or URL cannot break out of a Kotlin/JS string,
+  // an XML attribute, or an HTML title.
+  ApplyPlaceholdersFor(destPath: string, content: string, placeholders: map[string]string): string {
+    var pairs = make([]string, 0, len(placeholders) * 2)
+    for (key, val of placeholders) {
+      pairs = append(pairs, "{{" + key + "}}", escapePlaceholder(destPath, key, val))
+    }
+    return templateStrings.NewReplacer(pairs...).Replace(content)
+  }
+
+  WriteTemplate(ctx: templateContext.Context, projectPath: string, destPath: string, content: string): error {
+    var fullPath = templateConfig.SecurePath(projectPath, destPath)
+    if (fullPath == templateFilepath.Clean(projectPath)) {
+      return error(`invalid template destination ${quote(destPath)}`)
+    }
+    var dir = templateFilepath.Dir(fullPath)
+    var mkdirErr = templateOs.MkdirAll(dir, 0o755)
+    if (mkdirErr != null) {
+      return error(`failed to create directory ${dir}`, mkdirErr)
+    }
+    // The lexical check above cannot see a symlinked directory
+    // inside the project pointing outside it; refuse that escape
+    // before writing.
+    var rootErr = ensureDirWithinRoot(projectPath, dir)
+    if (rootErr != null) {
+      return rootErr
+    }
+    return writeFileAtomic(fullPath, []byte(content), 0o644)
+  }
+
+  GetMappings(ctx: templateContext.Context, projectType: string, isInternal: bool): ([]templateEntity.TemplateMapping, error) {
+    switch (projectType) {
+      case "webapp": {
+        return webAppMappings(isInternal), null
+      }
+      case "ui_apk": {
+        return uiApkMappings(isInternal), null
+      }
+      case "console": {
+        return consoleMappings(), null
+      }
+      default {
+        return null, error(`unknown project type: ${projectType}`)
+      }
+    }
+  }
+
+  // GetNamedTemplateMappings resolves a named template to its
+  // file mappings. counter and webLab are the Compose counter
+  // and the WebApp starter under a name, so they reuse those
+  // mappings whole; simple is the notification variant of the
+  // XML starter (its own manifest, layout, strings and activity,
+  // same bell icon set), so creating a plain --type ui_apk XML
+  // project keeps generating the plain starter and existing
+  // projects are untouched.
+  GetNamedTemplateMappings(ctx: templateContext.Context, template: string, isInternal: bool): ([]templateEntity.TemplateMapping, error) {
+    var tmpl, ok = templateEntity.LookupNamedTemplate(template)
+    if (!ok) {
+      return null, error(`unknown template ${quote(template)}: use ${templateEntity.NamedTemplateNames()}`)
+    }
+    switch (tmpl.Name) {
+      case "simple": {
+        return notifyMappings(), null
+      }
+      case "counter": {
+        return uiApkMappings(true), null
+      }
+      case "webLab": {
+        return webAppMappings(isInternal), null
+      }
+      default {
+        return null, error(`unknown template ${quote(template)}: use ${templateEntity.NamedTemplateNames()}`)
+      }
+    }
+  }
+}
+
+func escapePlaceholder(destPath: string, key: string, val: string): string {
+  // Validated identifiers need no escaping and must stay literal
+  // (for example PACKAGE in a `package` declaration).
+  switch (key) {
+    case "PACKAGE", "NAME", "VERSION", "DEV_MODE", "WEB_FILE_ACCESS", "MIN_SDK", "TARGET_SDK", "DEV_PORT", "TAMK_VERSION": {
+      return val
+    }
+    default {
+    }
+  }
+  switch (templateStrings.ToLower(templateFilepath.Ext(destPath))) {
+    case ".kt", ".kts": {
+      return templateStrings.NewReplacer("\\", "\\\\", "\"", "\\\"", "$", "\\$", "\n", "\\n", "\r", "\\r").Replace(val)
+    }
+    case ".js": {
+      return templateStrings.NewReplacer("\\", "\\\\", "'", "\\'", "\n", "\\n", "\r", "\\r", "</", "<\\/").Replace(val)
+    }
+    case ".xml": {
+      return templateStrings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&apos;").Replace(val)
+    }
+    case ".html", ".htm": {
+      return templateStrings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;").Replace(val)
+    }
+    default {
+      return val
+    }
+  }
+}
+
+// notifyMappings is the simple template: the notification lab.
+// Its own manifest (POST_NOTIFICATIONS + action receiver),
+// layout, strings, light/dark theme (styles/colors/attrs +
+// surface drawables) and two Kotlin files (activity + receiver);
+// the launcher icon set and backup/network rules are the XML
+// starter's. The extra drawable is the white bell used as the
+// notification small icon (Android tints small icons, so it must
+// be a silhouette, not the launcher artwork). Every file
+// resolves through the same embed/override precedence as the
+// plain starters, under templates/ui_apk/.
+func notifyMappings(): []templateEntity.TemplateMapping {
+  return append([]templateEntity.TemplateMapping{
+      templateEntity.TemplateMapping{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifestNotify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/strings.xml", Template: "xml/strings_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/styles.xml", Template: "xml/styles_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/colors.xml", Template: "xml/colors_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values-night/colors.xml", Template: "xml/colors_notify_night.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/attrs.xml", Template: "xml/attrs_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_xml_background.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_notification.xml", Template: "xml/ic_notification.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/card_surface.xml", Template: "xml/card_surface_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/surface_icon.xml", Template: "xml/surface_icon_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/button_primary.xml", Template: "xml/button_primary_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/button_secondary.xml", Template: "xml/button_secondary_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/input_surface.xml", Template: "xml/input_surface_notify.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "src/main/kotlin/", Template: "kotlin/MainActivityNotify.kt.tmpl"},
+      templateEntity.TemplateMapping{Dest: "src/main/kotlin/NotificationActionReceiver.kt", Template: "kotlin/NotificationActionReceiver.kt.tmpl"},
+      templateEntity.TemplateMapping{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
+    }, iconMappings("xml")...)
+}
+
+func webAppMappings(internal: bool): []templateEntity.TemplateMapping {
+  var mappings = []templateEntity.TemplateMapping{
+    templateEntity.TemplateMapping{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifest.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "res/values/styles.xml", Template: "xml/styles.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_webapp_background.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_webapp_adaptive.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_webapp_adaptive.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
+    templateEntity.TemplateMapping{Dest: "src/main/kotlin/", Template: "kotlin/MainActivity.kt.tmpl"},
+    templateEntity.TemplateMapping{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
+  }
+  mappings = append(mappings, iconMappings("webapp")...)
+  if (internal) {
+    mappings = append(mappings,
+      templateEntity.TemplateMapping{Dest: "src/main/assets/index.html", Template: "index.html.tmpl", Internal: true},
+      templateEntity.TemplateMapping{Dest: "src/main/assets/css/styles.css", Template: "css/styles.css.tmpl", Internal: true},
+      templateEntity.TemplateMapping{Dest: "src/main/assets/js/app.js", Template: "js/app.js.tmpl", Internal: true},
+      templateEntity.TemplateMapping{Dest: "src/main/assets/.gitignore", Template: "gitignore_assets.tmpl", Internal: true},
+    )
+  }
+  return mappings
+}
+
+func uiApkMappings(compose: bool): []templateEntity.TemplateMapping {
+  if (compose) {
+    return append([]templateEntity.TemplateMapping{
+        templateEntity.TemplateMapping{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifestCompose.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "res/values/styles.xml", Template: "xml/styles_compose.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_compose_background.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_compose_adaptive.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_compose_adaptive.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
+        templateEntity.TemplateMapping{Dest: "src/main/kotlin/", Template: "kotlin/MainActivityCompose.kt.tmpl"},
+        templateEntity.TemplateMapping{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
+      }, iconMappings("compose")...)
+  }
+  return append([]templateEntity.TemplateMapping{
+      templateEntity.TemplateMapping{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifest.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/styles.xml", Template: "xml/styles.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_xml_background.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "src/main/kotlin/", Template: "kotlin/MainActivity.kt.tmpl"},
+      templateEntity.TemplateMapping{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
+    }, iconMappings("xml")...)
+}
+
+// iconMappings returns the launcher icon files for one template
+// kind: the adaptive-icon foreground PNG at every density (108dp
+// canvas, artwork inside the safe zone) and the pre-API 26
+// fallback mipmaps (square and round). The artwork ships
+// embedded in the binary; a user override under
+// $TAMK_HOME/templates/<type>/icons/<kind>/ wins through the
+// same precedence as every other template.
+func iconMappings(kind: string): []templateEntity.TemplateMapping {
+  var densities = []string{"mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"}
+  var mappings = make([]templateEntity.TemplateMapping, 0, len(densities) * 3)
+  for (dpi of densities) {
+    mappings = append(mappings,
+      templateEntity.TemplateMapping{
+        Dest: "res/drawable-" + dpi + "/ic_launcher_foreground.png",
+        Template: "icons/" + kind + "/foreground-" + dpi + ".png",
+        Binary: true,
+      },
+      templateEntity.TemplateMapping{
+        Dest: "res/mipmap-" + dpi + "/ic_launcher.png",
+        Template: "icons/" + kind + "/launcher-" + dpi + ".png",
+        Binary: true,
+      },
+      templateEntity.TemplateMapping{
+        Dest: "res/mipmap-" + dpi + "/ic_launcher_round.png",
+        Template: "icons/" + kind + "/launcher-round-" + dpi + ".png",
+        Binary: true,
+      },
+    )
+  }
+  return mappings
+}
+
+func consoleMappings(): []templateEntity.TemplateMapping {
+  return []templateEntity.TemplateMapping{
+    templateEntity.TemplateMapping{Dest: "src/Main.kt", Template: "Main.kt.tmpl"},
+  }
+}
+
+export { LoadTemplateForType, ApplyPlaceholdersFor, WriteTemplate, GetMappings, GetNamedTemplateMappings }

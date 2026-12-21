@@ -1,0 +1,229 @@
+package filesystem
+
+import tmplTestContext from "context"
+import tmplTestOs from "os"
+import tmplTestFilepath from "path/filepath"
+import tmplTestStrings from "strings"
+import tmplTestConfig from "tamk/config"
+import { describe as tmplDescribe, expect as tmplExpect, it as tmplIt } from "gecko/test"
+
+// The same cases as the Go original (escaping by destination,
+// single-pass substitution, embed-only loading, override
+// precedence, every mapping embedded), plus the write-side
+// traversal and symlink refusals the original never asserted.
+func tmplTempDir(): string {
+  var dir, err = tmplTestOs.MkdirTemp("", "tamk-template-test-")
+  if (err != null) {
+    throw `mkdir temp: ${err}`
+  }
+  return dir
+}
+
+func tmplRepo(): *TemplateRepository {
+  var cfg = tmplTestConfig.New()
+  cfg.TAMKHome = tmplTempDir()
+  return new TemplateRepository(cfg)
+}
+
+func TestApplyPlaceholdersFor() {
+  tmplDescribe("ApplyPlaceholdersFor", () => {
+      tmplIt("escapes free-form values by destination type", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var placeholders = map[string]string{"COMPANY": "O'Brien \"x\" ${evil} <b>&", "PACKAGE": "com.example.app"}
+          var kt = repo.ApplyPlaceholdersFor("MainActivity.kt", "val a = \"{{COMPANY}}\"; package {{PACKAGE}}", placeholders)
+          tmplExpect(tmplTestStrings.Contains(kt, "\\${evil}")).toBe(true)
+          tmplExpect(tmplTestStrings.Contains(kt, "\\\"x\\\"")).toBe(true)
+          tmplExpect(tmplTestStrings.Contains(kt, "package com.example.app")).toBe(true)
+          var js = repo.ApplyPlaceholdersFor("app.js", "company: '{{COMPANY}}'", placeholders)
+          tmplExpect(tmplTestStrings.Contains(js, "O'Brien")).toBe(false)
+          var xml = repo.ApplyPlaceholdersFor("strings.xml", "<string>{{COMPANY}}</string>", placeholders)
+          tmplExpect(tmplTestStrings.Contains(xml, "<b>")).toBe(false)
+          tmplExpect(tmplTestStrings.Contains(xml, "&lt;b&gt;")).toBe(true)
+          var html = repo.ApplyPlaceholdersFor("index.html", "<title>{{COMPANY}}</title>", placeholders)
+          tmplExpect(tmplTestStrings.Contains(html, "<b>")).toBe(false)
+          tmplExpect(tmplTestStrings.Contains(html, "&amp;")).toBe(true)
+        })
+      tmplIt("substitutes in a single pass, never re-expanding values", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var out = repo.ApplyPlaceholdersFor("", "{{NAME}}", map[string]string{"NAME": "{{COMPANY}}", "COMPANY": "injected"})
+          tmplExpect(out).toBe("{{COMPANY}}")
+        })
+    })
+}
+
+func TestLoadTemplateForType() {
+  tmplDescribe("LoadTemplateForType", () => {
+      tmplIt("resolves from the embed with an empty TAMK_HOME and any cwd", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var elsewhere = tmplTempDir()
+          defer tmplTestOs.RemoveAll(elsewhere)
+          var cwd, cwdErr = tmplTestOs.Getwd()
+          tmplExpect(cwdErr).toBeNull()
+          tmplExpect(tmplTestOs.Chdir(elsewhere)).toBeNull()
+          defer tmplTestOs.Chdir(cwd)
+          var content, err = repo.LoadTemplateForType(tmplTestContext.Background(), "ui_apk", "xml/AndroidManifestCompose.xml.tmpl")
+          tmplExpect(err).toBeNull()
+          tmplExpect(tmplTestStrings.Contains(content, "<manifest")).toBe(true)
+        })
+      tmplIt("never reads a templates directory from the working directory", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var work = tmplTempDir()
+          defer tmplTestOs.RemoveAll(work)
+          var hijack = tmplTestFilepath.Join(work, "templates", "ui_apk", "xml")
+          tmplExpect(tmplTestOs.MkdirAll(hijack, 0o755)).toBeNull()
+          tmplExpect(tmplTestOs.WriteFile(tmplTestFilepath.Join(hijack, "AndroidManifest.xml.tmpl"), []byte("HIJACKED"), 0o644)).toBeNull()
+          var cwd, _ = tmplTestOs.Getwd()
+          tmplExpect(tmplTestOs.Chdir(work)).toBeNull()
+          defer tmplTestOs.Chdir(cwd)
+          var content, err = repo.LoadTemplateForType(tmplTestContext.Background(), "ui_apk", "xml/AndroidManifest.xml.tmpl")
+          tmplExpect(err).toBeNull()
+          tmplExpect(tmplTestStrings.Contains(content, "HIJACKED")).toBe(false)
+        })
+      tmplIt("lets the TAMK_HOME override win and fails loudly when unreadable", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var override = tmplTestFilepath.Join(repo.cfg.TAMKHome, "templates", "console", "Main.kt.tmpl")
+          tmplExpect(tmplTestOs.MkdirAll(tmplTestFilepath.Dir(override), 0o755)).toBeNull()
+          tmplExpect(tmplTestOs.WriteFile(override, []byte("OVERRIDE {{NAME}}"), 0o644)).toBeNull()
+          var content, err = repo.LoadTemplateForType(tmplTestContext.Background(), "console", "Main.kt.tmpl")
+          tmplExpect(err).toBeNull()
+          tmplExpect(content).toBe("OVERRIDE {{NAME}}")
+          // A directory where the override file should be is
+          // unreadable as a template and must not fall back
+          // silently.
+          var broken = tmplTestFilepath.Join(repo.cfg.TAMKHome, "templates", "webapp", "index.html.tmpl")
+          tmplExpect(tmplTestOs.MkdirAll(broken, 0o755)).toBeNull()
+          var _, brokenErr = repo.LoadTemplateForType(tmplTestContext.Background(), "webapp", "index.html.tmpl")
+          tmplExpect(brokenErr).not.toBeNull()
+        })
+      tmplIt("adds the .tmpl suffix when the caller omits it", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var content, err = repo.LoadTemplateForType(tmplTestContext.Background(), "console", "Main.kt")
+          tmplExpect(err).toBeNull()
+          tmplExpect(len(content) > 0).toBe(true)
+        })
+    })
+}
+
+func TestTemplateMappings() {
+  tmplDescribe("template mappings", () => {
+      tmplIt("points every mapping of every type at an embedded template", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var cases = [][]string{
+            []string{"webapp", "true"},
+            []string{"webapp", "false"},
+            []string{"ui_apk", "true"},
+            []string{"ui_apk", "false"},
+            []string{"console", "false"},
+          }
+          for (tc of cases) {
+            var mappings, err = repo.GetMappings(tmplTestContext.Background(), tc[0], tc[1] == "true")
+            tmplExpect(err).toBeNull()
+            tmplExpect(len(mappings) > 0).toBe(true)
+            for (mapping of mappings) {
+              var _, loadErr = repo.LoadTemplateForType(tmplTestContext.Background(), tc[0], mapping.Template)
+              tmplExpect(loadErr).toBeNull()
+            }
+          }
+        })
+      tmplIt("points every named template mapping at an embedded template", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var cases = [][]string{
+            []string{"simple", "ui_apk", "false"},
+            []string{"counter", "ui_apk", "true"},
+            []string{"webLab", "webapp", "true"},
+            []string{"webLab", "webapp", "false"},
+          }
+          for (tc of cases) {
+            var mappings, err = repo.GetNamedTemplateMappings(tmplTestContext.Background(), tc[0], tc[2] == "true")
+            tmplExpect(err).toBeNull()
+            tmplExpect(len(mappings) > 0).toBe(true)
+            for (mapping of mappings) {
+              var _, loadErr = repo.LoadTemplateForType(tmplTestContext.Background(), tc[1], mapping.Template)
+              tmplExpect(loadErr).toBeNull()
+            }
+          }
+          var _, bogusErr = repo.GetNamedTemplateMappings(tmplTestContext.Background(), "bogus", false)
+          tmplExpect(bogusErr).not.toBeNull()
+        })
+      tmplIt("refuses an unknown project type", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var _, err = repo.GetMappings(tmplTestContext.Background(), "bogus", false)
+          tmplExpect(err).not.toBeNull()
+          tmplExpect(tmplTestStrings.Contains(`${err}`, "unknown project type")).toBe(true)
+        })
+    })
+}
+
+func TestWriteTemplate() {
+  tmplDescribe("WriteTemplate", () => {
+      tmplIt("writes nested destinations atomically with 0644", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var project = tmplTempDir()
+          defer tmplTestOs.RemoveAll(project)
+          var err = repo.WriteTemplate(tmplTestContext.Background(), project, "res/values/strings.xml", "<resources/>")
+          tmplExpect(err).toBeNull()
+          var dest = tmplTestFilepath.Join(project, "res", "values", "strings.xml")
+          var data, readErr = tmplTestOs.ReadFile(dest)
+          tmplExpect(readErr).toBeNull()
+          tmplExpect(string(data)).toBe("<resources/>")
+          var info, _ = tmplTestOs.Stat(dest)
+          tmplExpect(info.Mode().Perm() == 0o644).toBe(true)
+          var entries, _ = tmplTestOs.ReadDir(tmplTestFilepath.Dir(dest))
+          tmplExpect(len(entries)).toBe(1)
+        })
+      tmplIt("refuses destinations that escape or name no file", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var project = tmplTempDir()
+          defer tmplTestOs.RemoveAll(project)
+          var cases = []string{"../evil.txt", "../../evil.txt", "", "."}
+          for (dest of cases) {
+            var err = repo.WriteTemplate(tmplTestContext.Background(), project, dest, "x")
+            tmplExpect(err).not.toBeNull()
+          }
+          var _, statErr = tmplTestOs.Stat(tmplTestFilepath.Join(tmplTestFilepath.Dir(project), "evil.txt"))
+          tmplExpect(tmplTestOs.IsNotExist(statErr)).toBe(true)
+        })
+      tmplIt("refuses a symlinked directory escaping the project", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var project = tmplTempDir()
+          defer tmplTestOs.RemoveAll(project)
+          var outside = tmplTempDir()
+          defer tmplTestOs.RemoveAll(outside)
+          tmplExpect(tmplTestOs.Symlink(outside, tmplTestFilepath.Join(project, "src"))).toBeNull()
+          var err = repo.WriteTemplate(tmplTestContext.Background(), project, "src/Main.kt", "evil")
+          tmplExpect(err).not.toBeNull()
+          tmplExpect(tmplTestStrings.Contains(`${err}`, "outside the project")).toBe(true)
+          var _, statErr = tmplTestOs.Stat(tmplTestFilepath.Join(outside, "Main.kt"))
+          tmplExpect(tmplTestOs.IsNotExist(statErr)).toBe(true)
+        })
+      tmplIt("replaces a symlinked destination instead of following it", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var project = tmplTempDir()
+          defer tmplTestOs.RemoveAll(project)
+          var outside = tmplTempDir()
+          defer tmplTestOs.RemoveAll(outside)
+          var target = tmplTestFilepath.Join(outside, "keep.txt")
+          tmplExpect(tmplTestOs.WriteFile(target, []byte("keep"), 0o644)).toBeNull()
+          tmplExpect(tmplTestOs.Symlink(target, tmplTestFilepath.Join(project, "file.txt"))).toBeNull()
+          var err = repo.WriteTemplate(tmplTestContext.Background(), project, "file.txt", "new")
+          tmplExpect(err).toBeNull()
+          var kept, _ = tmplTestOs.ReadFile(target)
+          tmplExpect(string(kept)).toBe("keep")
+          var data, _ = tmplTestOs.ReadFile(tmplTestFilepath.Join(project, "file.txt"))
+          tmplExpect(string(data)).toBe("new")
+        })
+    })
+}

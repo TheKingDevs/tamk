@@ -1,9 +1,13 @@
 package main
 
+import context from "context"
 import os from "os"
 import { Logo } from "tamk/assets"
 import config from "tamk/config"
+import download from "tamk/download"
+import filesystem from "tamk/filesystem"
 import logger from "tamk/logger"
+import progress from "tamk/progress"
 import { PrintTerminal } from "tamk/qrcode"
 import { NewPackageName, NewProjectName, ParseVersion } from "tamk/valueobject"
 
@@ -33,14 +37,19 @@ func printHelp() {
   println("  tamk-beta [-V|--verbose] version")
   println("  tamk-beta validate <project-name> <package-name> <version>")
   println("  tamk-beta qr <url>")
+  println("  tamk-beta download <https-url> <destination>")
+  println("  tamk-beta project <project-directory>")
   println("")
   println("Migrated so far: domain value objects (project name, package")
   println("name and version validation), the install QR code renderer,")
   println("shared errors, domain entities, repository contracts, the")
   println("embedded assets (logo, templates, pages and catalog),")
-  println("configuration (environment and state paths), and the logger")
+  println("configuration (environment and state paths), the logger")
   println("and progress spinner (clean labeled lines; detail only")
-  println("behind -V/--verbose, color only on a real terminal).")
+  println("behind -V/--verbose, color only on a real terminal), the")
+  println("hardened download path (HTTPS only, size limited, atomic),")
+  println("and the file-backed repositories (project config, build")
+  println("cache and templates).")
   println("Everything else still lives in the official Go release.")
 }
 
@@ -88,6 +97,67 @@ func qr(args: []string): int {
   return 0
 }
 
+// download fetches one file through the hardened download path
+// behind the progress spinner: HTTPS only (loopback HTTP for
+// local testing), at most 512 MiB like the tool downloads in the
+// official release, landed atomically, with the spinner fed the
+// real bytes written.
+func downloadCmd(args: []string): int {
+  if (len(args) != 2) {
+    println(os.Stderr, "usage: tamk-beta download <https-url> <destination>")
+    return 2
+  }
+  var urlErr = download.ValidateURL(args[0])
+  if (urlErr != null) {
+    logger.Error(`${urlErr}`)
+    return 1
+  }
+  var err = progress.RunBytes(os.Stderr, "Downloading", (report: func(written: int64, total: int64)): error => {
+      return download.ToFileWithProgress(context.Background(), args[0], args[1], 512 << 20, report)
+    })
+  if (err != null) {
+    logger.Error(`${err}`)
+    return 1
+  }
+  var info, statErr = os.Stat(args[1])
+  if (statErr == null) {
+    println(`Saved ${progress.FormatBytes(info.Size())} to ${args[1]}`)
+  }
+  return 0
+}
+
+// project reads a project's tamk.config through the file-backed
+// repository, with the same validation the official release
+// applies to a cloned project's config before trusting it.
+func projectCmd(args: []string): int {
+  if (len(args) != 1) {
+    println(os.Stderr, "usage: tamk-beta project <project-directory>")
+    return 2
+  }
+  var repo = new filesystem.ProjectRepository()
+  if (!repo.Exists(context.Background(), args[0])) {
+    logger.Error(`no tamk.config in ${args[0]}`)
+    return 1
+  }
+  var project, err = repo.Load(context.Background(), args[0])
+  if (err != null) {
+    logger.Error(`could not read project: ${err}`)
+    return 1
+  }
+  println(`name: ${project.Name}`)
+  println(`type: ${project.Type}`)
+  if (project.Template != "") {
+    println(`template: ${project.Template}`)
+  }
+  println(`version: ${project.Version}`)
+  println(`company: ${project.Company}`)
+  println(`package: ${project.PackageName}`)
+  if (project.MinSDK > 0 || project.TargetSDK > 0) {
+    println(`sdk: min ${project.MinSDK}, target ${project.TargetSDK}`)
+  }
+  return 0
+}
+
 func main() {
   // -V/--verbose may appear anywhere, as in the official CLI; the
   // rest are the command and its arguments. The logger is
@@ -125,6 +195,12 @@ func main() {
     }
     case "qr": {
       os.Exit(qr(args[1:]))
+    }
+    case "download": {
+      os.Exit(downloadCmd(args[1:]))
+    }
+    case "project": {
+      os.Exit(projectCmd(args[1:]))
     }
     default {
       logger.Error(`unknown command ${quote(args[0])}: run 'tamk-beta help'`)

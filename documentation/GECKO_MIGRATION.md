@@ -131,7 +131,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 4 | `assets` + `internal/bundled` (embed proof) | done | Logo, 96 templates, install pages and catalog embedded for real; embed proven per asset class up to the 101,785,972-byte Windows set; 17 new Gecko tests, 69 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. |
 | 5 | `internal/config` | done | Environment detection, state paths, home/temp resolution; 23 new Gecko tests, 92 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `version` command consumes it (environment + state directory). |
 | 6 | `pkg/logger` + `pkg/progress` | done | Labeled clean lines, color per stream, verbose gating, ASCII spinner with real elapsed time; 24 new Gecko tests, 116 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven. The beta entry point consumes the logger (`-V`/`--verbose`); the spinner's consumer is the test suite until the download/tools slices. |
-| 7 | `pkg/download` + `internal/repository` | next | HTTP client, update checks. |
+| 7 | `pkg/download` + `internal/repository/filesystem` | done | Hardened download (HTTPS only, limited, atomic, measured progress into the spinner) and the three file-backed repositories extending the slice 3 contracts; 53 new Gecko tests, 169 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `download` and `project` commands are the consumers. `internal/repository/update_repository.go` (335 lines, update checks) stays for its own slice; it is the remaining repository implementation. |
 | 8 | `pkg/watcher` + HMR | next | Needs `fsnotify` + `gorilla/websocket` or rewrites. |
 | 9 | `internal/tools` | next | Tool resolution, Windows embed set, exec. |
 | 10 | `internal/usecase`, in pieces | next | The monolith; build pipeline and hardening last, with device proof per piece. |
@@ -514,6 +514,120 @@ Friction found in slice 6:
   Gecko `master` before measuring, per the slice 4 lesson.
 
 
+### Slice 7 — download and filesystem repositories (`pkg/download` + `internal/repository/filesystem`)
+
+What migrated: both packages whole. The download keeps the exact
+surface — `ValidateURL`, `Fetch`, `ToFile`, `ToFileWithProgress`,
+`HTTPError` recoverable with `errors.As` — and its rules: HTTPS
+only with the loopback-HTTP exception for local testing, status
+checked, size limited, at most 10 redirects revalidated per hop,
+temp file + rename landing with owner-only permissions, progress
+throttled to one call per 100 ms plus a final measured call, an
+unknown total reported as -1 and never invented. Tightened where
+the Go version was loose, each with a case: embedded URL
+credentials refused (they leaked into error messages), an HTTPS
+download cannot redirect down to plain HTTP even on loopback (the
+exception now only applies to a download that started as local
+HTTP), a declared `Content-Length` over the limit fails before a
+byte is written (the streamed count still decides for servers
+that lie or declare nothing), a negative limit is refused
+instead of returning an empty success, the limit+1 probe cannot
+wrap at `MaxInt64`, and the temp file is flushed before the
+rename. A symlink at the destination is replaced by the rename,
+never followed, and a failed download leaves the previous file
+intact — both asserted now.
+
+The filesystem repositories extend the slice 3 contracts, so the
+beta dispatches through the base classes exactly as the use
+cases will: project config (fields per engine, legacy
+`author`/`icon_source_url` read and migrated away on save,
+untrusted name/package/version validated before use), build
+cache (bounded parallel SHA-256 fingerprint, `TAMK_JOBS`
+override clamped to 1–8, deterministic combine order, ignored
+directories), and templates (override-then-embed precedence,
+working-directory templates never read, single-pass placeholder
+substitution escaped per destination type, mappings for every
+type and named template, every mapping proven embedded).
+Tightened: every write is atomic now (the Go `Save`,
+`SaveCache` and `WriteTemplate` wrote in place; a crash could
+truncate `tamk.config`), existing permissions are preserved, a
+symlinked destination is replaced instead of followed, a
+template destination escaping the project through a symlinked
+directory is refused (the lexical `SecurePath` check cannot see
+symlinks), and `Exists` requires a real file, not a directory
+named `tamk.config`. Zip handling does not live in either
+package (it is in `internal/tools` and `internal/usecase`), so
+no zip-slip surface moved in this slice.
+
+The consumers in the beta are real: `tamk-beta download
+<https-url> <destination>` runs the hardened path behind the
+slice 6 spinner fed the measured bytes (512 MiB limit, the tool
+downloads' cap), validating the URL before the spinner starts,
+and `tamk-beta project <dir>` reads a `tamk.config` through the
+filesystem repository with the same validation. Proven on the
+built binary against a loopback server, no external network: a
+300,000-byte artifact landed byte-identical (same SHA-256),
+mode 0600, no temp left; a 404 and a plain-HTTP URL were
+refused with labeled errors and no file left; `project` printed
+the fixture config and refused a directory without one. The
+build and template repositories have no beta command yet — their
+consumer is the test suite until the use-case slice, named here
+instead of hidden behind a fake command.
+
+| Measure | Go | Gecko | Reading |
+| --- | ---: | ---: | --- |
+| Production lines (`pkg/download` 167 + `internal/repository/filesystem` 575) | 742 | 937 (`download` 236 + `filesystem` 701) | Gecko is ~26% longer: explicit `export` on every public name, the atomic-write helper and symlink-aware root check the Go version did not have, the redirect/credential/limit tightening, and the output rules documented where they live. The mapping tables and logic are the same shape as the originals. |
+| Test lines / cases | 438 lines, 10 test functions + 2 benchmarks | 987 lines, 53 cases | Every Go case ported (URL table, 404/limit/valid download, fields per type, legacy author and icon origin, traversal config, placeholder escaping, single-pass, embed-only loading, override precedence, every mapping embedded), plus coverage that did not exist: `Fetch` at/over the limit, `HTTPError` recovery, cancelled context, redirect follow/downgrade/loop, measured and unknown-total progress, the spinner driven by a real download, symlink replacement on every write path, atomic-write permissions and temp cleanup, template write traversal and symlinked-directory escape, and the whole build repository (deterministic fingerprint, ignored directories, `TAMK_JOBS` serial/invalid/clamped, cache round-trip and corruption) — Go had only benchmarks there. |
+| Dependencies | 0 new | 0 new | Standard library only (`net/http` included); the already-declared `x/term` is reached through the `terminal` leaf. |
+| Binary size (beta, linux/amd64) | not measured (no Go toolchain here) | 10,292,434 bytes warm build; 10,292,751 cold | Slice 6 beta was 3,739,447 bytes. The +6.55 MB is mostly the embedded template/icon set now linked through the template repository (slice 4 embedded it, but nothing in the binary reached it until now), plus `net/http` and the spinner. This is the self-contained binary arriving, not bloat per package. |
+| Cold / warm build (beta, linux/amd64) | not measured | 41.07 s cold (fresh `GKCACHE`), 4.92 s warm | Same method, one sample each. Cross builds in the same run: windows/amd64 10,669,056 bytes in 5.65 s, android/arm64 10,255,530 bytes in 24.68 s (first android build on that cache). |
+| Test run | not measured | 169 cases, 10.61 s wall warm | Compilation dominates; the 53 new cases themselves run in well under a second against loopback servers and temp directories. |
+
+What this slice loses, honestly: the build-repository
+benchmarks. Go measured `CalculateProjectHash` with
+`benchmark_test.go`; `gecko test` has no benchmark harness yet,
+so hash performance is proven correct and deterministic here,
+not measured against the Go numbers. The update repository
+(`internal/repository/update_repository.go`, 335 lines) did not
+move: it is the remaining repository implementation and gets
+its own slice, reusing this download path. The symlink root
+check and the rename are not one atomic step, so a local
+process racing to swap a directory for a symlink between them
+is out of scope; the threat model is a crafted project tree,
+which is refused. Nothing else was lost: config bytes, mapping
+tables, fingerprint composition and download rules are the Go
+behavior, asserted case by case, with the tightenings above
+named.
+
+Friction found in slice 7:
+
+- A class cannot share its name with an exported class of an
+  imported package, even when the import itself is aliased:
+  `class ProjectRepository extends repo.ProjectRepository`
+  fails with "already declared through import". The workaround
+  is a named import renaming the parent (`import {
+  ProjectRepository as ProjectContract }`), so every
+  implementation of a same-named contract carries a rename.
+  This is the slice 3 contract design meeting its first real
+  implementations; it needs a toolchain fix or a documented
+  rule before the use-case slice implements more contracts.
+- Duplicate import names at scale: 43 aliased imports across
+  the 8 filesystem files and 8 in the download tests, because
+  imports are per-file but names collide per-package. The
+  `describe`/`it`/`expect` helpers collide the same way across
+  test files of one package (6 renames in the second and third
+  filesystem test files) — the first package here with more
+  than one test file.
+- The on-disk config shapes (`ProjectConfig`, `CacheEntry`)
+  must be exported for their capitalized fields to cross the
+  bridge and marshal; the Go originals were private types with
+  exported fields. The beta API surface is wider than the Go
+  one by those two shapes.
+- `chan struct{}` again: the hash pool's semaphore is
+  `chan bool`, same workaround as the spinner's stop channel.
+- No toolchain change was needed; binaries were rebuilt from
+  the Gecko `master` before measuring, per the slice 4 lesson.
+
 ### Accumulated reading
 
 **What improved.** The output surface survived migration intact
@@ -565,7 +679,9 @@ stamping (`-ldflags -X`) has no proven Gecko equivalent yet
 The race detector has no Gecko equivalent yet (slice 6):
 concurrency is proven behaviorally, and the official Go release
 remains the only race-checked line until the toolchain grows a
-race mode. `go:embed` needed no equivalent invented: the same directive
+race mode. Benchmarks have no Gecko harness yet either
+(slice 7): the build-hash fingerprint is proven correct and
+deterministic, not measured against the Go benchmark numbers. `go:embed` needed no equivalent invented: the same directive
 works in `.gk` and is proven byte-identical up to the
 101,785,972-byte Windows set (slice 4); what remains is
 per-OS conditional embed for that set and its warm-build
