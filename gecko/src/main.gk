@@ -1,19 +1,24 @@
 package main
 
+import bufio from "bufio"
 import context from "context"
 import os from "os"
 import signal from "os/signal"
 import filepath from "path/filepath"
+import strings from "strings"
 import syscall from "syscall"
+import term from "golang.org/x/term"
 import time from "time"
 import { Logo } from "tamk/assets"
 import config from "tamk/config"
 import devserver from "tamk/devserver"
 import download from "tamk/download"
+import entity from "tamk/entity"
 import filesystem from "tamk/filesystem"
 import logger from "tamk/logger"
 import progress from "tamk/progress"
 import tools from "tamk/tools"
+import usecase from "tamk/usecase"
 import { PrintTerminal } from "tamk/qrcode"
 import watcher from "tamk/watcher"
 import { NewPackageName, NewProjectName, ParseVersion } from "tamk/valueobject"
@@ -48,6 +53,11 @@ func printHelp() {
   println("  tamk-beta project <project-directory>")
   println("  tamk-beta dev <assets-directory> [--no-ws]")
   println("  tamk-beta tools [--setup]")
+  println("  tamk-beta create --template simple|counter|webLab [--name <name>]")
+  println("  tamk-beta create --name <name> --type ui_apk|webapp|console")
+  println("  tamk-beta build [-p <project>] [--target apk|aab|apk,aab]")
+  println("                   [--debug] [--guardian] [--parallel]")
+  println("  tamk-beta device --list")
   println("")
   println("Migrated so far: domain value objects (project name, package")
   println("name and version validation), the install QR code renderer,")
@@ -61,7 +71,11 @@ func printHelp() {
   println("cache and templates), the dev preview with live reload")
   println("(loopback only, file watcher, HMR websocket), and the")
   println("build tools layer (catalog, JDK resolution, pinned")
-  println("managed copies, the one embedded Android platform).")
+  println("managed copies, the one embedded Android platform), and")
+  println("the use cases (project creation, the full build with")
+  println("hardening, devices, logs, libraries, install and update).")
+  println("Create and build run in their flag forms here; the")
+  println("interactive wizard still lives in the official release.")
   println("Everything else still lives in the official Go release.")
 }
 
@@ -351,9 +365,273 @@ func main() {
     case "tools": {
       os.Exit(toolsCmd(args[1:]))
     }
+    case "create": {
+      os.Exit(createCmd(args[1:]))
+    }
+    case "build": {
+      os.Exit(buildCmd(args[1:]))
+    }
+    case "device": {
+      os.Exit(deviceCmd(args[1:]))
+    }
     default {
       logger.Error(`unknown command ${quote(args[0])}: run 'tamk-beta help'`)
       os.Exit(2)
     }
   }
+}
+
+// parseFlags reads the flag forms the beta commands accept:
+// --name value, --name=value and boolean --debug. Anything else
+// is returned as a positional argument for the caller to reject
+// with its own usage line.
+func parseFlags(args: []string, booleans: []string): (map[string]string, []string) {
+  var values = map[string]string{}
+  var positional: []string
+  var isBoolean = map[string]bool{}
+  for (name of booleans) {
+    isBoolean[name] = true
+  }
+  for (var i = 0; i < len(args); i++) {
+    var arg = args[i]
+    if (arg == "-p" && i+1 < len(args)) {
+      i++
+      values["project"] = args[i]
+      continue
+    }
+    if (!strings.HasPrefix(arg, "--")) {
+      positional = append(positional, arg)
+      continue
+    }
+    var name = arg[2:]
+    var value = ""
+    var eq = strings.Index(name, "=")
+    if (eq >= 0) {
+      value = name[eq+1:]
+      name = name[:eq]
+    } else if (isBoolean[name]) {
+      value = "true"
+    } else if (i+1 < len(args)) {
+      i++
+      value = args[i]
+    }
+    values[name] = value
+  }
+  return values, positional
+}
+
+// askSecret reads the keystore password the way the official
+// prompt does: on a real terminal the entry is masked with one
+// asterisk per character, backspace removes one, Enter confirms
+// and Ctrl+C cancels. The password is never echoed, logged or
+// put in argv. Without a terminal it reads one plain line.
+func askSecret(question: string): (string, error) {
+  print(os.Stdout, `  ${question} ❯ `)
+  if (!term.IsTerminal(int(os.Stdin.Fd()))) {
+    var reader = bufio.NewReader(os.Stdin)
+    var line, err = reader.ReadString('\n')
+    if (err != null && line == "") {
+      return "", error("input closed")
+    }
+    return strings.TrimSpace(line), null
+  }
+  var oldState, rawErr = term.MakeRaw(int(os.Stdin.Fd()))
+  if (rawErr != null) {
+    var secret, readErr = term.ReadPassword(int(os.Stdin.Fd()))
+    println("")
+    if (readErr != null) {
+      return "", error("input closed")
+    }
+    return strings.TrimSpace(string(secret)), null
+  }
+  var secret: []byte
+  var one = make([]byte, 1)
+  var canceled = false
+  for (true) {
+    var n, readErr = os.Stdin.Read(one)
+    if (readErr != null || n == 0) {
+      canceled = len(secret) == 0
+      break
+    }
+    var b = one[0]
+    if (b == '\r' || b == '\n') {
+      break
+    }
+    if (b == 3 || (b == 4 && len(secret) == 0)) {
+      canceled = true
+      break
+    }
+    if (b == 127 || b == 8) {
+      if (len(secret) > 0) {
+        secret = secret[:len(secret)-1]
+        print(os.Stdout, "\b \b")
+      }
+      continue
+    }
+    if (b < 32) {
+      continue
+    }
+    secret = append(secret, b)
+    print(os.Stdout, "*")
+  }
+  _ = term.Restore(int(os.Stdin.Fd()), oldState)
+  println("")
+  if (canceled) {
+    return "", error("canceled")
+  }
+  return strings.TrimSpace(string(secret)), null
+}
+
+// createCmd is the non-interactive create of the official CLI:
+// a named template, or --name with --type. The keystore
+// password comes from --password or the masked prompt; without
+// either the use case creates the keystore with the well-known
+// default and says so, exactly like the flag form upstream.
+func createCmd(args: []string): int {
+  var flags, positional = parseFlags(args, []string{})
+  if (len(positional) > 0) {
+    println(os.Stderr, "usage: tamk-beta create --template simple|counter|webLab, or --name <name> --type ui_apk|webapp|console")
+    return 2
+  }
+  var cfg = config.New()
+  var uc = usecase.NewCreateProjectUseCase(cfg, filesystem.ProjectRepositoryAsContract(), filesystem.TemplateRepositoryAsContract(cfg))
+  var input = usecase.CreateProjectInput{
+    Name:          flags["name"],
+    Template:      flags["template"],
+    Type:          entity.ProjectType(flags["type"]),
+    Version:       flags["version"],
+    Company:       flags["company"],
+    Password:      flags["password"],
+    WebURL:        flags["url"],
+    WebMode:       entity.WebContentMode(flags["web-mode"]),
+    AuthReturnURL: flags["auth-return-url"],
+    UIFramework:   entity.UIFramework(flags["framework"]),
+  }
+  if (input.Version == "") {
+    input.Version = "1.0.0"
+  }
+  if (input.Company == "") {
+    input.Company = "Developer"
+  }
+  var out, err = uc.Execute(context.Background(), input)
+  if (err != null) {
+    logger.Error(`${err}`)
+    return 1
+  }
+  logger.Success(`Project created at ${config.DisplayPath(out.ProjectPath)}`)
+  println("Next: cd into the project and run 'tamk-beta build'.")
+  return 0
+}
+
+// buildCmd is the official build in flag form: the project in
+// the current folder or the one -p/--project points at, the
+// hardened distribution build by default and --debug for a
+// debuggable one. The keystore password comes from --password
+// or the masked prompt, never from argv by default.
+func buildCmd(args: []string): int {
+  var flags, positional = parseFlags(args, []string{"debug", "guardian", "parallel", "optimize"})
+  var projectDir = flags["project"]
+  for (arg of positional) {
+    _ = arg
+    println(os.Stderr, "usage: tamk-beta build [-p <project>] [--target apk|aab|apk,aab] [--debug] [--guardian] [--parallel]")
+    return 2
+  }
+  if (flags["p"] != "") {
+    projectDir = flags["p"]
+  }
+  var targetText = flags["target"]
+  if (targetText == "") {
+    targetText = "apk"
+  }
+  var targets: []entity.BuildTarget
+  for (part of strings.Split(targetText, ",")) {
+    switch (strings.TrimSpace(part)) {
+      case "apk": {
+        targets = append(targets, entity.BuildTargetAPK)
+      }
+      case "aab": {
+        targets = append(targets, entity.BuildTargetAAB)
+      }
+      default {
+        logger.Error(`invalid build target ${quote(targetText)}: use apk, aab or apk,aab`)
+        return 2
+      }
+    }
+  }
+  var cwd, cwdErr = os.Getwd()
+  if (cwdErr != null) {
+    logger.Error(`could not resolve the current folder: ${cwdErr}`)
+    return 1
+  }
+  var projPath = cwd
+  if (projectDir != "") {
+    var abs, absErr = filepath.Abs(projectDir)
+    if (absErr != null) {
+      logger.Error(`could not resolve ${quote(projectDir)}: ${absErr}`)
+      return 1
+    }
+    projPath = abs
+  }
+  var cfg = config.New()
+  var uc = usecase.NewBuildProjectUseCase(cfg, filesystem.BuildRepositoryAsContract(), filesystem.ProjectRepositoryAsContract())
+  var pwd = flags["password"]
+  if (pwd == "") {
+    var askErr: error
+    pwd, askErr = askSecret("Keystore password:")
+    if (askErr != null || pwd == "") {
+      logger.Error("keystore password required: enter it at the prompt, or pass --password")
+      return 1
+    }
+  }
+  var ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+  defer stop()
+  var result, err = uc.FullBuild(ctx, usecase.BuildInput{
+      ProjectPath: projPath,
+      Password:    pwd,
+      Targets:     targets,
+      Guardian:    flags["guardian"] == "true",
+      Optimize:    flags["optimize"] == "true",
+      Debug:       flags["debug"] == "true",
+      Parallel:    flags["parallel"] == "true",
+    })
+  if (err != null) {
+    logger.Error(`${err}`)
+    return 1
+  }
+  if (!result.Success) {
+    logger.Error(result.ErrorMsg)
+    return 1
+  }
+  return 0
+}
+
+// deviceCmd lists the known and connected devices, the read
+// surface of the device use case. Connecting, pairing and
+// removing stay in the official release until their guided
+// flows migrate with the CLI layer.
+func deviceCmd(args: []string): int {
+  var flags, positional = parseFlags(args, []string{"list"})
+  if (len(positional) > 0 || flags["list"] != "true") {
+    println(os.Stderr, "usage: tamk-beta device --list")
+    return 2
+  }
+  var cfg = config.New()
+  var uc = usecase.NewDeviceUseCase(cfg)
+  var devices, err = uc.List(context.Background())
+  if (err != null) {
+    logger.Error(`${err}`)
+    return 1
+  }
+  if (len(devices) == 0) {
+    println("No devices known yet. Connect one with 'tamk device --connect' in the official release.")
+    return 0
+  }
+  for (device of devices) {
+    var marker = " "
+    if (device.Selected) {
+      marker = "*"
+    }
+    println(`${marker} ${device.ID}  ${device.Serial}  ${device.State}  ${device.Model}`)
+  }
+  return 0
 }
