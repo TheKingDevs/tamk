@@ -91,9 +91,16 @@ Proven from clean projects with no Go on `PATH`: add, verify, build
 and run for `github.com/skip2/go-qrcode`, for
 `golang.org/x/term@v0.49.0` (with `x/sys` indirect), and for
 `github.com/spf13/cobra@v1.8.1` (6 indirect entries). The toolchain
-fix itself is committed locally on the Gecko repository's `fix`
-branch and not yet pushed there, so a fresh clone of tamk needs a
-toolchain built with that fix until it lands upstream.
+fix has since landed upstream on the Gecko repository's `master`
+(`42331538e`, pushed 2026-12-20), together with standard-install
+discovery: an installed `bin/gecko` finds its distribution in the
+prefix it lives in (`$PREFIX` on Termux, `~/.local` elsewhere,
+including `lib/`/`share/` splits) with no `GECKO_HOME` to set, and
+`make install` installs the whole distribution into that prefix.
+Proven on the Termux device from that master: `gpm init`, `gpm
+start` and `gecko run` in a fresh project with no `GECKO_HOME`, plus
+a lone `bin/gecko` copy resolving the toolchain through `$PREFIX`.
+A fresh clone of tamk therefore only needs a current Gecko install.
 
 ## Hard points
 
@@ -262,8 +269,11 @@ computes. The duplicate-import-name friction from slice 1 hit
 again in slice 2 (`os` in a package and its test file), worked
 around with per-file aliases; it needs a toolchain fix before the
 large packages move. `gecko test` also depends on finding the
-distribution toolchain (`GECKO_HOME` or a sibling `dist/`); a bare
-`bin/gecko` builds but cannot resolve `gecko/test`.
+distribution toolchain; since Gecko `master` `42331538e` that no
+longer needs `GECKO_HOME` for a standard install (`$PREFIX`,
+`~/.local`, system prefixes and `lib/`/`share/` splits are
+discovered, and a bare `bin/gecko` in a prefix `bin/` resolves the
+distribution installed into that prefix).
 
 **What is better in Go today.** The ecosystem around the language:
 `go vet`, race detector, coverage tooling, editor support, and a
