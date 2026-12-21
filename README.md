@@ -1,5 +1,16 @@
 # T.A.M.K — Termux APK Manager Kit
 
+> **Beta experimental disponível para testar:** a
+> [prerelease v2.0.0-beta](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta)
+> é o tamk inteiro migrado para a linguagem Gecko, publicado só
+> como prerelease experimental — **esta versão em Go na `main`
+> continua sendo a oficial e suportada**. Para testar sem
+> substituir a oficial, baixe o binário da prerelease (confira o
+> `SHA256SUMS.txt`) ou clone a branch beta:
+> `git clone -b beta https://github.com/TheKingDevs/tamk`.
+> O que mudou, o que funciona e o que ainda está pendente está no
+> README da branch `beta`.
+
 T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvolvimento Android nativo diretamente no Termux. Escrito em Go com Clean Architecture v4. Permite criar, compilar, assinar e instalar APKs Android sem um PC.
 
 <p align="center">
