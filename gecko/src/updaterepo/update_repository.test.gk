@@ -1,0 +1,66 @@
+package updaterepo
+
+import { describe, expect, it } from "gecko/test"
+import testValueobject from "tamk/valueobject"
+
+// release builds one feed entry the way the release API
+// returns it, with the asset names the release process
+// publishes for every platform.
+func release(tag: string, prerelease: bool): GithubRelease {
+  return GithubRelease{
+    TagName: tag,
+    Prerelease: prerelease,
+    Assets: []AnonShapeBbc137{
+      {Name: "tamk-linux-amd64", BrowserDownloadURL: "https://github.com/TheKingDevs/tamk/releases/download/" + tag + "/tamk-linux-amd64"},
+      {Name: "SHA256SUMS.txt", BrowserDownloadURL: "https://github.com/TheKingDevs/tamk/releases/download/" + tag + "/SHA256SUMS.txt"},
+    },
+  }
+}
+
+func currentOf(text: string): testValueobject.Version {
+  var parsed, err = testValueobject.ParseVersion(text)
+  if (err != null) {
+    throw `test version ${text} must parse: ${err}`
+  }
+  return parsed
+}
+
+func TestSelectBestRelease() {
+  describe("selectBestRelease", () => {
+      it("offers the next beta to a beta build", () => {
+          var feed: []GithubRelease = [release("v2.0.0-beta", true), release("v2.0.0-beta.1", true), release("v1.0.0", false)]
+          var best = selectBestRelease(feed, currentOf("2.0.0-beta"))
+          expect(best).not.toBeNull()
+          expect(best.TagName).toBe("v2.0.0-beta.1")
+        })
+      it("offers the stable release over a beta build", () => {
+          var feed: []GithubRelease = [release("v2.0.0-beta.1", true), release("v2.0.0", false)]
+          var best = selectBestRelease(feed, currentOf("2.0.0-beta"))
+          expect(best.TagName).toBe("v2.0.0")
+        })
+      it("never offers a prerelease to a stable build", () => {
+          var feed: []GithubRelease = [release("v2.0.0-beta", true), release("v1.0.0", false)]
+          expect(selectBestRelease(feed, currentOf("1.0.0"))).toBeNull()
+        })
+      it("never downgrades, reinstalls or takes a draft", () => {
+          var draft = release("v9.9.9", false)
+          draft.Draft = true
+          var feed: []GithubRelease = [draft, release("v2.0.0-beta", true), release("v1.9.9", false), release("not-a-version", false)]
+          expect(selectBestRelease(feed, currentOf("2.0.0-beta"))).toBeNull()
+        })
+      it("parses a git-describe stamped current version", () => {
+          // The stamp form that broke update on the official
+          // line: it must compare as its tag, so the next
+          // beta is offered and its own tag is not.
+          var feed: []GithubRelease = [release("v2.0.0-beta", true), release("v2.0.0-beta.1", true)]
+          var best = selectBestRelease(feed, currentOf("2.0.0-beta-5-gabc1234"))
+          expect(best.TagName).toBe("v2.0.0-beta.1")
+        })
+      it("picks the exact platform asset and the checksums", () => {
+          var picked = release("v2.0.0-beta.1", true)
+          var assetURL, checksumURL = pickAssetURLs(&picked)
+          expect(assetURL).toContain("/tamk-")
+          expect(checksumURL).toContain("SHA256SUMS.txt")
+        })
+    })
+}

@@ -88,6 +88,46 @@ func TestVersion() {
             expect(errors.Is(err, ErrInvalidVersion)).toBe(true)
           }
         })
+      it("parses git-describe and build-metadata stamps", () => {
+          // The forms a build stamp can carry: the official
+          // parser rejected the git-describe ones and broke
+          // update on those builds.
+          var described, describedErr = ParseVersion("1.0.0-55-g7f7cdd3")
+          expect(describedErr).toBeNull()
+          expect(described.String()).toBe("1.0.0")
+          expect(described.original).toBe("1.0.0-55-g7f7cdd3")
+          var dirty, dirtyErr = ParseVersion("2.0.0-beta-5-gabc1234-dirty")
+          expect(dirtyErr).toBeNull()
+          expect(dirty.String()).toBe("2.0.0-beta")
+          var meta, metaErr = ParseVersion("2.0.0-beta+build.7")
+          expect(metaErr).toBeNull()
+          expect(meta.String()).toBe("2.0.0-beta")
+          var hyphen, hyphenErr = ParseVersion("2.0.0-beta-2")
+          expect(hyphenErr).toBeNull()
+          expect(hyphen.prerelease).toBe("beta-2")
+        })
+      it("orders prereleases by semantic version", () => {
+          var pairs = [
+            ["2.0.0", "2.0.0-beta"],
+            ["2.0.0-beta.1", "2.0.0-beta"],
+            ["2.0.0-beta", "2.0.0-alpha"],
+            ["2.0.0-beta.10", "2.0.0-beta.2"],
+            ["2.0.0-rc.1", "2.0.0-beta.9"],
+          ]
+          for (pair of pairs) {
+            var newer, _ = ParseVersion(pair[0])
+            var older, _ = ParseVersion(pair[1])
+            expect(newer.GreaterThan(older)).toBe(true)
+            expect(older.GreaterThan(newer)).toBe(false)
+          }
+          // A stamped build compares equal to its tag, never
+          // older (which would offer a reinstall as an update)
+          // and never newer (which would hide the real one).
+          var stamped, _ = ParseVersion("2.0.0-beta-5-gabc1234")
+          var tag, _ = ParseVersion("2.0.0-beta")
+          expect(stamped.GreaterThan(tag)).toBe(false)
+          expect(tag.GreaterThan(stamped)).toBe(false)
+        })
       it("compares with GreaterThan", () => {
           var a, _ = ParseVersion("2.0.0")
           var b, _ = ParseVersion("1.0.0")

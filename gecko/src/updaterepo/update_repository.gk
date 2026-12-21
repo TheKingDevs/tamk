@@ -112,21 +112,7 @@ export class UpdateRepository extends UpdateContract {
     if (err != null) {
       return null, error(`invalid current version`, err)
     }
-    var best: *GithubRelease
-    var bestVersion: updateRepositoryValueobject.Version
-    for (var i in releases) {
-      var release = &releases[i]
-      if (release.Draft || release.Prerelease || release.TagName == "") {
-        continue
-      }
-      var v, err = updateRepositoryValueobject.ParseVersion(updateRepositoryStrings.TrimPrefix(release.TagName, "v"))
-      if (err != null || !v.GreaterThan(current)) {
-        continue // never offer a downgrade or the same version
-      }
-      if (best == null || v.GreaterThan(bestVersion)) {
-        best, bestVersion = release, v
-      }
-    }
+    var best = selectBestRelease(releases, current)
     if (best == null) {
       return null, null
     }
@@ -295,6 +281,35 @@ export class UpdateRepository extends UpdateContract {
     }
     _ = updateRepositoryOs.WriteFile(this.cache, data, 0o600) // cache is best effort
   }
+}
+
+// selectBestRelease picks the newest release that is a real
+// update for the running version, or null when there is none.
+// Drafts never count. Prereleases count only for a prerelease
+// build: the experimental beta (2.0.0-beta) must see the next
+// beta, while a stable build is never offered one. A release
+// that does not parse, equals the running version or is older
+// is never offered, so update cannot downgrade or reinstall.
+func selectBestRelease(releases: []GithubRelease, current: updateRepositoryValueobject.Version): *GithubRelease {
+  var best: *GithubRelease
+  var bestVersion: updateRepositoryValueobject.Version
+  for (var i in releases) {
+    var release = &releases[i]
+    if (release.Draft || release.TagName == "") {
+      continue
+    }
+    if (release.Prerelease && current.Prerelease == "") {
+      continue
+    }
+    var v, err = updateRepositoryValueobject.ParseVersion(updateRepositoryStrings.TrimPrefix(release.TagName, "v"))
+    if (err != null || !v.GreaterThan(current)) {
+      continue
+    }
+    if (best == null || v.GreaterThan(bestVersion)) {
+      best, bestVersion = release, v
+    }
+  }
+  return best
 }
 
 // pickAssetURLs returns the release asset built for this platform and

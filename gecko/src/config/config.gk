@@ -8,11 +8,20 @@ import runtime from "runtime"
 import strings from "strings"
 import sync from "sync"
 
-// Version is stamped at build time by release tooling, without a
-// leading "v" (for example "1.0.0" or "1.0.0-55-g7f7cdd3");
-// DisplayVersion tolerates a stray prefix so a build that stamps
-// "v1.0.0" never renders as "vv1.0.0".
-export var Version = "1.0.0"
+// Version, Commit and Date are stamped at build time by the
+// beta release script (scripts/release-beta.sh) through the
+// linker's -X flag, carried in GKFLAGS:
+//
+//   GKFLAGS='-ldflags="-X=tamk/config.Version=2.0.0-beta
+//     -X=tamk/config.Commit=<short sha>
+//     -X=tamk/config.Date=<UTC RFC3339>"' gecko build .
+//
+// The defaults below are what an unstamped development build
+// reports: the experimental beta line, no commit, no date.
+// Version never carries a leading "v"; DisplayVersion tolerates
+// a stray prefix so a build that stamps "v2.0.0-beta" never
+// renders as "vv2.0.0-beta".
+export var Version = "2.0.0-beta"
 
 export var Commit = "unknown"
 

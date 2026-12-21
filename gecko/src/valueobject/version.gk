@@ -4,7 +4,22 @@ import versionRegexp from "regexp"
 import strconv from "strconv"
 import versionStrings from "strings"
 
-var semverPattern = versionRegexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[a-zA-Z0-9.]+)?$`)
+// Semantic version with an optional prerelease and optional
+// build metadata. The prerelease may itself contain hyphens,
+// and a git-describe tail ("-55-g7f7cdd3", optionally
+// "-dirty") is build metadata: it says how far past the tag
+// the build is, not a different version, so it never changes
+// ordering. The official line stamped git-describe versions
+// its own parser rejected, which broke `tamk update` on those
+// builds; this parser accepts every form the build can stamp.
+var semverPattern = versionRegexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
+// describeTail matches the git-describe suffix a build stamp
+// may carry ("-55-g7f7cdd3", optionally "-dirty"). It is
+// stripped before parsing: left in, the prerelease group
+// would swallow it and a build past the tag would order
+// before the tag itself.
+var describeTail = versionRegexp.MustCompile(`-\d+-g[0-9a-f]+(-dirty)?$`)
 
 /**
  * Version is a parsed semantic version: major, minor and patch
@@ -20,7 +35,7 @@ export interface Version {
 }
 
 export func ParseVersion(v: string): (Version, error) {
-  var matches = semverPattern.FindStringSubmatch(v)
+  var matches = semverPattern.FindStringSubmatch(describeTail.ReplaceAllString(v, ""))
   if (matches == null) {
     return Version{}, error(`invalid version ${v}`, ErrInvalidVersion)
   }
@@ -36,15 +51,11 @@ export func ParseVersion(v: string): (Version, error) {
   if (patchErr != null) {
     return Version{}, error(`invalid version ${v}`, ErrInvalidVersion)
   }
-  var prerelease = ""
-  if (matches[4] != "") {
-    prerelease = versionStrings.TrimPrefix(matches[4], "-")
-  }
   return Version{
     major: major,
     minor: minor,
     patch: patch,
-    prerelease: prerelease,
+    prerelease: matches[4],
     original: v,
   }, null
 }
@@ -56,6 +67,12 @@ export func (v: Version) String(): string {
   return `${v.major}.${v.minor}.${v.patch}`
 }
 
+// GreaterThan is full semantic-version ordering, prerelease
+// included: a release is greater than its own prereleases
+// (2.0.0 > 2.0.0-beta), and prereleases compare identifier by
+// identifier (2.0.0-beta.1 > 2.0.0-beta > 2.0.0-alpha). Build
+// metadata and git-describe tails never affect the result, so
+// a stamped build compares equal to its tag.
 export func (v: Version) GreaterThan(other: Version): bool {
   if (v.major != other.major) {
     return v.major > other.major
@@ -66,5 +83,36 @@ export func (v: Version) GreaterThan(other: Version): bool {
   if (v.patch != other.patch) {
     return v.patch > other.patch
   }
-  return false
+  if (v.prerelease == other.prerelease) {
+    return false
+  }
+  if (v.prerelease == "") {
+    return true
+  }
+  if (other.prerelease == "") {
+    return false
+  }
+  var mine = versionStrings.Split(v.prerelease, ".")
+  var theirs = versionStrings.Split(other.prerelease, ".")
+  for (var i = 0; i < len(mine) && i < len(theirs); i++) {
+    if (mine[i] == theirs[i]) {
+      continue
+    }
+    var myNumber, myErr = strconv.Atoi(mine[i])
+    var theirNumber, theirErr = strconv.Atoi(theirs[i])
+    if (myErr == null && theirErr == null) {
+      return myNumber > theirNumber
+    }
+    // Numeric identifiers sort before alphanumeric ones.
+    if (myErr == null) {
+      return false
+    }
+    if (theirErr == null) {
+      return true
+    }
+    return mine[i] > theirs[i]
+  }
+  // Every shared identifier matched: the longer prerelease is
+  // the later one (beta.1 after beta).
+  return len(mine) > len(theirs)
 }
