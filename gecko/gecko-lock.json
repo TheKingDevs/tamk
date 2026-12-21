@@ -5,6 +5,20 @@
     "https://github.com/TheKingDevs/gecko"
   ],
   "dependencies": {
+    "github.com/fsnotify/fsnotify": {
+      "version": "v1.10.1",
+      "sum": "h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=",
+      "manifestSum": "h1:TLheqan6HD6GBK6PrDWyDPBaEV8LspOxvPSjC+bVfgo=",
+      "path": ".gecko/packages/github.com_fsnotify_fsnotify-0709d459@v1.10.1",
+      "time": "2026-05-04T10:39:17Z"
+    },
+    "github.com/gorilla/websocket": {
+      "version": "v1.5.3",
+      "sum": "h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=",
+      "manifestSum": "h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=",
+      "path": ".gecko/packages/github.com_gorilla_websocket-397b20ce@v1.5.3",
+      "time": "2024-06-14T03:18:03Z"
+    },
     "github.com/skip2/go-qrcode": {
       "version": "v0.0.0-20200617195104-da1b6568686e",
       "sum": "h1:MRM5ITcdelLK2j1vwZ3Je0FKVCfqOLp5zO6trqMLYs0=",

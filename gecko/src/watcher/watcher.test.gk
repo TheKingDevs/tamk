@@ -1,0 +1,262 @@
+package watcher
+
+import testOs from "os"
+import testFilepath from "path/filepath"
+import testRuntime from "runtime"
+import testSync from "sync"
+import testTime from "time"
+import { describe, expect, it } from "gecko/test"
+
+// The same cases as the Go original (restart after stop, new
+// directory, removal) against real filesystem events, plus the
+// coverage it never had: debounce coalescing, ignored extensions
+// and directories, a panicking handler, stop delivering nothing
+// and leaking no goroutine, and concurrent start/stop.
+func tempDir(): string {
+  var dir, err = testOs.MkdirTemp("", "tamk-watch-*")
+  expect(err).toBeNull()
+  return dir
+}
+
+// waitPath returns the next delivered path, or "" on timeout.
+func waitPath(ch: chan string, within: testTime.Duration): string {
+  var got = ""
+  select {
+    case got = <-ch: {
+      return got
+    }
+    case <-testTime.After(within): {
+      return ""
+    }
+  }
+}
+
+// drain collects everything delivered during a quiet window.
+func drain(ch: chan string, window: testTime.Duration): []string {
+  var paths: []string
+  var got = ""
+  var deadline = testTime.After(window)
+  for (true) {
+    select {
+      case got = <-ch: {
+        paths = append(paths, got)
+      }
+      case <-deadline: {
+        return paths
+      }
+    }
+  }
+}
+
+func TestWatcher() {
+  describe("watcher", () => {
+      it("restarts after stop and survives a double start", () => {
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var ch = make(chan string, 64)
+          var w = New((path: string) => { ch <- path }, 50*testTime.Millisecond)
+          expect(w.Start(dir)).toBeNull()
+          expect(w.IsRunning()).toBe(true)
+          w.Stop()
+          expect(w.IsRunning()).toBe(false)
+          // Reuse after Stop used to panic closing an already-closed
+          // channel; double Start must not leak the first watcher.
+          expect(w.Start(dir)).toBeNull()
+          expect(w.Start(dir)).toBeNull()
+          defer w.Stop()
+          var file = testFilepath.Join(dir, "index.html")
+          expect(testOs.WriteFile(file, []byte("<html/>"), 0o644)).toBeNull()
+          expect(waitPath(ch, 5*testTime.Second)).toBe(file)
+        })
+
+      it("watches directories created after start and reports removals", () => {
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var ch = make(chan string, 64)
+          var w = New((path: string) => { ch <- path }, 50*testTime.Millisecond)
+          expect(w.Start(dir)).toBeNull()
+          defer w.Stop()
+          var sub = testFilepath.Join(dir, "pages")
+          expect(testOs.MkdirAll(sub, 0o755)).toBeNull()
+          // Give the watcher a moment to register the new directory.
+          testTime.Sleep(300 * testTime.Millisecond)
+          var file = testFilepath.Join(sub, "about.html")
+          expect(testOs.WriteFile(file, []byte("x"), 0o644)).toBeNull()
+          expect(waitPath(ch, 5*testTime.Second)).toBe(file)
+          expect(testOs.Remove(file)).toBeNull()
+          expect(waitPath(ch, 5*testTime.Second)).toBe(file)
+        })
+
+      it("coalesces a burst into one call per path", () => {
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var ch = make(chan string, 64)
+          var w = New((path: string) => { ch <- path }, 150*testTime.Millisecond)
+          expect(w.Start(dir)).toBeNull()
+          defer w.Stop()
+          var file = testFilepath.Join(dir, "app.js")
+          for (i = 0; i < 8; i++) {
+            expect(testOs.WriteFile(file, []byte(`v${i}`), 0o644)).toBeNull()
+            testTime.Sleep(20 * testTime.Millisecond)
+          }
+          var paths = drain(ch, 1200*testTime.Millisecond)
+          expect(len(paths)).toBe(1)
+          expect(paths[0]).toBe(file)
+        })
+
+      it("ignores unwatched extensions and ignored directories", () => {
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var secret = testFilepath.Join(dir, "secret")
+          var modules = testFilepath.Join(dir, "node_modules")
+          expect(testOs.MkdirAll(secret, 0o755)).toBeNull()
+          expect(testOs.MkdirAll(modules, 0o755)).toBeNull()
+          var ch = make(chan string, 64)
+          var w = New((path: string) => { ch <- path }, 50*testTime.Millisecond)
+          expect(w.Start(dir)).toBeNull()
+          defer w.Stop()
+          expect(testOs.WriteFile(testFilepath.Join(dir, "notes.txt"), []byte("x"), 0o644)).toBeNull()
+          expect(testOs.WriteFile(testFilepath.Join(secret, "key.html"), []byte("x"), 0o644)).toBeNull()
+          expect(testOs.WriteFile(testFilepath.Join(modules, "lib.js"), []byte("x"), 0o644)).toBeNull()
+          // A directory created later under an ignored name stays out.
+          var gitDir = testFilepath.Join(dir, ".git")
+          expect(testOs.MkdirAll(gitDir, 0o755)).toBeNull()
+          testTime.Sleep(300 * testTime.Millisecond)
+          expect(testOs.WriteFile(testFilepath.Join(gitDir, "config.html"), []byte("x"), 0o644)).toBeNull()
+          // The watched control file proves the watcher was live while
+          // the ignored ones produced nothing.
+          var control = testFilepath.Join(dir, "style.css")
+          expect(testOs.WriteFile(control, []byte("x"), 0o644)).toBeNull()
+          var paths = drain(ch, 1500*testTime.Millisecond)
+          expect(len(paths)).toBe(1)
+          expect(paths[0]).toBe(control)
+        })
+
+      it("keeps watching after the handler panics", () => {
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var ch = make(chan string, 64)
+          var calls = 0
+          var mu: testSync.Mutex
+          var w = New((path: string) => {
+              mu.Lock()
+              calls++
+              var first = calls == 1
+              mu.Unlock()
+              if (first) {
+                panic("handler boom")
+              }
+              ch <- path
+            }, 50*testTime.Millisecond)
+          expect(w.Start(dir)).toBeNull()
+          defer w.Stop()
+          var file = testFilepath.Join(dir, "index.html")
+          expect(testOs.WriteFile(file, []byte("one"), 0o644)).toBeNull()
+          testTime.Sleep(400 * testTime.Millisecond)
+          expect(testOs.WriteFile(file, []byte("two"), 0o644)).toBeNull()
+          expect(waitPath(ch, 5*testTime.Second)).toBe(file)
+        })
+
+      it("delivers nothing after stop and leaks no goroutine", () => {
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var ch = make(chan string, 64)
+          var w = New((path: string) => { ch <- path }, 50*testTime.Millisecond)
+          var before = testRuntime.NumGoroutine()
+          expect(w.Start(dir)).toBeNull()
+          var file = testFilepath.Join(dir, "index.html")
+          expect(testOs.WriteFile(file, []byte("x"), 0o644)).toBeNull()
+          expect(waitPath(ch, 5*testTime.Second)).toBe(file)
+          w.Stop()
+          w.Stop() // idempotent
+          expect(testOs.WriteFile(file, []byte("y"), 0o644)).toBeNull()
+          expect(len(drain(ch, 600*testTime.Millisecond))).toBe(0)
+          // Stop joins both goroutines; allow the runtime a moment to
+          // retire its own helpers before counting.
+          var leaked = true
+          for (i = 0; i < 20 && leaked; i++) {
+            testTime.Sleep(50 * testTime.Millisecond)
+            leaked = testRuntime.NumGoroutine() > before+1
+          }
+          expect(leaked).toBe(false)
+        })
+
+      it("refuses a missing or non-directory root", () => {
+          var w = New((path: string) => {}, 50*testTime.Millisecond)
+          expect(w.Start("/nonexistent/tamk-watch-root")).not.toBeNull()
+          expect(w.IsRunning()).toBe(false)
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var file = testFilepath.Join(dir, "index.html")
+          expect(testOs.WriteFile(file, []byte("x"), 0o644)).toBeNull()
+          expect(w.Start(file)).not.toBeNull()
+          expect(w.IsRunning()).toBe(false)
+        })
+
+      it("treats a negative debounce as the default, not as none", () => {
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var ch = make(chan string, 64)
+          var w = New((path: string) => { ch <- path }, -testTime.Second)
+          expect(w.debounce).toBe(500 * testTime.Millisecond)
+          expect(w.Start(dir)).toBeNull()
+          defer w.Stop()
+          var file = testFilepath.Join(dir, "index.html")
+          expect(testOs.WriteFile(file, []byte("x"), 0o644)).toBeNull()
+          expect(waitPath(ch, 5*testTime.Second)).toBe(file)
+        })
+
+      it("survives concurrent start, stop and writes", () => {
+          var dir = tempDir()
+          defer testOs.RemoveAll(dir)
+          var ch = make(chan string, 1024)
+          var w = New((path: string) => { ch <- path }, 30*testTime.Millisecond)
+          var wg: testSync.WaitGroup
+          for (g = 0; g < 4; g++) {
+            wg.Add(1)
+            go func(n: int) {
+              defer wg.Done()
+              for (i = 0; i < 6; i++) {
+                w.Start(dir)
+                testOs.WriteFile(testFilepath.Join(dir, `f${n}.html`), []byte("x"), 0o644)
+                w.IsRunning()
+                w.Stop()
+              }
+            }(g)
+          }
+          wg.Wait()
+          w.Stop()
+          expect(w.IsRunning()).toBe(false)
+          // Still usable after the hammer.
+          expect(w.Start(dir)).toBeNull()
+          defer w.Stop()
+          var file = testFilepath.Join(dir, "final.html")
+          expect(testOs.WriteFile(file, []byte("x"), 0o644)).toBeNull()
+          var seen = false
+          var got = ""
+          var deadline = testTime.After(5 * testTime.Second)
+          for (!seen) {
+            select {
+              case got = <-ch: {
+                seen = got == file
+              }
+              case <-deadline: {
+                expect(seen).toBe(true)
+                return
+              }
+            }
+          }
+        })
+
+      it("drops events instead of blocking when the queue is full", () => {
+          var w = New((path: string) => {}, 50*testTime.Millisecond)
+          var run = &WatchRun{events: make(chan string, 2), pending: make(map[string]bool)}
+          w.queueEvent(run, "/a.html")
+          w.queueEvent(run, "/b.html")
+          // Third and fourth would block forever if queueing waited.
+          w.queueEvent(run, "/c.html")
+          w.queueEvent(run, "/d.html")
+          expect(len(run.events)).toBe(2)
+        })
+    })
+}

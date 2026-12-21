@@ -1,0 +1,319 @@
+// Package devserver is the reusable leaf of the dev session: the
+// loopback-only preview server, the confined static file serving
+// and the HMR websocket that pushes reloads to connected pages.
+// Project orchestration (which project, password, rebuilds, the
+// status page) stays with the use-case layer that composes this.
+package devserver
+
+import json from "encoding/json"
+import websocket from "github.com/gorilla/websocket"
+import net from "net"
+import http from "net/http"
+import url from "net/url"
+import filepath from "path/filepath"
+import strings from "strings"
+import sync from "sync"
+import logger from "tamk/logger"
+import time from "time"
+
+// HMRMessage is one push to a connected page. The bridge script
+// reloads on "reload" and swaps the stylesheet or script in place
+// on "css-update"/"js-update".
+interface HMRMessage {
+  Type: string `json:"type"`
+}
+
+// MaxClients bounds connected pages. A dev preview needs a handful
+// of tabs, not an unbounded socket table a local process can grow.
+const MaxClients = 32
+
+// MaxMessageBytes bounds one inbound frame. Clients only ever send
+// a small hello; anything larger is not a bridge.
+const MaxMessageBytes = 4096
+
+// Keepalive timing. The read deadline alone killed every idle
+// client after 90s: nothing ever sent a ping, so no pong ever
+// extended it, and HMR silently died during any pause in editing.
+// The server pings each client well inside the deadline; a client
+// that stops answering pongs still times out and is dropped.
+const (
+  pingInterval = 30 * time.Second
+  readTimeout = 90 * time.Second
+  writeTimeout = 5 * time.Second
+)
+
+// hmrClient is one connected page. Writes (broadcasts and the
+// keepalive ping) serialize through mu: the websocket library
+// allows only one concurrent writer per connection.
+interface HmrClient {
+  conn: *websocket.Conn,
+  mu: sync.Mutex
+}
+
+func (c: *HmrClient) writeMessage(data: []byte): error {
+  c.mu.Lock()
+  defer c.mu.Unlock()
+  c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+  return c.conn.WriteMessage(websocket.TextMessage, data)
+}
+
+func (c: *HmrClient) ping(): error {
+  c.mu.Lock()
+  defer c.mu.Unlock()
+  return c.conn.WriteControl(websocket.PingMessage, null, time.Now().Add(writeTimeout))
+}
+
+// HMRServer tracks connected pages and pushes reloads to them.
+// Safe for concurrent use.
+interface HMRServer {
+  clients: map[*websocket.Conn]*HmrClient,
+  // pending counts upgrades in flight. The slot is reserved
+  // before the upgrade, so concurrent connects cannot all pass
+  // the limit check and overshoot MaxClients (the Go original
+  // checked, then upgraded, then registered).
+  pending: int,
+  closed: bool,
+  mu: sync.RWMutex,
+  upgrader: websocket.Upgrader,
+  assetsDir: string,
+  // Keepalive timing for this server's connections. Fields, not
+  // package variables: a test shortening them must not race the
+  // handler goroutines still reading the old values.
+  pingEvery: time.Duration,
+  readWithin: time.Duration
+}
+
+// NewHMRServer builds a server pushing updates for files under
+// assetsDir (paths in css/js messages are relative to it).
+func NewHMRServer(assetsDir: string): *HMRServer {
+  return &HMRServer{
+    clients: make(map[*websocket.Conn]*HmrClient),
+    assetsDir: assetsDir,
+    pingEvery: pingInterval,
+    readWithin: readTimeout,
+    upgrader: websocket.Upgrader{CheckOrigin: CheckLocalOrigin},
+  }
+}
+
+// CheckLocalOrigin only accepts connections from the local
+// machine: no Origin header (native clients), a file:// page, or
+// an http(s) origin whose host is loopback. The HMR bridge
+// connects from the app WebView or a local browser; a random
+// website must not be able to open this socket. Other schemes
+// with a loopback host are refused too (the Go original accepted
+// any scheme as long as the host was loopback).
+func CheckLocalOrigin(r: *http.Request): bool {
+  var origin = r.Header.Get("Origin")
+  if (origin == "" || origin == "null" || strings.HasPrefix(origin, "file://")) {
+    return true
+  }
+  var u, parseErr = url.Parse(origin)
+  if (parseErr != null) {
+    return false
+  }
+  if (u.Scheme != "http" && u.Scheme != "https") {
+    return false
+  }
+  return IsLoopbackHost(u.Host)
+}
+
+// IsLoopbackHost reports whether a Host header value (with or
+// without port, bracketed IPv6 allowed) names this machine.
+func IsLoopbackHost(host: string): bool {
+  var name = host
+  var split, _, splitErr = net.SplitHostPort(host)
+  if (splitErr == null) {
+    name = split
+  }
+  name = strings.Trim(name, "[]")
+  if (strings.EqualFold(name, "localhost")) {
+    return true
+  }
+  var ip = net.ParseIP(name)
+  return ip != null && ip.IsLoopback()
+}
+
+// HandleWebSocket upgrades one page connection and serves it
+// until it disconnects, stops answering pings, sends an oversized
+// frame, or the server closes.
+func (s: *HMRServer) HandleWebSocket(w: http.ResponseWriter, r: *http.Request) {
+  s.mu.Lock()
+  if (s.closed || len(s.clients)+s.pending >= MaxClients) {
+    s.mu.Unlock()
+    http.Error(w, "too many HMR clients", http.StatusServiceUnavailable)
+    return
+  }
+  s.pending++
+  s.mu.Unlock()
+  var conn, upgradeErr = s.upgrader.Upgrade(w, r, null)
+  s.mu.Lock()
+  s.pending--
+  if (upgradeErr != null) {
+    s.mu.Unlock()
+    logger.Debug(`WebSocket upgrade refused: ${upgradeErr}`)
+    return
+  }
+  if (s.closed) {
+    s.mu.Unlock()
+    conn.Close()
+    return
+  }
+  var client = &HmrClient{conn: conn}
+  s.clients[conn] = client
+  var count = len(s.clients)
+  s.mu.Unlock()
+  conn.SetReadLimit(MaxMessageBytes)
+  conn.SetReadDeadline(time.Now().Add(s.readWithin))
+  conn.SetPongHandler(func(appData: string): error {
+      return conn.SetReadDeadline(time.Now().Add(s.readWithin))
+    })
+  // Per-client ping ticker for the life of this connection. It
+  // exits when the read loop below returns, so a disconnected
+  // page leaves no goroutine behind.
+  var done = make(chan bool)
+  defer close(done)
+  go func() {
+    var ticker = time.NewTicker(s.pingEvery)
+    defer ticker.Stop()
+    for (true) {
+      select {
+        case <-done: {
+          return
+        }
+        case <-ticker.C: {
+          if (client.ping() != null) {
+            conn.Close() // unblock the read loop
+            return
+          }
+        }
+      }
+    }
+  }()
+  logger.Debug(`HMR client connected, total: ${count}`)
+  defer func() {
+    s.mu.Lock()
+    delete(s.clients, conn)
+    var remaining = len(s.clients)
+    s.mu.Unlock()
+    conn.Close()
+    logger.Debug(`HMR client disconnected, total: ${remaining}`)
+  }()
+  for (true) {
+    var _, msg, readErr = conn.ReadMessage()
+    if (readErr != null) {
+      return
+    }
+    var m: HMRMessage
+    if (json.Unmarshal(msg, &m) == null) {
+      logger.Debug(`HMR client message type: ${m.Type}`)
+    }
+  }
+}
+
+// SendReload tells every connected page to reload fully.
+func (s: *HMRServer) SendReload() {
+  s.broadcast(HMRMessage{Type: "reload"})
+}
+
+// SendCSSUpdate tells pages to swap one stylesheet in place.
+func (s: *HMRServer) SendCSSUpdate(path: string) {
+  s.broadcast(map[string]any{"type": "css-update", "filepath": s.relative(path)})
+}
+
+// SendJSUpdate tells pages to swap one script in place.
+func (s: *HMRServer) SendJSUpdate(path: string) {
+  s.broadcast(map[string]any{"type": "js-update", "filepath": s.relative(path)})
+}
+
+// relative renders path against the assets root for the bridge.
+// A path outside the root degrades to its base name instead of
+// leaking a ../ chain into the page.
+func (s: *HMRServer) relative(path: string): string {
+  var rel, relErr = filepath.Rel(s.assetsDir, path)
+  if (relErr != null || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+    return filepath.Base(path)
+  }
+  return rel
+}
+
+func (s: *HMRServer) broadcast(msg: any) {
+  var data, marshalErr = json.Marshal(msg)
+  if (marshalErr != null) {
+    return
+  }
+  // Snapshot under the lock, write outside it: one slow or dead
+  // client must not block registration, ClientCount, or the
+  // file watcher feeding this.
+  s.mu.RLock()
+  var clients: []*HmrClient
+  for (client of s.clients) {
+    clients = append(clients, client)
+  }
+  s.mu.RUnlock()
+  for (client of clients) {
+    if (client.writeMessage(data) != null) {
+      logger.Debug("HMR send failed, dropping client")
+      client.conn.Close()
+      s.mu.Lock()
+      delete(s.clients, client.conn)
+      s.mu.Unlock()
+    }
+  }
+}
+
+// ClientCount is the number of connected pages.
+func (s: *HMRServer) ClientCount(): int {
+  s.mu.RLock()
+  defer s.mu.RUnlock()
+  return len(s.clients)
+}
+
+// OnFileChanged pushes the right update for one changed file:
+// in-place swap for css/js, full reload for everything else.
+func (s: *HMRServer) OnFileChanged(path: string) {
+  var ext = strings.ToLower(filepath.Ext(path))
+  switch (ext) {
+    case ".css": {
+      s.SendCSSUpdate(path)
+    }
+    case ".js": {
+      s.SendJSUpdate(path)
+    }
+    default {
+      s.SendReload()
+    }
+  }
+}
+
+// Close disconnects every client and refuses new ones. Safe to
+// call more than once; broadcasts after Close reach nobody.
+func (s: *HMRServer) Close() {
+  s.mu.Lock()
+  s.closed = true
+  var conns: []*websocket.Conn
+  for (conn in s.clients) {
+    conns = append(conns, conn)
+    delete(s.clients, conn)
+  }
+  s.mu.Unlock()
+  for (conn of conns) {
+    conn.Close()
+  }
+}
+
+export {
+  HMRMessage,
+  MaxClients,
+  MaxMessageBytes,
+  HMRServer,
+  NewHMRServer,
+  CheckLocalOrigin,
+  IsLoopbackHost,
+  HandleWebSocket,
+  SendReload,
+  SendCSSUpdate,
+  SendJSUpdate,
+  ClientCount,
+  OnFileChanged,
+  Close
+}
