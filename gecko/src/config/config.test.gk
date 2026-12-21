@@ -1,0 +1,479 @@
+package config
+
+import testOs from "os"
+import testFilepath from "path/filepath"
+import testRuntime from "runtime"
+import testStrings from "strings"
+import { describe, expect, it } from "gecko/test"
+
+// scrubEnv removes every variable the resolver consults so each
+// case controls the whole environment, like a Termux session
+// started with a cleaned environment. The saved values are
+// restored by restoreEnv.
+func scrubEnv(): map[string]string {
+  var keys = []string{"TMPDIR", "PREFIX", "TERMUX_VERSION", "TAMK_HOME", "HOME", "TAMK_DEV_DIR", "TAMK_SDK_PATH", "TAMK_KEYSTORE", "TAMK_PROJECT_DIR"}
+  var saved = map[string]string{}
+  for (key of keys) {
+    saved[key] = testOs.Getenv(key)
+    testOs.Unsetenv(key)
+  }
+  return saved
+}
+
+func restoreEnv(saved: map[string]string) {
+  for (key, value of saved) {
+    if (value == "") {
+      testOs.Unsetenv(key)
+    } else {
+      testOs.Setenv(key, value)
+    }
+  }
+}
+
+// Captured before any case scrubs TMPDIR: a case that points
+// TMPDIR at a blocker file must not break its own fixtures.
+var systemTemp = testOs.TempDir()
+
+func makeTempDir(): string {
+  var dir, err = testOs.MkdirTemp(systemTemp, "tamk-config-test-*")
+  expect(err).toBeNull()
+  return dir
+}
+
+func TestConfigPaths() {
+  describe("config paths", () => {
+      // The state root is $HOME/.tamk no matter where the
+      // executable was installed. Deriving it from the
+      // executable path pointed state at $PREFIX or /usr/local
+      // for a globally installed binary.
+      it("defaults TAMK_HOME to $HOME/.tamk with one canonical android.jar", () => {
+          if (testRuntime.GOOS == "windows") {
+            // os.UserHomeDir uses USERPROFILE on Windows, not HOME.
+            return
+          }
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+
+          var cfg = New()
+          expect(cfg.TAMKHome).toBe(testFilepath.Join(home, ".tamk"))
+          expect(cfg.ToolsDir).toBe(testFilepath.Join(home, ".tamk", "tools", testRuntime.GOOS))
+          expect(cfg.DevDir).toBe(testFilepath.Join(home, ".tamk", "development"))
+          // The base android.jar has one canonical home, with
+          // the managed tools; development/ only holds the
+          // debug keystore.
+          expect(cfg.SDKPath).toBe(testFilepath.Join(home, ".tamk", "tools", testRuntime.GOOS, "android.jar"))
+          expect(cfg.Keystore).toBe(testFilepath.Join(home, ".tamk", "development", "secret", "debug.keystore"))
+          expect(cfg.SDKPathExplicit).toBe(false)
+          expect(cfg.DevDirExplicit).toBe(false)
+        })
+      // TAMK_SDK_PATH and TAMK_DEV_DIR stay explicit user
+      // overrides: the config records that the user pointed at
+      // them, so nothing under them is ever migrated, created
+      // or overwritten automatically.
+      it("records TAMK_DEV_DIR and TAMK_SDK_PATH as explicit overrides", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+
+          var devRoot = makeTempDir()
+          defer testOs.RemoveAll(devRoot)
+          var devDir = testFilepath.Join(devRoot, "my-dev")
+          testOs.Setenv("TAMK_DEV_DIR", devDir)
+          var cfg = New()
+          expect(cfg.DevDir).toBe(devDir)
+          expect(cfg.DevDirExplicit).toBe(true)
+          expect(cfg.SDKPath).toBe(testFilepath.Join(devDir, "sdk", "android.jar"))
+          expect(cfg.Keystore).toBe(testFilepath.Join(devDir, "secret", "debug.keystore"))
+          // TAMK_DEV_DIR alone must not mark TAMK_SDK_PATH as
+          // pinned.
+          expect(cfg.SDKPathExplicit).toBe(false)
+
+          var ownRoot = makeTempDir()
+          defer testOs.RemoveAll(ownRoot)
+          var own = testFilepath.Join(ownRoot, "own-android.jar")
+          testOs.Setenv("TAMK_SDK_PATH", own)
+          cfg = New()
+          expect(cfg.SDKPath).toBe(own)
+          expect(cfg.SDKPathExplicit).toBe(true)
+        })
+      it("honors TAMK_HOME, TAMK_KEYSTORE and TAMK_PROJECT_DIR overrides", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+          var root = makeTempDir()
+          defer testOs.RemoveAll(root)
+          var custom = testFilepath.Join(root, "state")
+          testOs.Setenv("TAMK_HOME", custom)
+          testOs.Setenv("TAMK_KEYSTORE", testFilepath.Join(root, "mine.keystore"))
+          testOs.Setenv("TAMK_PROJECT_DIR", testFilepath.Join(root, "projects"))
+
+          var cfg = New()
+          expect(cfg.TAMKHome).toBe(custom)
+          expect(cfg.ToolsDir).toBe(testFilepath.Join(custom, "tools", testRuntime.GOOS))
+          expect(cfg.Keystore).toBe(testFilepath.Join(root, "mine.keystore"))
+          expect(cfg.ProjectDir).toBe(testFilepath.Join(root, "projects"))
+          expect(cfg.GetProjectDir("MyApp")).toBe(testFilepath.Join(root, "projects", "MyApp"))
+        })
+      // A TAMK_HOME that would scatter state across the
+      // filesystem root or shared storage is ignored in favor
+      // of the default.
+      it("ignores TAMK_HOME values at the root, shared storage or dot", () => {
+          if (testRuntime.GOOS == "windows") {
+            return
+          }
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+          var root = makeTempDir()
+          defer testOs.RemoveAll(root)
+          var prefix = testFilepath.Join(root, "data", "data", "com.termux", "files", "usr")
+          testOs.Setenv("PREFIX", prefix)
+          testOs.Setenv("TERMUX_VERSION", "0.118.0")
+
+          for (bad of []string{"/", "/sdcard", "/sdcard/tamk", "."}) {
+            testOs.Setenv("TAMK_HOME", bad)
+            expect(New().TAMKHome).toBe(testFilepath.Join(home, ".tamk"))
+          }
+        })
+      it("resolves project dirs under the working directory by default", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+          var cfg = New()
+          var cwd, err = testOs.Getwd()
+          expect(err).toBeNull()
+          expect(cfg.GetProjectDir("MyApp")).toBe(testFilepath.Join(cwd, "MyApp"))
+        })
+      it("returns the same singleton from Get", () => {
+          var first = Get()
+          var second = Get()
+          expect(first == second).toBe(true)
+          expect(first.TAMKHome != "").toBe(true)
+        })
+      it("keeps the default SDK levels", () => {
+          expect(DefaultMinSDK).toBe(24)
+          expect(DefaultTargetSDK).toBe(36)
+        })
+    })
+}
+
+func TestEnvironmentDetection() {
+  describe("environment detection", () => {
+      // Inside Termux, a HOME pointing at shared storage is
+      // never trusted: /sdcard cannot hold executable private
+      // state. The home is reconstructed from $PREFIX instead.
+      it("rejects /sdcard as home inside Termux and rebuilds it from PREFIX", () => {
+          if (testRuntime.GOOS == "windows") {
+            return
+          }
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var root = makeTempDir()
+          defer testOs.RemoveAll(root)
+          var prefix = testFilepath.Join(root, "data", "data", "com.termux", "files", "usr")
+          testOs.Setenv("PREFIX", prefix)
+          testOs.Setenv("TERMUX_VERSION", "0.118.0")
+          testOs.Setenv("HOME", "/sdcard")
+
+          var want = testFilepath.Join(testFilepath.Dir(prefix), "home")
+          expect(HomeDir()).toBe(want)
+          expect(New().TAMKHome).toBe(testFilepath.Join(want, ".tamk"))
+        })
+      it("rebuilds the Termux home from PREFIX when HOME is scrubbed", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var root = makeTempDir()
+          defer testOs.RemoveAll(root)
+          var prefix = testFilepath.Join(root, "data", "data", "com.termux", "files", "usr")
+          testOs.Setenv("PREFIX", prefix)
+          var want = testFilepath.Join(testFilepath.Dir(prefix), "home")
+          expect(HomeDir()).toBe(want)
+          // Never the desktop assumptions.
+          expect(HomeDir() == "/root" || HomeDir() == "/tmp").toBe(false)
+        })
+      it("detects Termux from TERMUX_VERSION and from PREFIX", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          if (IsTermuxEnv()) {
+            // The test host itself may be Termux; only the
+            // positive signals can be asserted there.
+            return
+          }
+          testOs.Setenv("TERMUX_VERSION", "0.118.0")
+          expect(IsTermuxEnv()).toBe(true)
+          testOs.Unsetenv("TERMUX_VERSION")
+          testOs.Setenv("PREFIX", "/data/data/com.termux/files/usr")
+          expect(IsTermuxEnv()).toBe(true)
+          expect(TermuxPrefix()).toBe("/data/data/com.termux/files/usr")
+        })
+      it("marks the environment as Termux on the config", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+          testOs.Setenv("TERMUX_VERSION", "0.118.0")
+          var cfg = New()
+          expect(`${cfg.Env}`).toBe("termux")
+          expect(cfg.IsTermux()).toBe(true)
+        })
+      it("never guesses a distro it cannot see", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          if (IsTermuxEnv()) {
+            return
+          }
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+          var cfg = New()
+          // Whatever /etc/os-release says on this host, the
+          // value is one of the known environments and Termux
+          // is not claimed without a Termux signal.
+          expect(cfg.IsTermux()).toBe(false)
+          var known = []string{"debian", "ubuntu", "arch", "fedora", "unknown"}
+          var found = false
+          for (env of known) {
+            if (`${cfg.Env}` == env) {
+              found = true
+            }
+          }
+          expect(found).toBe(true)
+        })
+    })
+}
+
+func TestDisplayHelpers() {
+  describe("display helpers", () => {
+      // A version stamped with a leading "v" must never render
+      // doubled.
+      it("never doubles the leading v of the version", () => {
+          var orig = Version
+          defer func() { Version = orig }()
+          var stamped = []string{"1.0.0", "v1.0.0", "v1.0.0-55-g7f7cdd3", "1.0.0-55-g7f7cdd3"}
+          var want = []string{"1.0.0", "1.0.0", "1.0.0-55-g7f7cdd3", "1.0.0-55-g7f7cdd3"}
+          for (i, value of stamped) {
+            Version = value
+            expect(DisplayVersion()).toBe(want[i])
+            expect(New().Version).toBe(want[i])
+          }
+        })
+      // DisplayPath names a path relative to where the user
+      // stands, so a success line on a phone reads "./MyApp"
+      // instead of the absolute Termux path wrapping mid-word.
+      it("renders paths relative to here, then home, then absolute", () => {
+          if (testRuntime.GOOS == "windows") {
+            return
+          }
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+          var work = testFilepath.Join(home, "projects", "golang")
+          expect(testOs.MkdirAll(work, 0o755)).toBeNull()
+          var origCwd, cwdErr = testOs.Getwd()
+          expect(cwdErr).toBeNull()
+          defer testOs.Chdir(origCwd)
+          expect(testOs.Chdir(work)).toBeNull()
+          var cwd, err = testOs.Getwd()
+          expect(err).toBeNull()
+          // Resolve the home the same way Getwd resolved the
+          // cwd (symlinked temp dirs), so the "~" cases compare
+          // like with like.
+          home = testFilepath.Dir(testFilepath.Dir(cwd))
+          testOs.Setenv("HOME", home)
+
+          expect(DisplayPath(testFilepath.Join(cwd, "MyApp"))).toBe("./MyApp")
+          expect(DisplayPath(testFilepath.Join(cwd, "MyApp", "app.apk"))).toBe("./MyApp/app.apk")
+          expect(DisplayPath(cwd)).toBe(".")
+          expect(DisplayPath(testFilepath.Join(testFilepath.Dir(cwd), "Other"))).toBe("../Other")
+          expect(DisplayPath(testFilepath.Join(home, "elsewhere", "MyApp"))).toBe("~/elsewhere/MyApp")
+          expect(DisplayPath(home)).toBe("~")
+          expect(DisplayPath("/opt/elsewhere/MyApp")).toBe("/opt/elsewhere/MyApp")
+          expect(DisplayPath("relative/path")).toBe("relative/path")
+          expect(DisplayPath("")).toBe("")
+        })
+      it("keeps SecurePath inside its base", () => {
+          var base = testFilepath.Join(string(testOs.PathSeparator), "srv", "tamk")
+          expect(SecurePath(base, "templates", "simple")).toBe(testFilepath.Join(base, "templates", "simple"))
+          expect(SecurePath(base)).toBe(base)
+          expect(SecurePath(base, "..", "escape")).toBe(base)
+          expect(SecurePath(base, "..", "..", "etc", "passwd")).toBe(base)
+          // A sibling sharing the base as a string prefix is
+          // still outside.
+          expect(SecurePath(base, "..", "tamk-evil", "x")).toBe(base)
+        })
+      it("derives package names from free-form company and app names", () => {
+          var cfg = &Config{}
+          expect(cfg.DetectPackageName("Acme Inc", "My App")).toBe("com.acmeinc.myapp")
+          expect(cfg.DetectPackageName("", "")).toBe("com.dev.app")
+          expect(cfg.DetectPackageName("123", "9lives")).toBe("com.a123.a9lives")
+          expect(cfg.DetectPackageName("  King-Devs! ", "T.A.M.K")).toBe("com.kingdevs.tamk")
+        })
+    })
+}
+
+func TestTempResolution() {
+  describe("temporary directory resolution", () => {
+      it("prefers a valid TMPDIR", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var want = makeTempDir()
+          defer testOs.RemoveAll(want)
+          testOs.Setenv("TMPDIR", want)
+          var got, err = TempDir()
+          expect(err).toBeNull()
+          expect(got).toBe(want)
+        })
+      it("uses $PREFIX/tmp inside Termux without TMPDIR, never /tmp", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var root = makeTempDir()
+          defer testOs.RemoveAll(root)
+          var prefix = testFilepath.Join(root, "data", "data", "com.termux", "files", "usr")
+          expect(testOs.MkdirAll(prefix, 0o755)).toBeNull()
+          testOs.Setenv("PREFIX", prefix)
+          testOs.Setenv("TERMUX_VERSION", "0.118.0")
+
+          var got, err = TempDir()
+          expect(err).toBeNull()
+          expect(got).toBe(testFilepath.Join(prefix, "tmp"))
+          expect(got == "/tmp").toBe(false)
+          var dir, mkdirErr = MkdirTemp("tamk-run-*")
+          expect(mkdirErr).toBeNull()
+          defer testOs.RemoveAll(dir)
+          expect(testStrings.HasPrefix(dir, testFilepath.Join(prefix, "tmp"))).toBe(true)
+        })
+      it("skips an invalid TMPDIR and tightens the owned fallback to 0700", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          // TMPDIR pointing at a regular file can never accept
+          // probe files.
+          var root = makeTempDir()
+          defer testOs.RemoveAll(root)
+          var blocker = testFilepath.Join(root, "blocker")
+          expect(testOs.WriteFile(blocker, []byte("x"), 0o644)).toBeNull()
+          testOs.Setenv("TMPDIR", blocker)
+          var tamkHome = makeTempDir()
+          defer testOs.RemoveAll(tamkHome)
+          testOs.Setenv("TAMK_HOME", tamkHome)
+
+          var got, err = TempDir()
+          expect(err).toBeNull()
+          expect(got).toBe(testFilepath.Join(tamkHome, "tmp"))
+          var info, statErr = testOs.Stat(got)
+          expect(statErr).toBeNull()
+          expect(int(info.Mode().Perm())).toBe(0o700)
+        })
+      it("falls back to $HOME/.cache/tamk/tmp at 0700", () => {
+          if (testRuntime.GOOS == "windows") {
+            return
+          }
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          if (IsTermuxEnv()) {
+            // A Termux host resolves $PREFIX/tmp first.
+            return
+          }
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+          // An unwritable TMPDIR forces the walk past the
+          // system candidates; with no TAMK_HOME the owned
+          // .cache candidate is next. os.TempDir would also be
+          // valid here, but it is last in the order.
+          var blocker = testFilepath.Join(home, "blocker")
+          expect(testOs.WriteFile(blocker, []byte("x"), 0o644)).toBeNull()
+          testOs.Setenv("TMPDIR", blocker)
+
+          var got, err = TempDir()
+          expect(err).toBeNull()
+          expect(got).toBe(testFilepath.Join(home, ".cache", "tamk", "tmp"))
+          var info, statErr = testOs.Stat(got)
+          expect(statErr).toBeNull()
+          expect(int(info.Mode().Perm())).toBe(0o700)
+        })
+      it("refuses a symlinked .cache instead of following it", () => {
+          if (testRuntime.GOOS == "windows") {
+            return
+          }
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          if (IsTermuxEnv()) {
+            return
+          }
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          var elsewhere = makeTempDir()
+          defer testOs.RemoveAll(elsewhere)
+          testOs.Setenv("HOME", home)
+          expect(testOs.Symlink(elsewhere, testFilepath.Join(home, ".cache"))).toBeNull()
+          var blocker = testFilepath.Join(home, "blocker")
+          expect(testOs.WriteFile(blocker, []byte("x"), 0o644)).toBeNull()
+          testOs.Setenv("TMPDIR", blocker)
+
+          var got, err = TempDir()
+          // The symlinked candidate is refused, and with
+          // TMPDIR blocked there is no other candidate left
+          // (os.TempDir resolves to the same blocker), so the
+          // resolution fails instead of following the link.
+          expect(err).not.toBeNull()
+          expect(got).toBe("")
+          var _, statErr = testOs.Stat(testFilepath.Join(elsewhere, "tamk"))
+          expect(statErr).not.toBeNull()
+        })
+      it("refuses a symlinked owned tmp directory", () => {
+          if (testRuntime.GOOS == "windows") {
+            return
+          }
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var tamkHome = makeTempDir()
+          defer testOs.RemoveAll(tamkHome)
+          var elsewhere = makeTempDir()
+          defer testOs.RemoveAll(elsewhere)
+          testOs.Setenv("TAMK_HOME", tamkHome)
+          expect(testOs.Symlink(elsewhere, testFilepath.Join(tamkHome, "tmp"))).toBeNull()
+          var blocker = testFilepath.Join(tamkHome, "blocker")
+          expect(testOs.WriteFile(blocker, []byte("x"), 0o644)).toBeNull()
+          testOs.Setenv("TMPDIR", blocker)
+          var home = makeTempDir()
+          defer testOs.RemoveAll(home)
+          testOs.Setenv("HOME", home)
+
+          var got, err = TempDir()
+          expect(err).toBeNull()
+          expect(got == testFilepath.Join(tamkHome, "tmp")).toBe(false)
+        })
+      it("exports a working TMPDIR and leaves a valid one untouched", () => {
+          var saved = scrubEnv()
+          defer restoreEnv(saved)
+          var root = makeTempDir()
+          defer testOs.RemoveAll(root)
+          var prefix = testFilepath.Join(root, "com.termux", "files", "usr")
+          expect(testOs.MkdirAll(prefix, 0o755)).toBeNull()
+          testOs.Setenv("PREFIX", prefix)
+
+          EnsureTempEnv()
+          expect(testOs.Getenv("TMPDIR")).toBe(testFilepath.Join(prefix, "tmp"))
+
+          var valid = makeTempDir()
+          defer testOs.RemoveAll(valid)
+          testOs.Setenv("TMPDIR", valid)
+          EnsureTempEnv()
+          expect(testOs.Getenv("TMPDIR")).toBe(valid)
+        })
+    })
+}
