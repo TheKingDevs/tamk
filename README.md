@@ -1,6 +1,81 @@
 # T.A.M.K — Termux APK Manager Kit
 
-> **Experimental Gecko migration:** the `test` and `beta` branches carry an in-progress migration of tamk to the Gecko language (`tamk-2.0.0-beta`). The official, supported release remains this Go implementation on `main` until the migration is proven safe. Slice 8 (file watcher + HMR dev preview, `tamk-beta dev <assets-directory> [--no-ws]`) is proven and promoted to `beta` with 196 tests passing; the dev-session orchestration still lives in the official release. See [documentation/GECKO_MIGRATION.md](documentation/GECKO_MIGRATION.md).
+> ## Beta experimental v2.0.0-beta (Gecko) — para testar
+>
+> **Esta branch (`beta`) é a versão experimental do tamk migrada
+> para a linguagem Gecko, publicada como prerelease. Ela não é a
+> versão oficial e não a substitui:** a oficial, suportada, continua
+> sendo a implementação em Go na branch `main`. Toda superfície do
+> binário beta se anuncia `(experimental)`. Mantenha o binário
+> oficial instalado ao lado e teste a beta com outro nome
+> (ex.: `tamk-beta`).
+>
+> **Baixar pronto (recomendado):**
+> [prerelease v2.0.0-beta](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta)
+> — binários `tamk-linux-amd64`, `tamk-linux-arm64`,
+> `tamk-android-arm64` (Termux), `tamk-darwin-arm64` e
+> `tamk-windows-amd64.exe`, autossuficientes (templates e catálogo
+> embutidos, sem precisar de Go nem da toolchain Gecko). Confira o
+> download contra o `SHA256SUMS.txt` da prerelease antes de rodar.
+> No Termux:
+>
+> ```bash
+> chmod +x tamk-android-arm64
+> ./tamk-android-arm64 version
+> ```
+>
+> **Clonar e buildar do código** (exige a toolchain Gecko, `gecko`
+> e `gpm`, no PATH):
+>
+> ```bash
+> git clone -b beta https://github.com/TheKingDevs/tamk
+> cd tamk/gecko
+> gpm install
+> gecko test
+> gecko build -o tamk-beta .
+> ./tamk-beta version
+> ```
+>
+> **O que mudou e por quê:** o programa inteiro foi migrado de Go
+> para Gecko, fatia a fatia (11 fatias: domínio, assets embutidos,
+> configuração, logger/progresso, download, watcher/HMR,
+> ferramentas, casos de uso e a linha de comando completa), para
+> provar a linguagem Gecko num produto real sem apostar a versão
+> oficial nela. A superfície é a mesma da oficial — create (wizard
+> e flags), build (debug, release e AAB assinados e verificados),
+> dev, install, device, libs, setup, run, shell, completions e
+> update — e o `tamk update` da beta enxerga prereleases (a versão
+> estável nunca enxerga) e nunca oferece downgrade nem reinstalação.
+>
+> **O que funciona (provado):** 512 testes da suíte Gecko; no
+> Termux de um aparelho Android real, varredura exaustiva de todos
+> os comandos e subcomandos, criação de projeto de cada família de
+> template e builds release assinados dos templates `simple`,
+> `counter` (Compose) e `webLab`, com logs limpos e a senha da
+> keystore só em asteriscos.
+>
+> **O que ainda está pendente, sem rodeio:**
+>
+> - **Concorrência provada por comportamento, sem race detector:**
+>   a toolchain Gecko ainda não tem equivalente ao race detector do
+>   Go. O dono aceitou esse risco explicitamente em 2026-12-21 só
+>   para esta prerelease experimental; a oficial em Go segue sendo
+>   a linha verificada por race detector e a suportada.
+> - **Windows e macOS:** binários cross-compilados, ainda não
+>   executados em Windows/macOS reais. Linux e Android/Termux são
+>   provados em sistemas reais.
+> - **Install e logs contra aparelho conectado** ainda precisam de
+>   uma rodada com aparelho conectado; os caminhos de erro com
+>   aparelho desconectado estão provados.
+> - **`tamk update` de ponta a ponta** contra uma beta mais nova só
+>   poderá ser provado quando existir a próxima prerelease; a
+>   seleção (prerelease só para build prerelease, sem downgrade)
+>   está testada.
+>
+> Detalhes, comparativo Go × Gecko medido por fatia e limites:
+> [documentation/GECKO_MIGRATION.md](documentation/GECKO_MIGRATION.md)
+> e as notas da prerelease em
+> [documentation/BETA_RELEASE_NOTES.md](documentation/BETA_RELEASE_NOTES.md).
 
 
 T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvolvimento Android nativo diretamente no Termux. Escrito em Go com Clean Architecture v4. Permite criar, compilar, assinar e instalar APKs Android sem um PC.

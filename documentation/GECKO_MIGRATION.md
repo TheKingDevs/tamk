@@ -1564,3 +1564,47 @@ macOS still need a run on real systems, install/logs still
 need a connected device, and `tamk update` end-to-end
 against a newer beta can only be proven when the next
 prerelease exists.
+
+### Prerelease published (2026-12-21)
+
+On 2026-12-21 the owner gave the final go-ahead and the
+candidate was published exactly as prepared above:
+<https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta>,
+marked prerelease (not draft), tag `v2.0.0-beta` pointing at
+beta commit `54f062e`, title "tamk v2.0.0-beta (experimental
+Gecko beta)", notes rendered from
+`documentation/BETA_RELEASE_NOTES.md`. Artifacts were rebuilt
+from the clean final beta head with
+`scripts/release-beta.sh 2.0.0-beta` (4m04s wall, stamped
+`2.0.0-beta` / commit `54f062e` / built
+`2026-12-21T23:47:31Z`): linux/amd64 41,570,867 bytes,
+linux/arm64 40,247,091, android/arm64 41,552,490,
+darwin/arm64 40,937,714, windows/amd64 143,804,928, plus
+`SHA256SUMS.txt` (424 bytes). The official Go line on `main`
+was not touched by the publication and remains the supported
+release.
+
+Verified live after publishing: the release is a prerelease,
+the tag resolves to `54f062e`, all six assets are present with
+the sizes above and digests matching `SHA256SUMS.txt`; a real
+download of `tamk-linux-amd64` + `SHA256SUMS.txt` checksummed
+OK and the downloaded binary reports `v2.0.0-beta
+(experimental)` with commit `54f062e`. The release list the
+updater reads contains exactly this prerelease, equal to the
+running version, so selection offers nothing — no downgrade,
+no reinstall (selection rules unit-tested; see above). The
+downloaded binary's own unauthenticated `tamk update` check
+from the build machine was refused with HTTP 403 by the
+GitHub API rate limit on that machine's shared egress address
+(remaining 0), installing nothing; the same check from a
+normal connection (for example the owner's phone) is the
+remaining live confirmation. End-to-end self-update still
+needs the next prerelease to exist, and the other limits
+above (race-risk acceptance, Windows/macOS real runs,
+connected-device install/logs) stand as written.
+
+The beta README now documents the prerelease for testers —
+what changed and why, what is proven, what is pending, the
+ready-made download and building from a `beta` clone — and
+the official `main` README carries a short pointer to it
+(documentation only; no official code changed).

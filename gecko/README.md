@@ -2,12 +2,16 @@
 
 > **Experimental. Not the official tamk release.**
 >
-> This directory is the migration of tamk from Go to the Gecko
-> language, in progress. The official, supported version of tamk
-> remains the Go implementation on the `main` branch until the
-> migration is proven safe. Nothing built from here is a stable or
-> official release, and no release or tag is published from this
-> line without an explicit decision.
+> This directory is the whole tamk program migrated from Go to
+> the Gecko language, published as the experimental prerelease
+> [v2.0.0-beta](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta).
+> The official, supported version of tamk remains the Go
+> implementation on the `main` branch until the migration is
+> proven safe. Nothing built from here is a stable or official
+> release. Concurrency is proven behaviorally, not race-checked
+> (the Gecko toolchain has no race-detector equivalent yet); the
+> owner accepted that risk explicitly on 2026-12-21 for this
+> prerelease only.
 
 ## Branch flow
 
@@ -16,7 +20,7 @@
 - `beta` — only slices that passed on `test` land here, as the base
   of `tamk-2.0.0-beta`. Still experimental, still not official.
 
-## What is migrated so far
+## What is migrated
 
 - `src/valueobject/` — the domain value objects (project name,
   package name and semantic version validation), rewritten in
@@ -116,28 +120,32 @@
   `tools` command below. Devices/adb and the per-RAM Java heap
   do not live in this package in either line; they stay with
   the use-case slice.
-- `src/main.gk` — the beta entry point. It announces the
-  experimental status in `version` and `help`, and exposes the
-  migrated pieces as real commands:
+- `src/usecase/` — every use case (`internal/usecase/` in Go):
+  project creation and build (debug, release and AAB, signed and
+  verified), dev mode, install page, devices, libraries, setup,
+  run and update orchestration.
+- `src/updaterepo/` — update checking against the release API,
+  with prerelease selection only for prerelease builds and no
+  downgrade or reinstall ever offered.
+- `src/cli/` and `src/main.gk` — the whole official command
+  surface on cobra/pflag via `gpm`: create (wizard and flags),
+  build, dev, install, device, libs, setup, run, shell, update,
+  version and completions for bash/zsh/fish/powershell, with the
+  experimental notice on every version surface.
 
-```bash
-tamk-beta version
-tamk-beta validate <project-name> <package-name> <version>
-tamk-beta qr <url>
-tamk-beta download <https-url> <destination>
-tamk-beta project <project-directory>
-tamk-beta dev <assets-directory> [--no-ws]
-tamk-beta tools [--setup]
-```
+The migration is complete (11 of 11 slices, 512 tests passing)
+and was proven on a real Android phone under Termux: an
+exhaustive sweep of every command and subcommand, project
+creation from every template family, and signed release builds
+for the simple, counter (Compose) and webLab templates. Known
+limits: Windows and macOS binaries are cross-built, not yet run
+on real Windows/macOS; install and log sessions still need a
+connected-device run; end-to-end self-update of this beta line
+can only be proven when the next prerelease exists.
 
-`tools` is the build-tools preflight: every catalog tool
-resolved the way a build resolves it, the embedded Android
-platform extracted to its one managed home, missing tools named
-with how to get them; `--setup` provisions the pinned copies
-and only reports ready when every tool actually runs.
-
-Everything else — project creation, builds, devices, logs — still
-lives only in the official Go release.
+Ready-made binaries (no toolchain needed) are on the
+[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta);
+verify downloads against its `SHA256SUMS.txt`.
 
 ## Building
 
