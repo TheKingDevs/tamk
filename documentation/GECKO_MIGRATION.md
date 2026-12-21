@@ -135,7 +135,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 8 | `pkg/watcher` + HMR leaf of `internal/usecase` | done | Watcher whole plus the HMR/dev-server leaf carved from the monolith (origin/host/symlink checks, 32-client cap, frame limit, keepalive); 27 new Gecko tests, 196 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, live `dev` preview proven on loopback. The beta `dev <assets-directory> [--no-ws]` command is the consumer. `DevModeUseCase` orchestration (password, rebuild, WebApp status) stays for the use-case slice. |
 | 9 | `internal/tools` | done | Whole package: catalog, JDK resolution, pinned managed copies with Termux shebang repair, version probes, single embedded Android platform with SHA-256 legacy migration, per-OS managers behind the `ToolManager` base class. Android platform embedded in every build; Windows set embedded only in the Windows build (build-tagged file, proven by cross-build sizes). 52 new Gecko tests, 248 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/test/build proven, live `tools` preflight proven (missing and found). The beta `tools [--setup]` command is the consumer. Devices/adb and the per-RAM Java heap live in `internal/usecase` in both lines and stay for slice 10. |
 | 10 | `internal/usecase`, in pieces | done | The whole monolith as one Gecko package, pieces below; build pipeline and hardening last, with a signed-APK proof. 227 ported cases pass (475 total in the beta), a real template project and a real WebApp project were created and release-built by the beta binary itself, and the android/arm64 beta ran on the owner's Termux listing his known device. The beta consumer gained `create` (flag form), `build` and `device --list`; the interactive wizard and the guided device flows stay for the CLI slice. |
-| 11 | `internal/delivery/cli` | next | Cobra via `gpm` proven in slice 2; wizard and shell included. |
+| 11 | `internal/delivery/cli` | done | Whole command line on cobra/pflag via `gpm` (decision measured below): every command and flag of the official surface, canonical device forms, hyphen help, humanized errors, staged wizard with asterisk-masked password, shell delegating to the same commands, completions for bash/zsh/fish/powershell. 29 new Gecko tests, 504 total pass; the beta created a project, release-built a signed APK, ran the wizard in a 44-column pseudo-terminal, and the android/arm64 beta listed the owner's known device on his Termux. The beta-only subset commands of earlier slices are gone: the surface is the official one, plus the experimental warning. |
 
 ## Friction found in slice 1
 
@@ -992,6 +992,196 @@ Termux over SSH: version banner, environment detected as
 termux, and `device --list` showed his known device; the
 proof binary was removed afterwards and no project of his
 was touched.
+
+### Slice 11 — command line (`internal/delivery/cli`, 4,966 lines)
+
+**Decision: cobra + pflag via `gpm`, not a Gecko-native CLI.**
+Measured on 2026-12-21 with two probe programs built by the
+same toolchain: an empty native program is 2,390,631 bytes; the
+same program with cobra (one root command, one flag with
+`NoOptDefVal`, bash completion generation) is 3,794,606 bytes.
+Cobra therefore costs 1,403,975 bytes of binary (~3.4% of the
+finished beta), two direct dependencies pinned to the official
+versions (cobra v1.10.2, pflag v1.1.0) plus five indirect
+lockfile entries (mousetrap, go-md2man, blackfriday, yaml,
+check.v1; 2,161,128 bytes of package cache in the probe), and
+zero foundation lines of our own. The native alternative saves
+that size and those dependencies, but must reimplement what
+pflag and cobra already decide identically in the official
+binary: shorthand bundling, interspersed arguments, `--`,
+optional flag values (`--connect` with `NoOptDefVal`), deprecated
+and hidden flags, `Changed` tracking, help formatting, unknown
+command/flag plumbing, and four completion generators (the
+generated scripts total 43,982 bytes: bash 16,033, zsh 7,676,
+fish 9,509, powershell 10,764). That foundation is an estimated
+1,500–2,500 new lines whose only job is parity, and every
+divergence would land exactly where the surface must be
+identical. The official CLI already carries a 508-line
+customization layer on top of cobra (`errors.go` 332 +
+`help_completion.go` 176) that humanizes the library text; that
+layer migrated as-is in spirit, so help, completions and error
+shapes stay byte-identical by construction instead of by
+reimplementation. Senior verdict: 1.4 MB and five indirect
+entries are cheaper than a parity-critical parser of our own.
+Revisit only if the toolchain grows a first-class CLI package
+with the same semantics proven against this surface.
+
+What migrated: the whole package as `gecko/src/cli/` (5,050
+production lines vs 4,966 Go, +1.7%; entry point 38 vs 37) —
+root with create/build/dev/setup/run/install/update/version/
+libs, templates, device with the canonical flag forms
+(`--list`/`--connect`/`--remove`), subcommands
+pair/disconnect/use/methods and removed spellings answering
+with the canonical form, logs, the staged wizard (template →
+engine → keytool preflight → details → framework/web/icon →
+asterisk-masked password → success, clean screen per stage),
+the shell delegating to the same cobra commands, hyphen help
+for every subcommand (`help device-use` = `help device use`),
+humanized errors with suggestion and correct form, and
+completions for the four shells. `config.Version` is stamped
+`2.0.0-beta` and every surface that names a version also says
+experimental / not the official release. The beta-only subset
+commands of slices 1–10 (`validate`, `qr`, `download`,
+`project`, `tools`, dev-assets) were removed with the old
+entry point: the final surface is the official one only.
+
+Tests: 29 new cases in `cli.test.gk` (413 lines) porting the
+official CLI cases — an invalid-invocation sweep of ~47 forms
+asserting a human error, no date line, no raw library text and
+no literal `\n`; suggestions; removed device spellings;
+build-flag scoping; the `-p` migration note without echoing
+the given value; hyphen help byte-identical to spaced help for
+all 26 topics; the four completions; templates both ways;
+device methods/status; create flag conflicts; 44-column
+rendering of banner, device list/matrix/overview, templates,
+success screen and install offer; the masked-secret state
+machine; shell delegation and history masking; project-flag
+resolution; the wizard on closed stdin. Beta suite: 475 →
+504 passed, 0 failed (`gecko test`, 1m31s of test time).
+
+Measured: linux/amd64 binary 36,657,806 → 41,566,568 bytes
+(+4,908,762, +13.4%: cobra's 1.4 MB plus the full CLI pulling
+the remaining use cases — dev, install, logs, libs, update,
+templates — into the binary); android/arm64 41,488,044;
+windows/amd64 143,796,736 (embedded Windows tool set). Warm
+build ~41 s on this machine, dominated by staging the embedded
+platform set, as recorded since slice 9. Clean-copy proof:
+fresh copy without caches, `gpm install` (110 s, network-bound)
+then build (40 s) and `version` answering experimental.
+
+**What improved.** The surface is now whole and identical, so
+the beta can be exercised exactly like the official binary —
+same commands, flags, help topics, completions and error
+forms — which no earlier slice could claim. Error causes stay
+values end to end through the CLI layer. Two deliberate
+44-column fixes ride along: the device overview heading wraps
+instead of overflowing at 45 columns, and the wizard/shell
+banner captions fit under the compact art
+(`Wizard · v2.0.0-beta (experimental)`).
+
+**What got worse, and the plan.** +84 production lines (+1.7%),
+the smallest growth of any slice, from per-file import aliases
+and explicit exports. Function literals in composite literals
+must use the `func` form (the arrow form does not parse there),
+and `error(someVariable)` is rejected, so dynamic messages go
+through a template — both named frictions, neither blocking.
+Binary size grew 13.4% in this slice and warm builds stay
+~41 s; the staged-tree cache named in slice 9 remains the
+toolchain plan. `libs classpath`/`installed` print to stdout
+directly, as the official code does.
+
+**Better in each version.** Go: the standard test runner and
+the race detector behind the official release, 1.7% fewer CLI
+lines, and a decade of cobra/pflag edge cases already paid
+for. Gecko: checked nulls and preserved causes in the layer
+that formats every user-facing error, templates instead of
+format verbs, and one manifest/lockfile pair pinning the exact
+cobra/pflag versions the official binary ships.
+
+**Losses and cover.** No race-detector equivalent exists yet:
+the shell, wizard input loop, guided device flow and parallel
+build pool are proven behaviorally (ported cases, PTY proof,
+signed-APK proof), not race-checked; a release candidate
+needs the owner's explicit risk acceptance or a toolchain race
+mode. Version stamping is a constant (`2.0.0-beta`), not a
+build-time stamp; the release process owns replacing it.
+`tamk update` runs against the official release feed with the
+beta version stamped — sane comparison was not proven against
+a real newer release, so update behavior is a candidate gap,
+not a parity claim. Windows and macOS are cross-built, not
+run on real systems in this slice.
+
+**Consumer proof.** With an isolated scratch directory and a
+JDK 21 present, the beta created `ProofApp` from the `simple`
+template and release-built it: `proofapp-1.0.0-release.apk`
+(169,907 bytes), signature verified (v3 signer, certificate
+digest recorded), clean log lines with no internal tool names
+outside `-V`. The wizard ran in a 44-column pseudo-terminal:
+4 stage clears, password shown only as `**********` (the typed
+password never appears in the capture), no rendered line over
+44 columns, project created. The shell delegated `templates`,
+`device methods`, `help device-use`, `version`, `pwd` and
+`history` to the same commands. All four completions were
+generated. `device --list` on this machine (no adb) exits 1
+with clean install guidance; on the owner's Termux over SSH
+the android/arm64 beta answered `version` experimental,
+detected the termux environment, and `device --list` showed
+his known Wi-Fi device with the canonical reconnect/remove
+forms; `help device-use` and `templates` answered there too.
+No project of his was touched; the proof binary was left at
+`~/tamk-beta-slice11` for his own test.
+
+### Final balance of the migration (slices 1–11)
+
+The whole program now exists in Gecko: 31,511 production lines
+and 15,948 test lines under `gecko/src/`, 504 passing cases,
+one binary per target (linux/amd64 41,566,568 bytes,
+android/arm64 41,488,044, windows/amd64 143,796,736 with the
+embedded Windows set), built with no Go installed for the end
+user. Every official command, flag, help topic, completion
+and error form is present; the experimental warning is on
+every version surface. The official Go `main` remains the
+only supported release until the owner promotes the beta.
+
+**What improved, overall.** Checked null safety and error
+causes preserved by construction across ~31.5k lines; template
+strings instead of format-verb plumbing; a manifest that shows
+only declared dependencies with a lockfile whose checksums the
+build verifies; embed proven byte-identical up to the
+101,785,972-byte Windows set with per-OS conditional embedding;
+cross-compilation to Termux and Windows from one command;
+output surfaces asserted exactly, including on a real
+pseudo-terminal; several security rules tightened where the
+Go version followed symlinks.
+
+**What got worse, overall.** ~10% more production lines in the
+large packages (explicit exports, per-file import aliases,
+wrapper blocks, renamed private fields); warm builds ~41 s
+because staging and checksum verification run every time;
+binary 41.6 MB on linux/amd64; test reporting without the
+standard runner's parallelism and filtering.
+
+**Better in each version.** Go today: race detector, `go vet`,
+coverage tooling, editor support, compile-cache maturity,
+implicit interface satisfaction. Gecko today: null safety,
+causes as values, honest names enforced by the frontend,
+dependency manifest/lockfile discipline, and a single
+toolchain that builds every target without a Go install.
+
+**What remains for the beta to be a release candidate.**
+(1) Race risk accepted explicitly by the owner, or a toolchain
+race mode — concurrency proof is behavioral today.
+(2) Real version stamping and a release process (no tag or
+release without the owner's approval; the stamped version is
+still the `2.0.0-beta` constant). (3) The owner's own proof on
+his Termux device beyond `device --list`: create, build and
+install from the beta on the phone. (4) Windows and macOS run
+on real systems, not only cross-built. (5) `tamk update`
+proven against a real newer release with beta versioning.
+(6) The staged-tree build cache, if ~41 s warm builds are not
+acceptable for the release pipeline. Until then the beta
+stays experimental and the official Go release stays
+supported.
 
 ### Accumulated reading
 
