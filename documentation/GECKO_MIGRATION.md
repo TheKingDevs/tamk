@@ -1453,3 +1453,114 @@ loss above.
 - Duplicate import name again (`os` in `terminal.gk` and
   `terminal.test.gk`); alias in the test file, same workaround as
   slice 1.
+
+### Release candidate preparation (2026-12-21)
+
+**Race-risk acceptance.** On 2026-12-21 the owner explicitly
+accepted the risk of shipping this prerelease without a
+race-detector equivalent and ordered the release candidate
+prepared. Concurrency proof remains behavioral (ported
+cases, pseudo-terminal and device proofs above); the
+official Go release on `main` remains the race-checked,
+supported line. This acceptance covers the experimental
+prerelease only, not a stable promotion.
+
+**Version stamping.** The beta no longer forces a version
+constant at startup. Version, commit and build date live in
+the config package and are stamped at build time through
+the linker's `-X` flag carried in `GKFLAGS` — the Gecko
+equivalent of the official line's `-ldflags -X`, proven
+first on a probe project, then on the real binary:
+
+```sh
+GKFLAGS='-ldflags="-X=tamk/config.Version=2.0.0-beta \
+  -X=tamk/config.Commit=<short sha> \
+  -X=tamk/config.Date=<UTC RFC3339>"' gecko build .
+```
+
+The quoted form is required (a repeated `-ldflags` keeps
+only the last one). An unstamped development build reports
+`2.0.0-beta` with no commit or date, and says nothing
+instead of inventing one. `tamk version` shows the stamp
+when present; the experimental notice stays on `version`,
+`--version`, root help, shell and wizard surfaces.
+
+**Update parses its own version.** The official line stamped
+git-describe versions (`1.0.0-55-g7f7cdd3`) its parser
+rejected, breaking `tamk update` on those builds. The beta
+parser accepts git-describe tails (treated as build
+metadata, so a stamped build compares equal to its tag),
+build metadata and hyphenated prereleases, and ordering is
+full semantic-version prerelease ordering (`2.0.0` >
+`2.0.0-beta.1` > `2.0.0-beta` > `2.0.0-alpha`; previously
+prereleases compared equal). Update selection is now a pure,
+tested function: drafts never count, prereleases count only
+for a prerelease build (the beta sees the next beta; a
+stable build never sees one), and a downgrade, reinstall or
+unparseable tag is never offered. Eight new cases cover
+this (512 total, all passing).
+
+**Release process.** `scripts/release-beta.sh` builds the
+candidate locally and never publishes: it refuses a stable
+version and a dirty tree (proof builds may pass
+`--allow-dirty`, stamping the commit `-dirty`), stamps
+version/commit/date, builds the five official asset names
+(linux/amd64, linux/arm64, android/arm64, darwin/arm64,
+windows/amd64), proves the stamp on the linux binary before
+checksumming, writes `SHA256SUMS.txt` and renders the
+honest notes from `documentation/BETA_RELEASE_NOTES.md`
+(experimental, race-risk acceptance, device proof, named
+limits). Local, not CI, because the Gecko toolchain is not
+published for CI runners to fetch; the official tag-driven
+workflows on `main` are untouched. One measured friction:
+the Windows link stages over 500 MB through the temp
+directory and failed on a 512 MB tmpfs `/tmp`, so the script
+builds through a temp directory next to the artifacts.
+
+Measured candidate build (clean tree, this machine):
+5 artifacts in 4m33s wall — linux/amd64 41,570,876 bytes,
+linux/arm64 40,246,401, android/arm64 41,553,253,
+darwin/arm64 40,937,730, windows/amd64 143,804,416 (the
+embedded Windows tool set), checksums verified. The
+android/arm64 artifact ran on the owner's Termux reporting
+the stamped version, commit and date, and was removed
+afterwards. Clean-copy proof from a fresh clone of `beta`:
+`gpm install` (30.4s), full suite 512/512, stamped build
+answering `version` experimental.
+
+**Comparative reading.** Go today: tag-driven CI releases
+with the race detector behind them. Gecko today: the same
+`-X` stamp semantics and asset names, so `tamk update`
+works across the line, but artifacts are built where the
+toolchain is installed and concurrency is behaviorally
+proven under the owner's accepted risk. What improved: the
+beta's own version now parses and orders correctly where
+the official stamp broke update, and prerelease update
+selection exists at all. What is worse: no CI release path
+until the toolchain is published, and ~55s per target of
+staging on every artifact build.
+
+**Candidate state and the exact publishing step.** The
+candidate is ready and unpublished: no tag, no release,
+`main` untouched. Publishing waits for the owner's final
+go-ahead, then is exactly:
+
+```sh
+scripts/release-beta.sh 2.0.0-beta
+gh release create v2.0.0-beta --prerelease --target <beta sha> \
+  --title "tamk v2.0.0-beta (experimental Gecko beta)" \
+  --notes-file dist-beta/2.0.0-beta/RELEASE_NOTES.md \
+  dist-beta/2.0.0-beta/tamk-linux-amd64 \
+  dist-beta/2.0.0-beta/tamk-linux-arm64 \
+  dist-beta/2.0.0-beta/tamk-android-arm64 \
+  dist-beta/2.0.0-beta/tamk-darwin-arm64 \
+  dist-beta/2.0.0-beta/tamk-windows-amd64.exe \
+  dist-beta/2.0.0-beta/SHA256SUMS.txt
+```
+
+The script prints this command with the real target filled
+in. Remaining honest limits after publishing: Windows and
+macOS still need a run on real systems, install/logs still
+need a connected device, and `tamk update` end-to-end
+against a newer beta can only be proven when the next
+prerelease exists.
