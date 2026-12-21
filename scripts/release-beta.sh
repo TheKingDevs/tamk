@@ -81,6 +81,17 @@ DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 OUT_DIR=${OUT_DIR:-"$ROOT/dist-beta/$VERSION"}
 mkdir -p "$OUT_DIR"
 
+# The linker stages the Windows artifact (the embedded tool
+# set makes it ~140 MB) through the temp directory, which is
+# a small tmpfs on some machines and fails the link with "no
+# space left on device". Build through a temp directory next
+# to the artifacts instead, and remove it afterwards.
+BUILD_TMP="$OUT_DIR/.build-tmp"
+mkdir -p "$BUILD_TMP"
+trap 'rm -rf "$BUILD_TMP"' EXIT INT TERM
+TMPDIR=$BUILD_TMP
+export TMPDIR
+
 # The version stamp: the linker's -X flag carried in GKFLAGS,
 # the Gecko equivalent of the official line's -ldflags -X.
 # The quoted form is required; a repeated -ldflags keeps only
