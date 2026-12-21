@@ -45,6 +45,18 @@
   migrate. While both lines ship, its asset files are
   byte-identical copies of the Go tree's, kept honest by a test
   that compares the two trees file by file.
+- `src/config/` — runtime configuration (`internal/config/` in
+  Go): environment detection (Termux first, then the distro),
+  state paths from the one root (`TAMK_HOME` or `$HOME/.tamk`,
+  with `TAMK_DEV_DIR`/`TAMK_SDK_PATH`/`TAMK_KEYSTORE`/
+  `TAMK_PROJECT_DIR` overrides recorded as explicit), home and
+  temporary-directory resolution that never falls back to `/root`
+  or `/tmp` inside Termux, `DisplayPath`, `SecurePath` and the
+  default SDK levels. The beta `version` command is its consumer,
+  showing the detected environment and the state directory the
+  same way the official release does. Reading `tamk.config` does
+  not live in this package in either line; it belongs to the
+  entity and filesystem-repository slices.
 - `src/terminal/` — terminal detection and size over
   `golang.org/x/term`, the leaf behind the logger, progress bar
   and wizard call sites. The masked password prompt stays with

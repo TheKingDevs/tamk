@@ -129,7 +129,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 2 | `pkg/qrcode` → `gecko/src/qrcode/` + `x/term` leaf → `gecko/src/terminal/` + beta `qr <url>` command | done | External modules unblocked (above); 6 new Gecko tests, 15 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven. |
 | 3 | `pkg/errors` + `internal/domain/entity` + `internal/domain/repository` | done | Errors/entities as shapes and sentinels; the 4 repository contracts redesigned as base classes (below); 37 new Gecko tests, 52 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-cache install/build/test proven. |
 | 4 | `assets` + `internal/bundled` (embed proof) | done | Logo, 96 templates, install pages and catalog embedded for real; embed proven per asset class up to the 101,785,972-byte Windows set; 17 new Gecko tests, 69 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. |
-| 5 | `internal/config` | next | Platform paths/env; high fan-in, stdlib only. |
+| 5 | `internal/config` | done | Environment detection, state paths, home/temp resolution; 23 new Gecko tests, 92 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `version` command consumes it (environment + state directory). |
 | 6 | `pkg/logger` + `pkg/progress` | next | Terminal + concurrency proof; `x/term` leaf already migrated in slice 2. |
 | 7 | `pkg/download` + `internal/repository` | next | HTTP client, update checks. |
 | 8 | `pkg/watcher` + HMR | next | Needs `fsnotify` + `gorilla/websocket` or rewrites. |
@@ -348,10 +348,98 @@ Friction found in slice 4:
   with `no space left on device` instead of staging next to the
   cache. `TMPDIR` on a roomy filesystem is the workaround.
 
+### Slice 5 — configuration (`internal/config`)
+
+What migrated: the whole package — environment detection
+(Termux signals first, then `/etc/os-release`, never guessing a
+distro), state paths from the one root (`TAMK_HOME` validated,
+else `$HOME/.tamk`; root, `.` and Termux `/sdcard` values
+refused), the explicit overrides (`TAMK_DEV_DIR`,
+`TAMK_SDK_PATH`, `TAMK_KEYSTORE`, `TAMK_PROJECT_DIR`), home
+resolution with no `/root` or `/tmp` fallback inside Termux,
+the temporary-directory preference order (valid `TMPDIR`, then
+`$PREFIX/tmp`, then `$TAMK_HOME/tmp`, then
+`$HOME/.cache/tamk/tmp`, then `os.TempDir()` only outside
+Termux or when it is not the bare `/tmp`), owned temp
+directories created `0700` with a write probe, `DisplayPath`,
+`SecurePath`, package-name derivation, the version display
+rule, the singleton and the default SDK levels (24/36).
+Reading `tamk.config` does not live in this package in the Go
+line either — it belongs to the entity (slice 3) and the
+filesystem repository — so nothing of it was invented here.
+
+The consumer in the beta is real, not a placeholder: `version`
+now resolves the configuration and prints the detected
+environment and the state directory, as the official release
+does, with the home rendered through `DisplayPath` so it reads
+`~/.tamk` on a narrow terminal instead of wrapping.
+
+One deliberate divergence, named: a tamk-owned temporary
+directory reached through a symlink — the owned directory
+itself, or any component from a `.cache` segment onward — is
+refused and the resolver falls to the next candidate, where
+the Go version follows the link and tightens the target to
+`0700`. Private state should not land wherever a link points,
+shared storage included. A user who intentionally symlinks
+`~/.cache` gets the next candidate instead, and an error only
+when no candidate remains; both paths are tested.
+
+| Measure | Go | Gecko | Reading |
+| --- | ---: | ---: | --- |
+| Production lines | 483 | 586 | Gecko is ~21% longer: explicit `export` on every public name, the symlink refusal the Go version does not have, and the resolution rules documented where they live. Pure path logic is at parity. |
+| Test lines / cases | 333 lines, 13 test functions | 479 lines, 23 cases | Every Go case ported, plus coverage that did not exist: `SecurePath` traversal (including the sibling-prefix trap), the `DetectPackageName` matrix, `GetProjectDir`, the singleton, SDK constants, keystore/project overrides, the `.cache` fallback at `0700`, and both symlink refusals. More lines because there is more proven; environment scrub/restore helpers replace `t.Setenv`/`t.TempDir`/`t.Chdir`, which `gecko/test` does not provide yet. |
+| Dependencies | 0 | 0 | Standard library only on both sides (`bufio`, `os`, `path/filepath`, `runtime`, `strings`, `sync`). |
+| Binary size (beta, linux/amd64) | not measured (no Go toolchain here) | 3,458,101 bytes warm build; 3,458,478 cold | Slice 4 beta was 3,330,647 bytes; configuration is linked into `version` now, so the +127,454 bytes are real code (`bufio`/`sync` included), not a placeholder. |
+| Cold / warm build (beta, linux/amd64) | not measured | 21.19 s cold after a 3.43 s `gpm install` in a clean copy, 1.73 s warm | Same method, one sample each. Cross builds in the same run, warm cache: windows/amd64 3,686,400 bytes in 2.30 s, android/arm64 3,592,103 bytes in 2.49 s. |
+| Test run | not measured | 92 cases, 7.20 s wall warm; clean copy 92 cases in 8.16 s | Compilation dominates; the 23 configuration cases themselves run in milliseconds. |
+
+What this slice loses, honestly: build-time version stamping.
+The Go line stamps `config.Version`/`Commit`/`Date` through
+`-ldflags -X`; the Gecko package keeps the same variables and
+the display rule, but no stamping mechanism is proven in the
+beta yet, whose entry point carries its own `2.0.0-beta`
+constant. The release slice must solve stamping before the
+beta can call itself a release candidate; until then the
+official Go release carries it, as with every loss above.
+
+Friction found in slice 5:
+
+- The package name `config` does **not** shadow anything: there
+  is no standard library `config` package, so unlike slice 3's
+  `errors` the migrated package keeps its Go name and
+  `import config from "tamk/config"` resolves next to the
+  standard library imports. Verified by the beta build and
+  `version` output.
+- Duplicate import names, now proven at the test-file level: a
+  second `*.test.gk` file in the same package importing
+  `describe`/`it`/`expect` fails with
+  `duplicate import name "describe"`, so the two Go test files
+  became one Gecko test file, and `temp.gk` imports
+  `tempOs`/`tempFilepath`/`tempRuntime`/`tempStrings` next to
+  `config.gk`'s plain names. Same pending toolchain fix, now
+  with a case count: this package alone carries 8 aliased
+  imports.
+- `expect(...).toBe(...)` type strictness again: `os.FileMode`
+  is not the integer `0o700`, and the defined `Environment`
+  type is not its string spelling; tests convert and
+  interpolate respectively, as in slice 3.
+- A failing assertion renders the wrapped error's generated
+  type name (`_geckoWrappedError_...`) in the test output.
+  Cosmetic, but it is toolchain internals leaking into the
+  surface a developer reads first.
+- No toolchain change was needed for this slice; the binaries
+  were rebuilt from the Gecko `master` before measuring, per
+  the slice 4 stale-binary lesson.
+
+
 ### Accumulated reading
 
-**What improved.** Test ergonomics (same cases, ~half the lines,
-coverage added where Go had none), error values with preserved
+**What improved.** Test ergonomics (same cases, ~half the lines
+in slice 1; later slices spend the saving on coverage Go never
+had), a configuration package whose security rules — refused
+roots, `0700` owned temp directories with a write probe, no
+`/tmp` inside Termux — are proven case by case and tightened
+where the Go version followed symlinks, error values with preserved
 causes without formatting helpers, template strings instead of
 `fmt.Sprintf` plumbing, a manifest that shows only declared
 dependencies while the lockfile carries the full graph with
@@ -385,7 +473,9 @@ interfaces have no direct Gecko spelling; the 4 repository contracts
 became base classes in slice 3, keeping inversion and dispatch and
 losing structural satisfaction, composition and compile-time
 completeness (details and cover in the slice 3 section).
-`tools.ToolManager` is the remaining one.
+`tools.ToolManager` is the remaining one. Build-time version
+stamping (`-ldflags -X`) has no proven Gecko equivalent yet
+(slice 5); the release slice owns it.
 `go:embed` needed no equivalent invented: the same directive
 works in `.gk` and is proven byte-identical up to the
 101,785,972-byte Windows set (slice 4); what remains is

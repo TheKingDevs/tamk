@@ -1,0 +1,209 @@
+package config
+
+import tempOs from "os"
+import tempFilepath from "path/filepath"
+import tempRuntime from "runtime"
+import tempStrings from "strings"
+
+/**
+ * IsTermuxEnv reports whether the process is running inside
+ * Termux. No single signal is reliable on its own:
+ * TERMUX_VERSION is exported by recent Termux, PREFIX survives
+ * most environment scrubbing, the package directory exists on
+ * every install, and an android/arm64 build of tamk only ever
+ * targets Termux. A linux/arm64 build running inside Termux
+ * (proot, manual cross-compile) is covered by the environment
+ * signals.
+ */
+func IsTermuxEnv(): bool {
+  if (tempOs.Getenv("TERMUX_VERSION") != "") {
+    return true
+  }
+  if (tempStrings.Contains(tempOs.Getenv("PREFIX"), "com.termux")) {
+    return true
+  }
+  var _, err = tempOs.Stat("/data/data/com.termux")
+  if (err == null) {
+    return true
+  }
+  return tempRuntime.GOOS == "android"
+}
+
+/**
+ * TermuxPrefix returns the Termux prefix directory ($PREFIX),
+ * falling back to the standard package location when the
+ * variable was scrubbed from the environment. It returns ""
+ * outside Termux.
+ */
+func TermuxPrefix(): string {
+  var prefix = tempOs.Getenv("PREFIX")
+  if (prefix != "") {
+    return prefix
+  }
+  if (IsTermuxEnv()) {
+    return "/data/data/com.termux/files/usr"
+  }
+  return ""
+}
+
+// One temporary-directory candidate. own marks a directory tamk
+// owns: it is created with restricted permissions and a symlink
+// in its place is refused instead of followed.
+interface TempCandidate {
+  path: string
+  own: bool
+}
+
+/**
+ * TempDir resolves a writable temporary directory without
+ * assuming the desktop-Linux layout. Termux has no usable /tmp
+ * at the standard path: its temporary directory is $PREFIX/tmp
+ * and TMPDIR points there only when the environment is intact.
+ * A scrubbed environment (env -i, cron, shortcuts, subprocesses
+ * that drop variables) leaves TMPDIR unset and os.TempDir falls
+ * back to /tmp, which does not exist there.
+ *
+ * Preference order, first writable candidate wins:
+ *  1. $TMPDIR, when set and writable;
+ *  2. $PREFIX/tmp inside Termux;
+ *  3. $TAMK_HOME/tmp, next to the rest of tamk's state;
+ *  4. $HOME/.cache/tamk/tmp;
+ *  5. os.TempDir(), only when it is not the bare /tmp inside
+ *     Termux.
+ *
+ * Directories tamk creates for itself are made with 0o700, and
+ * a symlinked .cache (or a symlinked owned directory itself) is
+ * refused rather than followed into wherever it points.
+ * Candidates owned by the system (TMPDIR, $PREFIX/tmp) are
+ * created if missing but never chmodded.
+ */
+func TempDir(): (string, error) {
+  var candidates: []TempCandidate
+  var tmp = tempOs.Getenv("TMPDIR")
+  if (tmp != "") {
+    candidates = append(candidates, TempCandidate{path: tmp, own: false})
+  }
+  var prefix = TermuxPrefix()
+  if (prefix != "") {
+    candidates = append(candidates, TempCandidate{path: tempFilepath.Join(prefix, "tmp"), own: false})
+  }
+  var tamkHome = tempOs.Getenv("TAMK_HOME")
+  if (tamkHome != "") {
+    candidates = append(candidates, TempCandidate{path: tempFilepath.Join(tamkHome, "tmp"), own: true})
+  }
+  var home = HomeDir()
+  if (home != "") {
+    candidates = append(candidates, TempCandidate{path: tempFilepath.Join(home, ".cache", "tamk", "tmp"), own: true})
+  }
+  var sys = tempOs.TempDir()
+  if (sys != "" && (!IsTermuxEnv() || sys != "/tmp")) {
+    candidates = append(candidates, TempCandidate{path: sys, own: false})
+  }
+  var lastErr: error = null
+  for (c of candidates) {
+    var err = probeTempDir(c.path, c.own)
+    if (err != null) {
+      lastErr = err
+      continue
+    }
+    return c.path, null
+  }
+  return "", error("no writable temporary directory found", lastErr)
+}
+
+// probeTempDir makes sure dir exists and accepts a new file.
+// The probe file is removed immediately; nothing is left
+// behind. dir comes from the user's own environment (TMPDIR,
+// PREFIX, TAMK_HOME, HOME), not from untrusted input.
+func probeTempDir(dir: string, own: bool): error {
+  if (own) {
+    var linkErr = refuseOwnedSymlinks(dir)
+    if (linkErr != null) {
+      return linkErr
+    }
+    var mkdirErr = tempOs.MkdirAll(dir, 0o700)
+    if (mkdirErr != null) {
+      return mkdirErr
+    }
+    // MkdirAll does not tighten an existing directory.
+    tempOs.Chmod(dir, 0o700)
+  } else {
+    // A system temp dir (TMPDIR, $PREFIX/tmp) keeps its platform
+    // permissions; tamk only ensures it exists.
+    var mkdirErr = tempOs.MkdirAll(dir, 0o755)
+    if (mkdirErr != null) {
+      return mkdirErr
+    }
+  }
+  var f, err = tempOs.CreateTemp(dir, ".tamk-probe-*")
+  if (err != null) {
+    return err
+  }
+  var name = f.Name()
+  f.Close()
+  return tempOs.Remove(name)
+}
+
+// refuseOwnedSymlinks rejects a tamk-owned temporary directory
+// reached through a symlink: the directory itself, or any
+// component from a ".cache" segment onward. Following one would
+// put private state wherever the link points (shared storage
+// included) and the 0o700 tightening would chmod the target.
+func refuseOwnedSymlinks(dir: string): error {
+  var parts = tempStrings.Split(dir, string(tempOs.PathSeparator))
+  var prefix = ""
+  if (tempFilepath.IsAbs(dir)) {
+    prefix = string(tempOs.PathSeparator)
+  }
+  var insideCache = false
+  for (i, part of parts) {
+    if (part == "") {
+      continue
+    }
+    prefix = tempFilepath.Join(prefix, part)
+    if (part == ".cache") {
+      insideCache = true
+    }
+    if (insideCache || i == len(parts)-1) {
+      var info, err = tempOs.Lstat(prefix)
+      if (err == null && info.Mode()&tempOs.ModeSymlink != 0) {
+        return error(`refusing symlinked temporary directory ${prefix}`)
+      }
+    }
+  }
+  return null
+}
+
+// MkdirTemp is os.MkdirTemp rooted at TempDir instead of
+// os.TempDir.
+func MkdirTemp(pattern: string): (string, error) {
+  var base, err = TempDir()
+  if (err != null) {
+    return "", err
+  }
+  return tempOs.MkdirTemp(base, pattern)
+}
+
+/**
+ * EnsureTempEnv exports a working TMPDIR when the inherited one
+ * is missing or unwritable, so child processes (kotlinc, java,
+ * keytool and their shell wrappers, which resolve their own
+ * temporary directory from TMPDIR) do not fall back to a
+ * nonexistent /tmp inside Termux. A valid inherited TMPDIR is
+ * left untouched.
+ */
+func EnsureTempEnv() {
+  var tmp = tempOs.Getenv("TMPDIR")
+  if (tmp != "") {
+    var err = probeTempDir(tmp, false)
+    if (err == null) {
+      return
+    }
+  }
+  var dir, err = TempDir()
+  if (err == null) {
+    tempOs.Setenv("TMPDIR", dir)
+  }
+}
+
+export { EnsureTempEnv, IsTermuxEnv, MkdirTemp, TempDir, TermuxPrefix }

@@ -1,0 +1,6 @@
+package config
+
+// Default SDK levels for new projects.
+export const DefaultMinSDK = 24
+
+export const DefaultTargetSDK = 36
