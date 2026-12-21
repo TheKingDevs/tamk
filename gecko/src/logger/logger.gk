@@ -1,0 +1,231 @@
+// Package logger provides the terminal logging helpers. Normal
+// output stays clean and human: one labeled line per event, no
+// date or time prefix, no tool names or other backstage detail.
+// That detail belongs behind verbose (Init(true)), and color only
+// ever reaches a real terminal, never a pipe or a log file.
+package logger
+
+import context from "context"
+import io from "io"
+import slog from "log/slog"
+import os from "os"
+import sync from "sync"
+import terminal from "tamk/terminal"
+
+type Level slog.Level
+
+const (
+  LevelDebug: Level = Level(slog.LevelDebug)
+  LevelInfo: Level = Level(slog.LevelInfo)
+  LevelWarn: Level = Level(slog.LevelWarn)
+  LevelError: Level = Level(slog.LevelError)
+  // Custom levels sit between Info (0) and Warn (4); Success must
+  // not reuse 4, which is slog.LevelWarn and would render warnings
+  // as successes.
+  LevelStep: Level = Level(slog.Level(2))
+  LevelSuccess: Level = Level(slog.Level(3))
+)
+
+var programLevel = new(slog.LevelVar)
+
+// Init installs the console handler on stderr. Verbose lowers the
+// threshold to debug; without it only info and above are shown.
+func Init(verbose: bool) {
+  var level = slog.LevelInfo
+  if (verbose) {
+    level = slog.LevelDebug
+  }
+  programLevel.Set(level)
+  var handler = &ConsoleHandler{
+    threshold: programLevel,
+    w: os.Stderr,
+    color: colorEnabled(terminal.IsTerminal(os.Stderr), os.LookupEnv),
+  }
+  slog.SetDefault(slog.New(handler))
+}
+
+// setOutput redirects the log stream; tests in this package use
+// it to capture output. Production code always logs to stderr
+// through Init.
+func setOutput(w: io.Writer) {
+  var handler = &ConsoleHandler{
+    threshold: programLevel,
+    w: w,
+    color: writerColorEnabled(w),
+  }
+  slog.SetDefault(slog.New(handler))
+}
+
+// Verbose reports whether detailed (debug) logging is on, via
+// -V/--verbose. Normal output stays clean and human; tool names,
+// versions, paths and other backstage detail belong behind it.
+func Verbose(): bool {
+  return programLevel.Level() <= slog.LevelDebug
+}
+
+func Debug(msg: string, args: ...any) {
+  slog.Debug(msg, args...)
+}
+
+func Info(msg: string, args: ...any) {
+  slog.Info(msg, args...)
+}
+
+func Step(msg: string, args: ...any) {
+  slog.Log(context.Background(), slog.Level(2), msg, args...)
+}
+
+func Success(msg: string, args: ...any) {
+  slog.Log(context.Background(), slog.Level(3), msg, args...)
+}
+
+func Warn(msg: string, args: ...any) {
+  slog.Warn(msg, args...)
+}
+
+func Error(msg: string, args: ...any) {
+  slog.Error(msg, args...)
+}
+
+const (
+  AnsiReset = "\033[0m"
+  AnsiBold = "\033[1m"
+  AnsiCyan = "\033[36m"
+  AnsiGreen = "\033[32m"
+  AnsiYellow = "\033[33m"
+  AnsiRed = "\033[31m"
+  AnsiGray = "\033[90m"
+  AnsiBlue = "\033[34m"
+  AnsiPurple = "\033[35m"
+)
+
+// ColorEnabled reports whether ANSI color may be written to stdout:
+// only on a real terminal, never into a pipe or log file, and never
+// when the user opted out with NO_COLOR or a dumb terminal. Every
+// surface that paints output (banner, shell prompt, separators)
+// decides through here so escapes cannot leak into redirected output.
+func ColorEnabled(): bool {
+  return colorEnabled(terminal.IsTerminal(os.Stdout), os.LookupEnv)
+}
+
+func colorEnabled(isTerminal: bool, lookupEnv: func(key: string): (string, bool)): bool {
+  var _, optedOut = lookupEnv("NO_COLOR")
+  if (optedOut) {
+    return false
+  }
+  var termName, _ = lookupEnv("TERM")
+  if (termName == "dumb") {
+    return false
+  }
+  return isTerminal
+}
+
+interface ConsoleHandler {
+  threshold: *slog.LevelVar,
+  w: io.Writer,
+  // color is decided for this handler's own stream: log lines go
+  // to stderr, so a piped stderr (or NO_COLOR, or TERM=dumb) must
+  // not collect escape codes just because stdout is a terminal.
+  color: bool,
+  mu: sync.Mutex
+}
+
+// writerColorEnabled reports whether w may carry ANSI color: only a
+// real terminal file, never a pipe, buffer or log file.
+func writerColorEnabled(w: io.Writer): bool {
+  var file, ok = w.(*os.File)
+  return ok && colorEnabled(terminal.IsTerminal(file), os.LookupEnv)
+}
+
+func (h: *ConsoleHandler) Enabled(ctx: context.Context, level: slog.Level): bool {
+  return level >= h.threshold.Level()
+}
+
+func (h: *ConsoleHandler) Handle(ctx: context.Context, r: slog.Record): error {
+  var level = r.Level
+  var label = "DEBUG"
+  var color = AnsiGray
+  switch () {
+    case level == slog.Level(3): {
+      label = " OK "
+      color = AnsiGreen
+    }
+    case level == slog.Level(2): {
+      label = "STEP"
+      color = AnsiCyan
+    }
+    case level >= slog.LevelError: {
+      label = "ERROR"
+      color = AnsiRed
+    }
+    case level >= slog.LevelWarn: {
+      label = "WARN"
+      color = AnsiYellow
+    }
+    case level >= slog.LevelInfo: {
+      label = "INFO"
+      color = AnsiBlue
+    }
+    default {
+      label = "DEBUG"
+      color = AnsiGray
+    }
+  }
+  // One lock per line: concurrent callers can never interleave
+  // half a line into another caller's output.
+  h.mu.Lock()
+  defer h.mu.Unlock()
+  if (h.color) {
+    print(h.w, `${color}[${label}]${AnsiReset} ${r.Message}`)
+  } else {
+    print(h.w, `[${label}] ${r.Message}`)
+  }
+  r.Attrs((a: slog.Attr): bool => {
+      if (a.Value.Kind() != slog.KindGroup) {
+        print(h.w, ` ${a.Key}=${a.Value.Any()}`)
+      }
+      return true
+    })
+  println(h.w, "")
+  return null
+}
+
+func (h: *ConsoleHandler) WithAttrs(attrs: []slog.Attr): slog.Handler {
+  return h
+}
+
+func (h: *ConsoleHandler) WithGroup(name: string): slog.Handler {
+  return h
+}
+
+export {
+  Level,
+  LevelDebug,
+  LevelInfo,
+  LevelWarn,
+  LevelError,
+  LevelStep,
+  LevelSuccess,
+  Init,
+  Verbose,
+  Debug,
+  Info,
+  Step,
+  Success,
+  Warn,
+  Error,
+  AnsiReset,
+  AnsiBold,
+  AnsiCyan,
+  AnsiGreen,
+  AnsiYellow,
+  AnsiRed,
+  AnsiGray,
+  AnsiBlue,
+  AnsiPurple,
+  ColorEnabled,
+  Enabled,
+  Handle,
+  WithAttrs,
+  WithGroup
+}

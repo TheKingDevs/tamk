@@ -57,6 +57,22 @@
   same way the official release does. Reading `tamk.config` does
   not live in this package in either line; it belongs to the
   entity and filesystem-repository slices.
+- `src/logger/` — the terminal logger (`pkg/logger` in Go): one
+  labeled line per event (`[INFO]`, `[STEP]`, `[ OK ]`, `[WARN]`,
+  `[ERROR]`, `[DEBUG]`), no date prefix, color decided by the
+  stream the line actually goes to and only on a real terminal
+  (never a pipe, `NO_COLOR` or `TERM=dumb`), detail gated behind
+  verbose. The beta entry point is its consumer: `-V`/`--verbose`
+  anywhere on the command line, errors labeled, configuration
+  detail only behind verbose.
+- `src/progress/` — the loading spinner (`pkg/progress` in Go):
+  ASCII frames (braille renders as tofu in phone fonts), real
+  elapsed time, a percentage only from measured progress fed
+  through `SetDetail`/`BytesDetail`, plain start/finish lines in
+  a pipe with no escape codes, concurrent-safe, and a finish
+  that joins the animation goroutine so nothing writes after it.
+  Its consumer in the beta is the test suite until the download
+  and tools slices migrate; no command pretends to load.
 - `src/terminal/` — terminal detection and size over
   `golang.org/x/term`, the leaf behind the logger, progress bar
   and wizard call sites. The masked password prompt stays with

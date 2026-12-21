@@ -1,0 +1,373 @@
+package progress
+
+import bytes from "bytes"
+import { describe, expect, it } from "gecko/test"
+import testOs from "os"
+import testStrings from "strings"
+import testSync from "sync"
+import syscall from "syscall"
+import testTime from "time"
+import unsafe from "unsafe"
+
+// LockedBuffer is a writer safe for concurrent spinner calls, so
+// the concurrency cases measure the spinner, not the test buffer.
+interface LockedBuffer {
+  mu: testSync.Mutex,
+  buf: bytes.Buffer
+}
+
+func (b: *LockedBuffer) Write(p: []byte): (int, error) {
+  b.mu.Lock()
+  defer b.mu.Unlock()
+  return b.buf.Write(p)
+}
+
+export Write
+
+func lockedString(b: *LockedBuffer): string {
+  b.mu.Lock()
+  defer b.mu.Unlock()
+  return b.buf.String()
+}
+
+func lockedLen(b: *LockedBuffer): int {
+  b.mu.Lock()
+  defer b.mu.Unlock()
+  return b.buf.Len()
+}
+
+interface ElapsedCase {
+  duration: testTime.Duration,
+  want: string
+}
+
+func firstElapsedMismatch(cases: []ElapsedCase): string {
+  for (tc of cases) {
+    var got = formatElapsed(tc.duration)
+    if (got != tc.want) {
+      return `${tc.duration} -> ${got}, want ${tc.want}`
+    }
+  }
+  return ""
+}
+
+interface BytesCase {
+  n: int64,
+  want: string
+}
+
+func firstBytesMismatch(cases: []BytesCase): string {
+  for (tc of cases) {
+    var got = FormatBytes(tc.n)
+    if (got != tc.want) {
+      return `${tc.n} -> ${got}, want ${tc.want}`
+    }
+  }
+  return ""
+}
+
+// openPty returns a terminal pair (master, slave) or ok=false where
+// the platform has no /dev/ptmx; the animated case then skips
+// instead of pretending a pipe is a terminal.
+func openPty(): (*testOs.File, *testOs.File, bool) {
+  var master, err = testOs.OpenFile("/dev/ptmx", testOs.O_RDWR, 0)
+  if (err != null) {
+    return null, null, false
+  }
+  // The slave number comes from the TIOCGPTN ioctl and the slave
+  // stays locked until TIOCSPTLCK clears it; /proc/self/fd only
+  // ever names /dev/pts/ptmx, which is a different pair.
+  var ptsNumber: uint32 = 0
+  var _, _, ptsErrno = syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), uintptr(0x80045430), uintptr(unsafe.Pointer(&ptsNumber)))
+  if (ptsErrno != 0) {
+    master.Close()
+    return null, null, false
+  }
+  var unlock: int32 = 0
+  var _, _, unlockErrno = syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), uintptr(0x40045431), uintptr(unsafe.Pointer(&unlock)))
+  if (unlockErrno != 0) {
+    master.Close()
+    return null, null, false
+  }
+  var slave, slaveErr = testOs.OpenFile(`/dev/pts/${ptsNumber}`, testOs.O_RDWR, 0)
+  if (slaveErr != null) {
+    master.Close()
+    return null, null, false
+  }
+  return master, slave, true
+}
+
+func drainPty(master: *testOs.File, out: *LockedBuffer, done: chan StopSignal) {
+  var chunk = make([]byte, 4096)
+  for (true) {
+    var n, err = master.Read(chunk)
+    if (n > 0) {
+      out.Write(chunk[:n])
+    }
+    if (err != null) {
+      break
+    }
+  }
+  close(done)
+}
+
+func TestProgress() {
+  describe("progress", () => {
+      it("prints plain start and finish lines into a pipe", () => {
+          // A pipe (bytes.Buffer is not a terminal file) gets plain
+          // start and finish lines: no animation frames, no escape
+          // codes, ever.
+          var buf: bytes.Buffer
+          var s = Start(&buf, "Installing openjdk-21", WithIndent("  "))
+          s.SetDetail("1.0 MB")
+          s.DoneMsg("JDK 21 ready")
+          var out = buf.String()
+          expect(testStrings.Contains(out, "\033")).toBe(false)
+          expect(testStrings.Contains(out, "  Installing openjdk-21...\n")).toBe(true)
+          expect(testStrings.Contains(out, "  ✓ JDK 21 ready (")).toBe(true)
+        })
+      it("fails plainly and stops without a finish line", () => {
+          var buf: bytes.Buffer
+          Start(&buf, "Downloading tools").Fail()
+          expect(testStrings.Contains(buf.String(), "✗ Downloading tools (")).toBe(true)
+          buf.Reset()
+          var s = Start(&buf, "Installing")
+          s.Stop()
+          expect(testStrings.Contains(buf.String(), "✓")).toBe(false)
+          expect(testStrings.Contains(buf.String(), "✗")).toBe(false)
+        })
+      it("finishes exactly once", () => {
+          // Double finish is a no-op, so deferred cleanup paths
+          // cannot print two finish lines.
+          var buf: bytes.Buffer
+          var s = Start(&buf, "Working")
+          s.Done()
+          s.Fail()
+          s.Stop()
+          expect(testStrings.Count(buf.String(), "✓")).toBe(1)
+          expect(testStrings.Contains(buf.String(), "✗")).toBe(false)
+        })
+      it("formats real elapsed time compactly", () => {
+          var cases = []ElapsedCase{
+            ElapsedCase{duration: 0, want: "0s"},
+            ElapsedCase{duration: 3 * testTime.Second, want: "3s"},
+            ElapsedCase{duration: 65 * testTime.Second, want: "1m05s"},
+            ElapsedCase{duration: 3725 * testTime.Second, want: "1h02m"},
+            ElapsedCase{duration: 1500 * testTime.Millisecond, want: "2s"},
+          }
+          expect(firstElapsedMismatch(cases)).toBe("")
+        })
+      it("only shows a percentage for a known total", () => {
+          // Percentages come only from a known total; unknown
+          // totals show the measured bytes alone instead of an
+          // invented percentage.
+          expect(BytesDetail(512, 1024)).toBe("512 B / 1.0 KB · 50%")
+          expect(testStrings.Contains(BytesDetail(2048, -1), "%")).toBe(false)
+          expect(testStrings.HasSuffix(BytesDetail(2048, 1024), "100%")).toBe(true)
+          expect(BytesDetail(0, 0)).toBe("0 B")
+        })
+      it("formats byte counts at every scale", () => {
+          var cases = []BytesCase{
+            BytesCase{n: 0, want: "0 B"},
+            BytesCase{n: 512, want: "512 B"},
+            BytesCase{n: 1023, want: "1023 B"},
+            BytesCase{n: 1024, want: "1.0 KB"},
+            BytesCase{n: 1536, want: "1.5 KB"},
+            BytesCase{n: 1048576, want: "1.0 MB"},
+            BytesCase{n: 1073741824, want: "1.0 GB"},
+          }
+          expect(firstBytesMismatch(cases)).toBe("")
+        })
+      it("wraps text without breaking words", () => {
+          // The wrap that fixes the wizard's mid-word break: words
+          // move whole to the next line, long words overflow
+          // unsplit, paragraphs keep their breaks.
+          var lines = WrapText("Android and WebApp projects need a JDK 21 to generate the signing keystore.", 30)
+          var widest = 0
+          for (line of lines) {
+            if (len([]rune(line)) > widest) {
+              widest = len([]rune(line))
+            }
+          }
+          expect(widest <= 30).toBe(true)
+          expect(testStrings.Contains(testStrings.Join(lines, " "), "keystore.")).toBe(true)
+          var long = WrapText("run pkg install -y openjdk-21 now", 10)
+          var found = false
+          for (line of long) {
+            if (line == "openjdk-21") {
+              found = true
+            }
+          }
+          expect(found).toBe(true)
+          var paras = WrapText("one two\n\nthree", 20)
+          expect(len(paras)).toBe(3)
+          expect(paras[1]).toBe("")
+        })
+      it("clamps tiny widths and keeps empty text as one line", () => {
+          var lines = WrapText("hello world again", 2)
+          expect(len(lines)).toBe(3)
+          var empty = WrapText("", 20)
+          expect(len(empty)).toBe(1)
+          expect(empty[0]).toBe("")
+        })
+      it("runs work behind plain lines and returns its error", () => {
+          var buf: bytes.Buffer
+          var err = Run(&buf, "Preparing libraries", (): error => {
+              testTime.Sleep(30 * testTime.Millisecond)
+              return null
+            })
+          expect(err).toBeNull()
+          expect(testStrings.Contains(buf.String(), "Preparing libraries...\n")).toBe(true)
+          expect(testStrings.Contains(buf.String(), "✓ Preparing libraries (0s)")).toBe(true)
+          expect(testStrings.Contains(buf.String(), "%")).toBe(false)
+          buf.Reset()
+          var boom = error("boom")
+          var failErr = Run(&buf, "Downloading", (): error => { return boom })
+          expect(failErr).not.toBeNull()
+          expect(`${failErr}`).toBe("boom")
+          expect(testStrings.Contains(buf.String(), "✗ Downloading (")).toBe(true)
+        })
+      it("reports measured bytes through RunBytes", () => {
+          var buf: bytes.Buffer
+          var err = RunBytes(&buf, "Downloading Android platform", (report: func(written: int64, total: int64)): error => {
+              report(512, 1024)
+              report(1024, 1024)
+              return null
+            })
+          expect(err).toBeNull()
+          expect(testStrings.Contains(buf.String(), "✓ Downloading Android platform (")).toBe(true)
+          expect(testStrings.Contains(buf.String(), "\033")).toBe(false)
+          buf.Reset()
+          var failErr = RunBytes(&buf, "Downloading", (report: func(written: int64, total: int64)): error => {
+              report(10, -1)
+              return error("connection reset")
+            })
+          expect(failErr).not.toBeNull()
+          expect(testStrings.Contains(buf.String(), "✗ Downloading (")).toBe(true)
+        })
+      it("never animates into a buffer", () => {
+          var buf: bytes.Buffer
+          var animated, width = animationFor(&buf)
+          expect(animated).toBe(false)
+          expect(width).toBe(0)
+        })
+      it("truncates a too-long animated line instead of wrapping", () => {
+          var buf: bytes.Buffer
+          var s = &Spinner{
+            w: &buf,
+            label: "Installing a very long package name here",
+            animated: true,
+            width: 20,
+            startedAt: testTime.Now(),
+            stopCh: make(chan StopSignal),
+          }
+          s.render("|")
+          var out = buf.String()
+          expect(testStrings.Contains(out, clearLine)).toBe(true)
+          expect(testStrings.Contains(out, "…")).toBe(true)
+          expect(testStrings.Contains(out, "here")).toBe(false)
+        })
+      it("survives concurrent detail and finish calls in a pipe", () => {
+          var buf = &LockedBuffer{}
+          var s = Start(buf, "Working")
+          var wg: testSync.WaitGroup
+          for (worker = 0; worker < 8; worker++) {
+            wg.Add(1)
+            go func(id: int) {
+              defer wg.Done()
+              for (n = 0; n < 50; n++) {
+                s.SetDetail(BytesDetail(int64(n), 100))
+              }
+            }(worker)
+          }
+          wg.Add(3)
+          go func() {
+            defer wg.Done()
+            s.Done()
+          }()
+          go func() {
+            defer wg.Done()
+            s.Fail()
+          }()
+          go func() {
+            defer wg.Done()
+            s.Stop()
+          }()
+          wg.Wait()
+          var out = lockedString(buf)
+          var finishes = testStrings.Count(out, "✓") + testStrings.Count(out, "✗")
+          expect(finishes <= 1).toBe(true)
+          expect(testStrings.Count(out, "Working...\n")).toBe(1)
+          expect(testStrings.Contains(out, "\033")).toBe(false)
+        })
+      it("animates ASCII frames on a terminal and stops cleanly", () => {
+          var master, slave, ok = openPty()
+          if (!ok) {
+            // No pseudo-terminal on this platform; the pipe cases
+            // above still prove the non-animated behavior.
+            return
+          }
+          var oldTerm, hadTerm = testOs.LookupEnv("TERM")
+          var oldNoColor, hadNoColor = testOs.LookupEnv("NO_COLOR")
+          testOs.Setenv("TERM", "xterm-256color")
+          testOs.Unsetenv("NO_COLOR")
+          var out = &LockedBuffer{}
+          var drained = make(chan StopSignal)
+          go drainPty(master, out, drained)
+          var s = Start(slave, "Working")
+          if (hadTerm) {
+            testOs.Setenv("TERM", oldTerm)
+          } else {
+            testOs.Unsetenv("TERM")
+          }
+          if (hadNoColor) {
+            testOs.Setenv("NO_COLOR", oldNoColor)
+          }
+          var wg: testSync.WaitGroup
+          for (worker = 0; worker < 4; worker++) {
+            wg.Add(1)
+            go func(id: int) {
+              defer wg.Done()
+              for (n = 0; n < 25; n++) {
+                s.SetDetail(BytesDetail(int64(n * 10), 1000))
+              }
+            }(worker)
+          }
+          wg.Wait()
+          s.SetDetail(BytesDetail(512, 1024))
+          testTime.Sleep(320 * testTime.Millisecond)
+          s.Done()
+          testTime.Sleep(120 * testTime.Millisecond)
+          var settled = lockedLen(out)
+          testTime.Sleep(300 * testTime.Millisecond)
+          // Nothing writes after Done returns: the animation
+          // goroutine is joined, not leaked.
+          expect(lockedLen(out)).toBe(settled)
+          var text = lockedString(out)
+          expect(testStrings.Contains(text, clearLine)).toBe(true)
+          expect(testStrings.Contains(text, "Working")).toBe(true)
+          expect(testStrings.Contains(text, "50%")).toBe(true)
+          expect(testStrings.Contains(text, "✓")).toBe(true)
+          expect(testStrings.Contains(text, "⠋")).toBe(false)
+          var sawFrame = false
+          for (frame of frames) {
+            if (testStrings.Contains(text, frame + ansiReset)) {
+              sawFrame = true
+            }
+          }
+          expect(sawFrame).toBe(true)
+          slave.Close()
+          master.Close()
+          var waitDone: StopSignal
+          var timedOut: testTime.Time
+          select {
+            case waitDone = <-drained: {
+              _ = waitDone
+            }
+            case timedOut = <-testTime.After(2 * testTime.Second): {
+              _ = timedOut
+            }
+          }
+        })
+    })
+}

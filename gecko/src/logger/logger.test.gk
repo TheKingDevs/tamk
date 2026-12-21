@@ -1,0 +1,185 @@
+package logger
+
+import bytes from "bytes"
+import { describe, expect, it } from "gecko/test"
+import testSlog from "log/slog"
+import testOs from "os"
+import strings from "strings"
+import testSync from "sync"
+
+// LockedBuffer is a writer safe for concurrent log calls, so the
+// concurrency case measures the handler, not the test buffer.
+interface LockedBuffer {
+  mu: testSync.Mutex,
+  buf: bytes.Buffer
+}
+
+func (b: *LockedBuffer) Write(p: []byte): (int, error) {
+  b.mu.Lock()
+  defer b.mu.Unlock()
+  return b.buf.Write(p)
+}
+
+export Write
+
+func lockedString(b: *LockedBuffer): string {
+  b.mu.Lock()
+  defer b.mu.Unlock()
+  return b.buf.String()
+}
+
+func makeLookup(pairs: map[string]string): func(key: string): (string, bool) {
+  return (key: string): (string, bool) => {
+    var value, ok = pairs[key]
+    return value, ok
+  }
+}
+
+interface ColorCase {
+  name: string,
+  isTerminal: bool,
+  env: map[string]string,
+  want: bool
+}
+
+func firstColorMismatch(cases: []ColorCase): string {
+  for (tc of cases) {
+    if (colorEnabled(tc.isTerminal, makeLookup(tc.env)) != tc.want) {
+      return tc.name
+    }
+  }
+  return ""
+}
+
+func TestLogger() {
+  describe("logger", () => {
+      it("labels warn, success and step without escapes in a buffer", () => {
+          var buf: bytes.Buffer
+          Init(false)
+          setOutput(&buf)
+          Warn("careful")
+          Success("done")
+          Step("working")
+          var out = buf.String()
+          expect(strings.Contains(out, "[WARN]")).toBe(true)
+          expect(strings.Contains(out, "careful")).toBe(true)
+          expect(strings.Contains(out, "[ OK ]")).toBe(true)
+          expect(strings.Contains(out, "done")).toBe(true)
+          expect(strings.Contains(out, "[STEP]")).toBe(true)
+          // A buffer is not a terminal: no escape codes may leak
+          // into captured output, whatever stdout happens to be.
+          expect(strings.Contains(out, "\033")).toBe(false)
+          Init(false)
+        })
+      it("renders every level as one labeled line, no date prefix", () => {
+          var buf: bytes.Buffer
+          Init(false)
+          setOutput(&buf)
+          Info("hello")
+          Error("boom")
+          Warn("careful")
+          Step("working")
+          Success("done")
+          expect(buf.String()).toBe("[INFO] hello\n[ERROR] boom\n[WARN] careful\n[STEP] working\n[ OK ] done\n")
+          Init(false)
+        })
+      it("decides color from terminal, NO_COLOR and TERM", () => {
+          var cases = []ColorCase{
+            ColorCase{name: "terminal", isTerminal: true, env: map[string]string{"TERM": "xterm-256color"}, want: true},
+            ColorCase{name: "pipe", isTerminal: false, env: map[string]string{"TERM": "xterm-256color"}, want: false},
+            ColorCase{name: "NO_COLOR set", isTerminal: true, env: map[string]string{"NO_COLOR": "1"}, want: false},
+            ColorCase{name: "NO_COLOR empty still opts out", isTerminal: true, env: map[string]string{"NO_COLOR": ""}, want: false},
+            ColorCase{name: "TERM=dumb", isTerminal: true, env: map[string]string{"TERM": "dumb"}, want: false},
+          }
+          expect(firstColorMismatch(cases)).toBe("")
+        })
+      it("reflects Init in Verbose", () => {
+          Init(false)
+          expect(Verbose()).toBe(false)
+          Init(true)
+          expect(Verbose()).toBe(true)
+          Init(false)
+        })
+      it("gates debug detail behind verbose", () => {
+          var quiet: bytes.Buffer
+          Init(false)
+          setOutput(&quiet)
+          Debug("tool detail")
+          Info("shown")
+          expect(strings.Contains(quiet.String(), "tool detail")).toBe(false)
+          expect(quiet.String()).toBe("[INFO] shown\n")
+          var loud: bytes.Buffer
+          Init(true)
+          setOutput(&loud)
+          Debug("tool detail")
+          expect(loud.String()).toBe("[DEBUG] tool detail\n")
+          Init(false)
+        })
+      it("renders attributes and skips groups", () => {
+          var buf: bytes.Buffer
+          Init(false)
+          setOutput(&buf)
+          Info("saved", "count", 3, "name", "x")
+          Info("grouped", testSlog.Group("meta", "a", 1))
+          expect(buf.String()).toBe("[INFO] saved count=3 name=x\n[INFO] grouped\n")
+          Init(false)
+        })
+      it("keeps step and success between info and warn", () => {
+          expect(int(LevelDebug)).toBe(-4)
+          expect(int(LevelInfo)).toBe(0)
+          expect(int(LevelStep)).toBe(2)
+          expect(int(LevelSuccess)).toBe(3)
+          expect(int(LevelWarn)).toBe(4)
+          expect(int(LevelError)).toBe(8)
+        })
+      it("never colors a buffer or a regular file", () => {
+          var buf: bytes.Buffer
+          expect(writerColorEnabled(&buf)).toBe(false)
+          var file, err = testOs.CreateTemp("", "tamk-logger-test-*")
+          expect(err).toBeNull()
+          defer testOs.Remove(file.Name())
+          defer file.Close()
+          expect(writerColorEnabled(file)).toBe(false)
+        })
+      it("honors NO_COLOR and TERM=dumb on the stdout decision", () => {
+          var oldNoColor, hadNoColor = testOs.LookupEnv("NO_COLOR")
+          var oldTerm, hadTerm = testOs.LookupEnv("TERM")
+          testOs.Setenv("NO_COLOR", "1")
+          expect(ColorEnabled()).toBe(false)
+          testOs.Unsetenv("NO_COLOR")
+          testOs.Setenv("TERM", "dumb")
+          expect(ColorEnabled()).toBe(false)
+          if (hadNoColor) {
+            testOs.Setenv("NO_COLOR", oldNoColor)
+          } else {
+            testOs.Unsetenv("NO_COLOR")
+          }
+          if (hadTerm) {
+            testOs.Setenv("TERM", oldTerm)
+          } else {
+            testOs.Unsetenv("TERM")
+          }
+        })
+      it("keeps concurrent lines whole", () => {
+          var buf = &LockedBuffer{}
+          Init(false)
+          setOutput(buf)
+          var wg: testSync.WaitGroup
+          for (worker = 0; worker < 8; worker++) {
+            wg.Add(1)
+            go func(id: int) {
+              defer wg.Done()
+              for (line = 0; line < 50; line++) {
+                Info(`worker ${id} line ${line}`)
+              }
+            }(worker)
+          }
+          wg.Wait()
+          var out = lockedString(buf)
+          expect(strings.Count(out, "\n")).toBe(400)
+          expect(strings.Count(out, "[INFO] worker ")).toBe(400)
+          expect(strings.Contains(out, "\033")).toBe(false)
+          Init(false)
+        })
+    })
+}
