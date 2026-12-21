@@ -134,7 +134,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 7 | `pkg/download` + `internal/repository/filesystem` | done | Hardened download (HTTPS only, limited, atomic, measured progress into the spinner) and the three file-backed repositories extending the slice 3 contracts; 53 new Gecko tests, 169 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `download` and `project` commands are the consumers. `internal/repository/update_repository.go` (335 lines, update checks) stays for its own slice; it is the remaining repository implementation. |
 | 8 | `pkg/watcher` + HMR leaf of `internal/usecase` | done | Watcher whole plus the HMR/dev-server leaf carved from the monolith (origin/host/symlink checks, 32-client cap, frame limit, keepalive); 27 new Gecko tests, 196 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, live `dev` preview proven on loopback. The beta `dev <assets-directory> [--no-ws]` command is the consumer. `DevModeUseCase` orchestration (password, rebuild, WebApp status) stays for the use-case slice. |
 | 9 | `internal/tools` | done | Whole package: catalog, JDK resolution, pinned managed copies with Termux shebang repair, version probes, single embedded Android platform with SHA-256 legacy migration, per-OS managers behind the `ToolManager` base class. Android platform embedded in every build; Windows set embedded only in the Windows build (build-tagged file, proven by cross-build sizes). 52 new Gecko tests, 248 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/test/build proven, live `tools` preflight proven (missing and found). The beta `tools [--setup]` command is the consumer. Devices/adb and the per-RAM Java heap live in `internal/usecase` in both lines and stay for slice 10. |
-| 10 | `internal/usecase`, in pieces | in progress | The monolith, split into the pieces below; build pipeline and hardening last, with a signed-APK proof. |
+| 10 | `internal/usecase`, in pieces | done | The whole monolith as one Gecko package, pieces below; build pipeline and hardening last, with a signed-APK proof. 227 ported cases pass (475 total in the beta), a real template project and a real WebApp project were created and release-built by the beta binary itself, and the android/arm64 beta ran on the owner's Termux listing his known device. The beta consumer gained `create` (flag form), `build` and `device --list`; the interactive wizard and the guided device flows stay for the CLI slice. |
 | 11 | `internal/delivery/cli` | next | Cobra via `gpm` proven in slice 2; wizard and shell included. |
 
 ## Friction found in slice 1
@@ -871,21 +871,127 @@ standard suite until the migration completes.
 
 | # | Piece | Go lines | Status |
 | --- | --- | ---: | --- |
-| 10.1 | Leaf helpers: `parallel`, `zip`, `apk_finder`, `tool_versions`, `compile_sdk`, `auth_return`, `app_log`, `run` | 1,620 | next |
-| 10.2 | Libraries, setup, install, update: `library_manager`, `environment_setup`, `install`, `update` (+ `updaterepo` 335) | 1,199 | next |
-| 10.3 | Logs: `logs` | 795 | next |
-| 10.4 | Devices: `device`, `device_registry`, `device_adb`, `device_enable_code` | 2,355 | next |
-| 10.5 | Development: `development` (+ devserver wiring) | 743 | next |
-| 10.6 | Project creation: `project_create`, `icon`, `favicon`, `site_icon_refresh` | 1,678 | next |
-| 10.7 | Maven, AAR, Compose, WebApp runtime: `maven_resolver`, `aar`, `compose`, `webapp_runtime`, `webapp_runtime_kotlin` | 3,584 | next |
-| 10.8 | Build and hardening: `build_env`, `build_governor`, `project_build`, `hardening`, `dex_strip`, `r8_metadata`, `xml_activity` | 4,526 | next |
+| 10.1 | Leaf helpers: `parallel`, `zip`, `apk_finder`, `tool_versions`, `compile_sdk`, `auth_return`, `app_log`, `run`, `keytool_preflight` | 1,620 | done |
+| 10.2 | Libraries, setup, install, update: `library_manager`, `environment_setup`, `install`, `update` (+ `updaterepo` 335) | 1,199 | done |
+| 10.3 | Logs: `logs` | 795 | done |
+| 10.4 | Devices: `device`, `device_registry`, `device_adb`, `device_enable_code` | 2,355 | done |
+| 10.5 | Development: `development` (+ devserver wiring) | 743 | done |
+| 10.6 | Project creation: `project_create`, `icon`, `favicon`, `site_icon_refresh` | 1,678 | done |
+| 10.7 | Maven, AAR, Compose, WebApp runtime: `maven_resolver`, `aar`, `compose`, `webapp_runtime`, `webapp_runtime_kotlin` | 3,584 | done |
+| 10.8 | Build and hardening: `build_env`, `build_governor`, `project_build`, `hardening`, `dex_strip`, `r8_metadata`, `xml_activity` | 4,526 | done |
 
 Line counts are production lines per file on `main`; the pieces
 sum to 16,500, plus the 257 already migrated as devserver =
-16,757. The comparative per piece is appended here as each
-piece lands: production/test lines, cases before and after,
-what improved, what got worse and the plan, what is better in
-each version, and losses with their cover.
+16,757.
+
+Measured, piece by piece (production Go → Gecko lines; ported
+cases, all passing with the Go assertions unchanged):
+
+| # | Production | Cases |
+| --- | ---: | ---: |
+| 10.1 | 1,620 → 1,735 | 46 |
+| 10.2 | 1,199 → 1,308 (+ `updaterepo` 335 → 374) | 15 |
+| 10.3 | 795 → 877 | 12 |
+| 10.4 | 2,355 → 2,865 | 31 |
+| 10.5 | 743 → 767 | 12 |
+| 10.6 | 1,678 → 1,824 | 36 |
+| 10.7 | 3,584 → 3,897 | 30 |
+| 10.8 | 4,526 → 4,871 | 45 |
+
+Totals: production 16,835 → 18,518 lines (+10%), tests
+8,090 → 9,886 lines for the same 227 cases (the harness and
+the explicit null checks are the difference; the 9 HMR cases
+and `TestCheckLocalOrigin` already live with slice 8, and
+`TestMain` became the package `init`). The beta suite went
+from 248 to 475 passing cases, counted per package because
+the monolithic `gecko test` still exceeds the argument list
+on this toolchain.
+
+The pieces did not land as separately compiling increments,
+and the plan records why instead of pretending otherwise:
+the package is one interdependent whole (`totalRAMMB` lives
+in `project_build` and serves `parallel`; build, hardening
+and the WebApp runtime reach into nearly every other piece),
+so a piece alone does not compile without stubs that would
+be thrown away. The proof is at package level — every
+piece's ported cases — plus the consumer proof below.
+
+**What improved.** Error causes are values end to end:
+507 `fmt` formatting calls became template strings and
+`error(message, cause)`, so a wrapped cause can no longer be
+dropped by a missing verb. Null safety is checked: every
+place Go dereferenced a possibly-nil value is now either a
+narrowed check or an explicit force-unwrap with the same
+panic behavior, named in the code. The type switch in the
+AAR manifest parser became explicit type assertions. The
+update repository is a class extending its contract, closing
+the last repository implementation from slice 7.
+
+**What got worse, and the plan.** The Gecko form is 10%
+more production lines: explicit exports, one import alias
+per file (two files of a package cannot import the same
+module under the same name), wrapper blocks where Go had
+`if`/`switch` initializers, and renamed private fields where
+a name differed from an exported field only by case
+(`name` → `nameValue` and kin). A subclass instance passed
+straight as an argument does not convert to its base class
+across packages yet, while a typed return does; the
+filesystem and update repositories therefore expose
+`*AsContract` factories that return the contract, which
+keeps the dependency rule visible at the construction site.
+Optional call on a recursive function value does not compile
+for void functions; the two recursive closures copy
+themselves to a local the checker can narrow. One runtime
+format string (pairing-code errors) needed a small
+`formatMessage` renderer for the verb set its callers use;
+`%+v` there prints values without field names. These are
+toolchain frictions to revisit when the frontend grows, not
+design choices to defend.
+
+**Better in each version.** Go: the standard test runner,
+implicit interface satisfaction, one import name per package,
+and 10% fewer lines. Gecko: checked nulls, causes preserved
+by construction, templates instead of format verbs, and the
+same assertions running against the migrated code.
+
+**Losses and cover.** The test harness loses the standard
+runner's reporting, parallelism and filtering (covered by
+`gecko test -name`); `Fatal` inside a goroutine cannot stop
+the case (no ported case does it). The clean-log scan parses
+the Go tree; the Gecko log lines are the same strings
+transcribed, and the scan keeps guarding the originals until
+the CLI slice replaces it. `SiteIconFetcher.AllowPrivateHosts`
+is exported where Go kept the field private, because test
+files cannot set a private field of a shape; it is a test
+seam and is named as one. Race detection: as recorded for
+the watcher slice, there is no equivalent; the parallel
+build pool and the governor are proven behaviorally by their
+ported cases, and a release candidate still needs the
+owner's explicit risk acceptance on that point.
+
+**Consumer proof.** The beta gained `create` (template and
+name/type flag forms), `build` (`-p`, `--target`, `--debug`,
+`--guardian`, `--parallel`; keystore password by masked
+asterisk prompt or `--password`, never echoed or logged) and
+`device --list`. With a JDK 21 present, `tools --setup`
+provisioned the pinned tools, the beta created a `simple`
+template project and release-built it: APK signed (v2+v3
+verified), badging `com.developer.proofapp` 1.0.0, and the
+manifest shows only unreadable component names (guard
+provider, app component factory and activity all obfuscated).
+A `webLab` project release-built the same way. The APK was
+then tampered with and re-signed under a different key: the
+certificate digest differs from the original, which is what
+the embedded guard fingerprint compares at runtime (the
+comparison itself is covered by the ported hardening cases;
+no Android runtime was available here to watch it fire).
+Cross-builds: linux/amd64 36,662,900 bytes, android/arm64
+36,736,035, windows/amd64 138,786,816 (the embedded Windows
+compiler set). The android/arm64 binary ran on the owner's
+Termux over SSH: version banner, environment detected as
+termux, and `device --list` showed his known device; the
+proof binary was removed afterwards and no project of his
+was touched.
 
 ### Accumulated reading
 
