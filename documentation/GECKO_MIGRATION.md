@@ -111,7 +111,7 @@ A fresh clone of tamk therefore only needs a current Gecko install.
 | `os/exec` | 39 calls, 16 files; heart of the build pipeline | Standard library; viable, but the build pipeline migrates late and needs device proof. |
 | `archive/zip` | 8 files | Standard library; viable with the build slice. |
 | HTTP server/client | 2 servers (dev/HMR, install page), 3 clients | Standard library; viable. WebSocket handler needs `gorilla/websocket` via `gpm` (unblocked) or a rewrite. |
-| Concurrency | 15 goroutines, 19 channels, 12 selects | Gecko supports `go`/channels/`select`; prove with `pkg/progress` + `pkg/watcher`. |
+| Concurrency | 15 goroutines, 19 channels, 12 selects | Gecko supports `go`/channels/`select`; proven in slice 6 (`pkg/progress` animation goroutine + concurrent logger/spinner hammer cases, including a real pseudo-terminal); `pkg/watcher` remains. |
 | `context.Context` | 208 signatures, 44 files | Standard library; mechanical. |
 | Terminal | only through `x/term` | Detection/size migrated in slice 2; masked password prompt is the sensitive part and stays with the CLI slice. |
 | Platform split | build tags only for Windows (`internal/tools`); 37 `runtime.GOOS/GOARCH` checks | `GKOS`/`GKARCH` cross-build proven for android/arm64 in slice 1; Windows embed set needs its own proof. |
@@ -130,7 +130,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 3 | `pkg/errors` + `internal/domain/entity` + `internal/domain/repository` | done | Errors/entities as shapes and sentinels; the 4 repository contracts redesigned as base classes (below); 37 new Gecko tests, 52 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-cache install/build/test proven. |
 | 4 | `assets` + `internal/bundled` (embed proof) | done | Logo, 96 templates, install pages and catalog embedded for real; embed proven per asset class up to the 101,785,972-byte Windows set; 17 new Gecko tests, 69 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. |
 | 5 | `internal/config` | done | Environment detection, state paths, home/temp resolution; 23 new Gecko tests, 92 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `version` command consumes it (environment + state directory). |
-| 6 | `pkg/logger` + `pkg/progress` | next | Terminal + concurrency proof; `x/term` leaf already migrated in slice 2. |
+| 6 | `pkg/logger` + `pkg/progress` | done | Labeled clean lines, color per stream, verbose gating, ASCII spinner with real elapsed time; 24 new Gecko tests, 116 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta entry point consumes the logger (`-V`/`--verbose`); the spinner's consumer is the test suite until the download/tools slices. |
 | 7 | `pkg/download` + `internal/repository` | next | HTTP client, update checks. |
 | 8 | `pkg/watcher` + HMR | next | Needs `fsnotify` + `gorilla/websocket` or rewrites. |
 | 9 | `internal/tools` | next | Tool resolution, Windows embed set, exec. |
@@ -432,9 +432,95 @@ Friction found in slice 5:
   the slice 4 stale-binary lesson.
 
 
+### Slice 6 — logging and progress (`pkg/logger` + `pkg/progress`)
+
+What migrated: both packages whole. The logger keeps the exact
+surface — `Init(verbose)`, `Verbose`, `Debug`/`Info`/`Step`/
+`Success`/`Warn`/`Error` on the same `slog` levels (step 2,
+success 3, between info and warn), the ANSI constants,
+`ColorEnabled` decided by the stream each line actually goes to
+(stderr for log lines, stdout for painted surfaces), never in a
+pipe, `NO_COLOR` or `TERM=dumb`, one labeled line per event with
+no date prefix, attributes as `key=value`, groups skipped, and a
+mutex per line so concurrent callers cannot interleave half a
+line. The `slog.Handler` contract is satisfied by exported
+methods on a data shape; no redesign was needed. Terminal
+questions go through the slice 2 `terminal` leaf instead of
+reaching for `x/term` again.
+
+The spinner keeps its honesty rules: ASCII frames (`| / - \`,
+never braille), real elapsed time (`0s`, `1m05s`, `1h02m`), a
+percentage only from measured bytes (`BytesDetail` with a known
+total, capped at 100%), plain start/finish lines with zero escape
+codes in a pipe, in-place animation only on a real terminal with
+the line truncated to the terminal width instead of wrapping,
+`SetDetail` safe from parallel workers, and `Done`/`Fail`/`Stop`
+joining the animation goroutine so nothing writes after the
+finish line. `Run`, `RunBytes` and `WrapText` moved with the same
+behavior, including the width clamp and whole-word wrapping.
+
+The consumer in the beta is real for the logger: the entry point
+initializes it before anything can fail, `-V`/`--verbose` works
+anywhere on the command line as in the official CLI, errors from
+`validate`/`qr`/unknown commands are labeled `[ERROR]` lines,
+and configuration detail appears only as `[DEBUG]` behind
+verbose. Proven on the built binary: pipe output carries zero
+ANSI bytes, a pseudo-terminal gets color, `NO_COLOR` and
+`TERM=dumb` suppress it even on a terminal, exit codes unchanged.
+The spinner has no honest consumer in the beta yet — nothing in
+the migrated surface waits on slow work — so its consumer is the
+test suite until the download/tools slices, named here instead
+of hidden behind a fake loading command; it is therefore not
+linked into the beta binary yet.
+
+| Measure | Go | Gecko | Reading |
+| --- | ---: | ---: | --- |
+| Production lines (`pkg/logger` 193 + `pkg/progress` 322) | 515 | 598 | Gecko is ~16% longer: explicit `export` on every public name (the logger alone exports 31), the output rules documented where they live, and the stop-channel value type the language requires (below). The logic itself is at parity; both packages are the same shape as the originals. |
+| Test lines / cases | 186 lines, 9 test functions | 558 lines, 24 cases | Every Go case ported (labels, color matrix, verbose reflection, pipe lines, finish-once, elapsed table, honest percentage, word wrapping), plus coverage that did not exist: exact line format for all six levels, debug gating, attribute/group rendering, level values, concurrent whole lines (8 workers × 50), `FormatBytes` at every scale, `Run`/`RunBytes` success and failure, truncation, concurrent detail/finish hammering, and the animated path on a real pseudo-terminal — frames, measured 50% detail, and no writes after `Done` returns. The pseudo-terminal case skips where `/dev/ptmx` does not exist instead of pretending a pipe is a terminal. |
+| Dependencies | 0 new | 0 new | Standard library plus the already-declared `x/term`, now reached only through the `terminal` leaf. |
+| Binary size (beta, linux/amd64) | not measured (no Go toolchain here) | 3,739,447 bytes warm build; 3,739,222 cold | Slice 5 beta was 3,458,101 bytes; the +281,346 bytes are the logger and `log/slog` linked into the entry point. The spinner is not in the binary yet (no consumer), so its cost lands with the download slice. |
+| Cold / warm build (beta, linux/amd64) | not measured | 24.92 s cold (fresh `GKCACHE`), 3.88 s warm | Same method, one sample each. Cross builds in the same run, warm cache: windows/amd64 4,186,624 bytes in 4.37 s, android/arm64 3,944,734 bytes in 3.54 s. |
+| Test run | not measured | 116 cases, 9.73–11.20 s wall warm across two runs | Compilation dominates; the 24 new cases themselves run in about 0.8 s, most of it the pseudo-terminal case's real sleeps. |
+
+What this slice loses, honestly: the race detector. Go proves
+concurrent code with `go test -race`; `gecko test` has no
+equivalent flag yet, so the concurrency proof here is behavioral
+— hammer cases that would interleave, deadlock or leak a writer
+if the locking were wrong, plus the pseudo-terminal case proving
+the animation goroutine is joined — not detector-grade. Until
+the toolchain grows a race mode, the official Go release remains
+the only line where this code is race-checked, and the watcher
+slice (slice 8) should re-ask the question. Nothing else was
+lost: labels, levels, colors, frames, elapsed and percentage
+rules are byte-for-byte the Go behavior, asserted exactly.
+
+Friction found in slice 6:
+
+- `chan struct{}` does not exist: `struct` is not Gecko syntax
+  anywhere, including the empty stop-channel value. The spinner
+  declares an empty shape (`interface StopSignal {}`) and closes
+  `chan StopSignal`; same semantics, one extra declaration.
+- A field and a function that differ only by the case of the
+  first letter collide in one package: the spinner's `start`
+  field against `Start`, its `done` field against `Done`, and
+  the handler's `level` field against the `Level` type. Fields
+  were renamed (`startedAt`, `finished`, `threshold`) — arguably
+  clearer names, but the rule is invisible until it fires.
+- Duplicate import names again: the two test files alias 9 imports
+  between them (`testSync`, `testStrings`, `testTime`, `testOs`,
+  `testSlog`, ...). Same workaround, same pending toolchain fix,
+  now counted per slice: 8 in slice 5's package, 9 here.
+- No toolchain change was needed; binaries were rebuilt from the
+  Gecko `master` before measuring, per the slice 4 lesson.
+
+
 ### Accumulated reading
 
-**What improved.** Test ergonomics (same cases, ~half the lines
+**What improved.** The output surface survived migration intact
+— clean labeled lines, color only on a real terminal, verbose
+gating, an honest spinner — and is now asserted exactly,
+including on a real pseudo-terminal, where the Go line had no
+animated-path test at all. Test ergonomics (same cases, ~half the lines
 in slice 1; later slices spend the saving on coverage Go never
 had), a configuration package whose security rules — refused
 roots, `0700` owned temp directories with a write probe, no
@@ -476,7 +562,10 @@ completeness (details and cover in the slice 3 section).
 `tools.ToolManager` is the remaining one. Build-time version
 stamping (`-ldflags -X`) has no proven Gecko equivalent yet
 (slice 5); the release slice owns it.
-`go:embed` needed no equivalent invented: the same directive
+The race detector has no Gecko equivalent yet (slice 6):
+concurrency is proven behaviorally, and the official Go release
+remains the only race-checked line until the toolchain grows a
+race mode. `go:embed` needed no equivalent invented: the same directive
 works in `.gk` and is proven byte-identical up to the
 101,785,972-byte Windows set (slice 4); what remains is
 per-OS conditional embed for that set and its warm-build

@@ -3,6 +3,7 @@ package main
 import os from "os"
 import { Logo } from "tamk/assets"
 import config from "tamk/config"
+import logger from "tamk/logger"
 import { PrintTerminal } from "tamk/qrcode"
 import { NewPackageName, NewProjectName, ParseVersion } from "tamk/valueobject"
 
@@ -29,15 +30,17 @@ func printHelp() {
   printBanner()
   println("")
   println("Usage:")
-  println("  tamk-beta version")
+  println("  tamk-beta [-V|--verbose] version")
   println("  tamk-beta validate <project-name> <package-name> <version>")
   println("  tamk-beta qr <url>")
   println("")
   println("Migrated so far: domain value objects (project name, package")
   println("name and version validation), the install QR code renderer,")
   println("shared errors, domain entities, repository contracts, the")
-  println("embedded assets (logo, templates, pages and catalog), and")
-  println("configuration (environment and state paths).")
+  println("embedded assets (logo, templates, pages and catalog),")
+  println("configuration (environment and state paths), and the logger")
+  println("and progress spinner (clean labeled lines; detail only")
+  println("behind -V/--verbose, color only on a real terminal).")
   println("Everything else still lives in the official Go release.")
 }
 
@@ -48,17 +51,17 @@ func validate(args: []string): int {
   }
   var project, projectErr = NewProjectName(args[0])
   if (projectErr != null) {
-    println(os.Stderr, `invalid project name: ${projectErr}`)
+    logger.Error(`invalid project name: ${projectErr}`)
     return 1
   }
   var pkg, pkgErr = NewPackageName(args[1])
   if (pkgErr != null) {
-    println(os.Stderr, `invalid package name: ${pkgErr}`)
+    logger.Error(`invalid package name: ${pkgErr}`)
     return 1
   }
   var parsed, versionErr = ParseVersion(args[2])
   if (versionErr != null) {
-    println(os.Stderr, `invalid version: ${versionErr}`)
+    logger.Error(`invalid version: ${versionErr}`)
     return 1
   }
   println(`project: ${project.String()}`)
@@ -78,15 +81,28 @@ func qr(args: []string): int {
   println("to download and install the app.")
   var err = PrintTerminal(args[0])
   if (err != null) {
-    println(os.Stderr, `The QR code could not be shown; open the URL above on your phone`)
-    println(os.Stderr, `QR code display failed: ${err}`)
+    logger.Error("The QR code could not be shown; open the URL above on your phone")
+    logger.Debug("QR code display failed", "error", `${err}`)
     return 1
   }
   return 0
 }
 
 func main() {
-  var args = os.Args[1:]
+  // -V/--verbose may appear anywhere, as in the official CLI; the
+  // rest are the command and its arguments. The logger is
+  // initialized before anything can fail, so every error line is
+  // labeled and clean, with detail only behind verbose.
+  var verbose = false
+  var args: []string
+  for (arg of os.Args[1:]) {
+    if (arg == "-V" || arg == "--verbose") {
+      verbose = true
+    } else {
+      args = append(args, arg)
+    }
+  }
+  logger.Init(verbose)
   if (len(args) == 0) {
     printHelp()
     return
@@ -97,6 +113,9 @@ func main() {
       var cfg = config.New()
       println(`Environment: ${cfg.Env}`)
       println(`TAMK Home: ${config.DisplayPath(cfg.TAMKHome)}`)
+      // Backstage detail stays behind -V/--verbose, as in the
+      // official release; the lines above are the clean surface.
+      logger.Debug("configuration resolved", "environment", `${cfg.Env}`, "home", cfg.TAMKHome)
     }
     case "help": {
       printHelp()
@@ -108,7 +127,7 @@ func main() {
       os.Exit(qr(args[1:]))
     }
     default {
-      println(os.Stderr, `unknown command ${quote(args[0])}: run 'tamk-beta help'`)
+      logger.Error(`unknown command ${quote(args[0])}: run 'tamk-beta help'`)
       os.Exit(2)
     }
   }
