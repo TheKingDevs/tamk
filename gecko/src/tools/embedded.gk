@@ -1,0 +1,515 @@
+//go:build windows
+package tools
+
+import embeddedZip from "archive/zip"
+import embeddedBytes from "bytes"
+import embeddedContext from "context"
+import embeddedEmbed from "embed"
+import embeddedIo from "io"
+import embeddedOs from "os"
+import embeddedFilepath from "path/filepath"
+import embeddedStrings from "strings"
+import embeddedConfig from "tamk/config"
+import embeddedDownload from "tamk/download"
+import embeddedProgress from "tamk/progress"
+
+// The Windows tool set, embedded only into Windows builds: the
+// build tag on this file is what keeps its ~102 MB out of the
+// Termux, Linux and macOS binaries, which download their
+// pinned tools instead (see download_system.gk).
+
+// The embed import is named (not blank) because sdk_embed.gk
+// already carries the package's blank embed import; this
+// declaration is what keeps the named import used.
+var embeddedAssets: embeddedEmbed.FS
+
+//go:embed binaries/windows/apksigner.jar
+var apksignerJar: []byte
+
+//go:embed binaries/windows/d8.jar
+var d8Jar: []byte
+
+//go:embed binaries/windows/kotlinc.zip
+var kotlinZip: []byte
+
+// Download URLs for tools not embedded in the binary.
+const aapt2DownloadURL = "https://dl.google.com/android/maven2/com/android/tools/build/aapt2/8.4.1/aapt2-8.4.1-windows.zip"
+
+const zipalignDownloadURL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+
+const embeddedBundletoolDownloadURL = "https://github.com/google/bundletool/releases/download/" + PinnedBundletoolVersion + "/bundletool-all-" + PinnedBundletoolVersion + ".jar"
+
+const bundletoolDownloadFile = "bundletool.jar"
+
+// EmbeddedState is everything the embedded tool manager
+// carries.
+interface EmbeddedState {
+  cfg: Config
+  cache: *CachedTool
+  toolsDir: string
+}
+
+// EmbeddedToolManager extracts and caches embedded tools.
+class EmbeddedToolManager extends ToolManager {
+  state: *EmbeddedState
+
+  constructor(cfg: Config) {
+    super()
+    this.state = &EmbeddedState{cfg: cfg, cache: newCachedTool(), toolsDir: cfg.ToolsDir}
+  }
+
+  Setup(): error {
+    return this.state.setup()
+  }
+
+  IsSetup(): bool {
+    return this.state.isSetup()
+  }
+
+  AAPT2(ctx: embeddedContext.Context): (string, error) {
+    return this.state.aapt2()
+  }
+
+  ApkSigner(ctx: embeddedContext.Context): (string, error) {
+    return this.state.apkSigner()
+  }
+
+  Zipalign(ctx: embeddedContext.Context): (string, error) {
+    return this.state.zipalign()
+  }
+
+  D8(ctx: embeddedContext.Context): (string, error) {
+    return this.state.d8()
+  }
+
+  R8(ctx: embeddedContext.Context): (string, error) {
+    return this.state.r8()
+  }
+
+  KotlinCompiler(ctx: embeddedContext.Context): (string, error) {
+    return this.state.kotlinCompiler()
+  }
+
+  Bundletool(ctx: embeddedContext.Context): (string, error) {
+    return this.state.bundletool()
+  }
+
+  Keytool(ctx: embeddedContext.Context): (string, error) {
+    return ResolveKeytool(this.state.toolsDir)
+  }
+
+  Java(ctx: embeddedContext.Context): (string, error) {
+    return ResolveJava(this.state.toolsDir)
+  }
+
+  SDKJar(): (string, error) {
+    return resolveSDKJar(this.state.cfg, this.state.toolsDir, (): error => {
+        return this.state.setup()
+      })
+  }
+
+  ToolsDir(): string {
+    return this.state.toolsDir
+  }
+
+  // DownloadMissingTools on Windows is Setup: the embedded
+  // manager already downloads/extracts every tool it manages,
+  // and the JDK is the only prerequisite it cannot provide.
+  DownloadMissingTools(ctx: embeddedContext.Context, names: []string): error {
+    return this.state.setup()
+  }
+}
+
+func embeddedManagerFor(cfg: Config): *ToolManager {
+  return new EmbeddedToolManager(cfg)
+}
+
+func (m: *EmbeddedState) setup(): error {
+  // Even an already-set-up installation may still carry the
+  // duplicate platform jar setup used to download; migrating it
+  // away is part of setup, not a reason to re-provision.
+  migrateLegacyAndroidJar(m.cfg, m.toolsDir)
+  if (m.isSetup()) {
+    if (userSDKJarExists(m.cfg, m.toolsDir)) {
+      return null
+    }
+    // Repair a managed platform jar deleted by hand without
+    // re-downloading every other tool.
+    return ensureCanonicalAndroidJar(m.toolsDir)
+  }
+  var mkdirErr = embeddedOs.MkdirAll(m.toolsDir, 0o755)
+  if (mkdirErr != null) {
+    return error("create tools dir", mkdirErr)
+  }
+  // Download and extract aapt2.exe
+  var aapt2Err = m.downloadAAPT2()
+  if (aapt2Err != null) {
+    return error("download aapt2", aapt2Err)
+  }
+  // Extract apksigner.jar
+  var apksignerPath = embeddedFilepath.Join(m.toolsDir, "apksigner.jar")
+  var signerErr = embeddedOs.WriteFile(apksignerPath, apksignerJar, 0o644)
+  if (signerErr != null) {
+    return error("extract apksigner", signerErr)
+  }
+  // Download and extract zipalign.exe
+  var zipalignErr = m.downloadZipalign()
+  if (zipalignErr != null) {
+    return error("download zipalign", zipalignErr)
+  }
+  // Extract d8.jar
+  var d8Path = embeddedFilepath.Join(m.toolsDir, "d8.jar")
+  var d8Err = embeddedOs.WriteFile(d8Path, d8Jar, 0o644)
+  if (d8Err != null) {
+    return error("extract d8", d8Err)
+  }
+  // Extract kotlinc.zip
+  var kotlinErr = m.extractZip(kotlinZip, toolKotlinc)
+  if (kotlinErr != null) {
+    return error("extract kotlinc", kotlinErr)
+  }
+  // Extract android.jar to its one managed home, unless the
+  // user pointed at their own jar — then that file is the one
+  // source and no managed copy is created beside it. The
+  // version marker is still written last, below, so a setup
+  // that fails partway is not mistaken for a complete one.
+  if (!userSDKJarExists(m.cfg, m.toolsDir)) {
+    var jarErr = writeCanonicalAndroidJar(m.toolsDir)
+    if (jarErr != null) {
+      return jarErr
+    }
+  }
+  // Write version marker
+  var versionErr = writeVersion(m.toolsDir, embeddedConfig.DisplayVersion())
+  if (versionErr != null) {
+    return error("write version", versionErr)
+  }
+  return null
+}
+
+func (m: *EmbeddedState) downloadAAPT2(): error {
+  var aapt2Path = embeddedFilepath.Join(m.toolsDir, "aapt2.exe")
+  var _, statErr = embeddedOs.Stat(aapt2Path)
+  if (statErr == null) {
+    return null
+  }
+  var data, err = downloadFile("build tools", aapt2DownloadURL)
+  if (err != null) {
+    return error("failed to download aapt2", err)
+  }
+  var zipReader, zipErr = embeddedZip.NewReader(embeddedBytes.NewReader(data), int64(len(data)))
+  if (zipErr != null) {
+    return error("open aapt2 zip", zipErr)
+  }
+  for (entry of zipReader.File) {
+    if (embeddedStrings.HasSuffix(entry.Name, "aapt2.exe")) {
+      var rc, openErr = entry.Open()
+      if (openErr != null) {
+        return openErr
+      }
+      defer rc.Close()
+      var out, createErr = embeddedOs.OpenFile(aapt2Path, embeddedOs.O_CREATE | embeddedOs.O_WRONLY | embeddedOs.O_TRUNC, 0o755)
+      if (createErr != null) {
+        return createErr
+      }
+      defer out.Close()
+      var _, copyErr = embeddedIo.Copy(out, embeddedIo.LimitReader(rc, 256 << 20))
+      return copyErr
+    }
+  }
+  return error("aapt2.exe not found in downloaded zip")
+}
+
+func (m: *EmbeddedState) downloadZipalign(): error {
+  var zipalignPath = embeddedFilepath.Join(m.toolsDir, "zipalign.exe")
+  var _, statErr = embeddedOs.Stat(zipalignPath)
+  if (statErr == null) {
+    return null
+  }
+  var data, err = downloadFile("build tools", zipalignDownloadURL)
+  if (err != null) {
+    return error("failed to download zipalign", err)
+  }
+  var zipReader, zipErr = embeddedZip.NewReader(embeddedBytes.NewReader(data), int64(len(data)))
+  if (zipErr != null) {
+    return error("open platform-tools zip", zipErr)
+  }
+  for (entry of zipReader.File) {
+    if (embeddedStrings.HasSuffix(entry.Name, "zipalign.exe")) {
+      var rc, openErr = entry.Open()
+      if (openErr != null) {
+        return openErr
+      }
+      defer rc.Close()
+      var out, createErr = embeddedOs.OpenFile(zipalignPath, embeddedOs.O_CREATE | embeddedOs.O_WRONLY | embeddedOs.O_TRUNC, 0o755)
+      if (createErr != null) {
+        return createErr
+      }
+      defer out.Close()
+      var _, copyErr = embeddedIo.Copy(out, embeddedIo.LimitReader(rc, 256 << 20))
+      return copyErr
+    }
+  }
+  return error("zipalign.exe not found in downloaded zip")
+}
+
+func downloadFile(label: string, url: string): ([]byte, error) {
+  var data: []byte
+  var err = embeddedProgress.Run(embeddedOs.Stderr, `Downloading ${label}`, (): error => {
+      var fetched, fetchErr = embeddedDownload.Fetch(embeddedContext.Background(), url, 256 << 20)
+      data = fetched
+      return fetchErr
+    })
+  return data, err
+}
+
+func (m: *EmbeddedState) bundletool(): (string, error) {
+  var cached, ok = m.cache.Get(toolBundletool)
+  if (ok) {
+    return cached, null
+  }
+  if (!m.isSetup()) {
+    var setupErr = m.setup()
+    if (setupErr != null) {
+      return "", setupErr
+    }
+  }
+  var jarPath = embeddedFilepath.Join(m.toolsDir, bundletoolDownloadFile)
+  var _, statErr = embeddedOs.Stat(jarPath)
+  if (embeddedOs.IsNotExist(statErr)) {
+    var downloadErr = m.downloadBundletool()
+    if (downloadErr != null) {
+      return "", error("failed to download bundletool", downloadErr)
+    }
+  }
+  var javaPath, javaErr = ResolveJava(m.toolsDir)
+  if (javaErr != null) {
+    return "", error("bundletool requires Java", javaErr)
+  }
+  var path = `${javaPath} -jar ${jarPath}`
+  m.cache.Set(toolBundletool, path)
+  return path, null
+}
+
+func (m: *EmbeddedState) downloadBundletool(): error {
+  var jarPath = embeddedFilepath.Join(m.toolsDir, bundletoolDownloadFile)
+  var _, statErr = embeddedOs.Stat(jarPath)
+  if (statErr == null) {
+    return null
+  }
+  var data, err = downloadFile("app bundle support", embeddedBundletoolDownloadURL)
+  if (err != null) {
+    return error("failed to download bundletool", err)
+  }
+  return embeddedOs.WriteFile(jarPath, data, 0o644)
+}
+
+func (m: *EmbeddedState) isSetup(): bool {
+  return readVersion(m.toolsDir) == embeddedConfig.DisplayVersion()
+}
+
+func (m: *EmbeddedState) extractZip(data: []byte, targetDir: string): error {
+  var dir = embeddedFilepath.Join(m.toolsDir, targetDir)
+  var info, statErr = embeddedOs.Stat(dir)
+  if (statErr == null && info.IsDir()) {
+    return null
+  }
+  var zipReader, err = embeddedZip.NewReader(embeddedBytes.NewReader(data), int64(len(data)))
+  if (err != null) {
+    return error("open zip", err)
+  }
+  var cleanDir = embeddedFilepath.Clean(dir)
+  var total: int64 = 0
+  for (entry of zipReader.File) {
+    var fpath = embeddedFilepath.Join(dir, entry.Name)
+    // Zip-slip guard: entries must stay inside the target
+    // directory, and symlinks/special files are never
+    // materialized.
+    if (fpath != cleanDir && !embeddedStrings.HasPrefix(fpath, cleanDir + string(embeddedOs.PathSeparator))) {
+      return error(`zip entry ${quote(entry.Name)} escapes target directory`)
+    }
+    if (entry.Mode() & embeddedOs.ModeSymlink != 0) {
+      continue
+    }
+    if (entry.FileInfo().IsDir()) {
+      var mkdirErr = embeddedOs.MkdirAll(fpath, 0o755)
+      if (mkdirErr != null) {
+        return mkdirErr
+      }
+      continue
+    }
+    var parentErr = embeddedOs.MkdirAll(embeddedFilepath.Dir(fpath), 0o755)
+    if (parentErr != null) {
+      return parentErr
+    }
+    var mode: embeddedOs.FileMode = 0o644
+    if (entry.Mode() & 0o111 != 0) {
+      mode = 0o755
+    }
+    var outFile, openErr = embeddedOs.OpenFile(fpath, embeddedOs.O_CREATE | embeddedOs.O_WRONLY | embeddedOs.O_TRUNC, mode)
+    if (openErr != null) {
+      return openErr
+    }
+    var rc, entryErr = entry.Open()
+    if (entryErr != null) {
+      outFile.Close()
+      return entryErr
+    }
+    var written, copyErr = embeddedIo.Copy(outFile, embeddedIo.LimitReader(rc, 1 << 30))
+    rc.Close()
+    var closeErr = outFile.Close()
+    if (copyErr != null) {
+      return copyErr
+    }
+    if (closeErr != null) {
+      return closeErr
+    }
+    total += written
+    if (total > 2 << 30) {
+      return error("extracted zip exceeds size limit")
+    }
+  }
+  return null
+}
+
+func (m: *EmbeddedState) aapt2(): (string, error) {
+  var cached, ok = m.cache.Get(toolAAPT2)
+  if (ok) {
+    return cached, null
+  }
+  if (!m.isSetup()) {
+    var setupErr = m.setup()
+    if (setupErr != null) {
+      return "", setupErr
+    }
+  }
+  var path = embeddedFilepath.Join(m.toolsDir, "aapt2.exe")
+  var _, statErr = embeddedOs.Stat(path)
+  if (statErr != null) {
+    return "", error("aapt2 not found", statErr)
+  }
+  m.cache.Set(toolAAPT2, path)
+  return path, null
+}
+
+func (m: *EmbeddedState) apkSigner(): (string, error) {
+  var cached, ok = m.cache.Get(toolApkSigner)
+  if (ok) {
+    return cached, null
+  }
+  if (!m.isSetup()) {
+    var setupErr = m.setup()
+    if (setupErr != null) {
+      return "", setupErr
+    }
+  }
+  var jarPath = embeddedFilepath.Join(m.toolsDir, "apksigner.jar")
+  var _, statErr = embeddedOs.Stat(jarPath)
+  if (statErr != null) {
+    return "", error("apksigner not found", statErr)
+  }
+  var javaPath, javaErr = ResolveJava(m.toolsDir)
+  if (javaErr != null) {
+    return "", error("apksigner requires Java", javaErr)
+  }
+  var path = `${javaPath} -jar ${jarPath}`
+  m.cache.Set(toolApkSigner, path)
+  return path, null
+}
+
+func (m: *EmbeddedState) zipalign(): (string, error) {
+  var cached, ok = m.cache.Get(toolZipalign)
+  if (ok) {
+    return cached, null
+  }
+  if (!m.isSetup()) {
+    var setupErr = m.setup()
+    if (setupErr != null) {
+      return "", setupErr
+    }
+  }
+  var path = embeddedFilepath.Join(m.toolsDir, "zipalign.exe")
+  var _, statErr = embeddedOs.Stat(path)
+  if (statErr != null) {
+    return "", error("zipalign not found", statErr)
+  }
+  m.cache.Set(toolZipalign, path)
+  return path, null
+}
+
+func (m: *EmbeddedState) d8(): (string, error) {
+  var cached, ok = m.cache.Get(toolD8)
+  if (ok) {
+    return cached, null
+  }
+  if (!m.isSetup()) {
+    var setupErr = m.setup()
+    if (setupErr != null) {
+      return "", setupErr
+    }
+  }
+  var jarPath = embeddedFilepath.Join(m.toolsDir, "d8.jar")
+  var _, statErr = embeddedOs.Stat(jarPath)
+  if (statErr != null) {
+    return "", error("d8 not found", statErr)
+  }
+  var javaPath, javaErr = ResolveJava(m.toolsDir)
+  if (javaErr != null) {
+    return "", error("d8 requires Java", javaErr)
+  }
+  var path = `${javaPath} -jar ${jarPath}`
+  m.cache.Set(toolD8, path)
+  return path, null
+}
+
+func (m: *EmbeddedState) r8(): (string, error) {
+  var cached, ok = m.cache.Get(toolR8)
+  if (ok) {
+    return cached, null
+  }
+  if (!m.isSetup()) {
+    var setupErr = m.setup()
+    if (setupErr != null) {
+      return "", setupErr
+    }
+  }
+  var javaPath, javaErr = ResolveJava(m.toolsDir)
+  if (javaErr != null) {
+    return "", error("R8 requires Java", javaErr)
+  }
+  // R8 ships inside the embedded d8.jar; its manifest main
+  // class is D8, so R8 is launched by class name through -cp.
+  var d8JarPath = embeddedFilepath.Join(m.toolsDir, "d8.jar")
+  var _, statErr = embeddedOs.Stat(d8JarPath)
+  if (statErr != null) {
+    return "", error("d8.jar not found for R8", statErr)
+  }
+  var path = `${javaPath} -cp ${d8JarPath} com.android.tools.r8.R8`
+  m.cache.Set(toolR8, path)
+  return path, null
+}
+
+func (m: *EmbeddedState) kotlinCompiler(): (string, error) {
+  var cached, ok = m.cache.Get(toolKotlinc)
+  if (ok) {
+    return cached, null
+  }
+  if (!m.isSetup()) {
+    var setupErr = m.setup()
+    if (setupErr != null) {
+      return "", setupErr
+    }
+  }
+  var candidates = []string{
+    embeddedFilepath.Join(m.toolsDir, toolKotlinc, "bin", "kotlinc.bat"),
+    embeddedFilepath.Join(m.toolsDir, toolKotlinc, "bin", "kotlinc.exe"),
+  }
+  for (candidate of candidates) {
+    var _, statErr = embeddedOs.Stat(candidate)
+    if (statErr == null) {
+      m.cache.Set(toolKotlinc, candidate)
+      return candidate, null
+    }
+  }
+  return "", error("kotlinc not found")
+}

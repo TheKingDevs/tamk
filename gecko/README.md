@@ -99,6 +99,23 @@
   replaced, never followed. The beta `project` command reads a
   `tamk.config` through it; the build and template repositories'
   consumers are the test suite until the use-case slice.
+- `src/tools/` — the build-tools layer (`internal/tools/` in
+  Go), whole: the one tool catalog, JDK resolution (PATH, then
+  `JAVA_HOME`, then the Termux JVM tree, then the managed copy,
+  then desktop locations), pinned managed copies winning over
+  PATH with Termux shebang repair, minimum-version probes, the
+  single embedded Android platform extracted to
+  `~/.tamk/tools/<os>/android.jar` with the legacy duplicate
+  migrated only on a SHA-256 match, and per-OS managers behind
+  the `ToolManager` base class (system manager off Windows,
+  embedded manager on Windows, each stubbed on the other side).
+  The Android platform (21,500,314 bytes) is embedded in every
+  build; the Windows set (101,785,972 bytes) is embedded only
+  in the Windows build through a build-tagged file, proven by
+  the cross-build sizes. Its consumer in the beta is the
+  `tools` command below. Devices/adb and the per-RAM Java heap
+  do not live in this package in either line; they stay with
+  the use-case slice.
 - `src/main.gk` — the beta entry point. It announces the
   experimental status in `version` and `help`, and exposes the
   migrated pieces as real commands:
@@ -109,7 +126,15 @@ tamk-beta validate <project-name> <package-name> <version>
 tamk-beta qr <url>
 tamk-beta download <https-url> <destination>
 tamk-beta project <project-directory>
+tamk-beta dev <assets-directory> [--no-ws]
+tamk-beta tools [--setup]
 ```
+
+`tools` is the build-tools preflight: every catalog tool
+resolved the way a build resolves it, the embedded Android
+platform extracted to its one managed home, missing tools named
+with how to get them; `--setup` provisions the pinned copies
+and only reports ready when every tool actually runs.
 
 Everything else — project creation, builds, devices, logs — still
 lives only in the official Go release.

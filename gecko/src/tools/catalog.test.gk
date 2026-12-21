@@ -1,0 +1,86 @@
+package tools
+
+import catalogTestOs from "os"
+import catalogTestFilepath from "path/filepath"
+import catalogTestStrings from "strings"
+import { describe as catalogDescribe, expect as catalogExpect, it as catalogIt } from "gecko/test"
+
+func missingOf(names: ...string): []MissingTool {
+  var missing: []MissingTool
+  for (name of names) {
+    var tool, _ = CatalogTool(name)
+    missing = append(missing, MissingTool{BuildTool: tool})
+  }
+  return missing
+}
+
+func TestCatalog() {
+  catalogDescribe("catalog", () => {
+      // zipalign has no Termux package of its own: it ships in
+      // the aapt package, while aapt2 is its own subpackage.
+      // Asking pkg for a "zipalign" package fails the whole
+      // install transaction, so the catalog must never produce
+      // it.
+      catalogIt("maps zipalign to the aapt package", () => {
+          var packages = TermuxPackages(missingOf("keytool", "java", "aapt2", "zipalign", "kotlinc", "d8"))
+          catalogExpect(catalogTestStrings.Join(packages, " ")).toBe(`${TermuxJDKPackage} aapt2 aapt`)
+          for (pkg of packages) {
+            catalogExpect(pkg == "zipalign" || pkg == "kotlin" || pkg == "d8" || pkg == "apksigner").toBe(false)
+          }
+        })
+      // On Termux only the multi-platform jars/scripts are
+      // downloadable; the native tools and the JDK come from
+      // pkg.
+      catalogIt("excludes native tools and the JDK from Termux downloads", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var prefix = catalogTestFilepath.Join(toolsTempDir(), "usr")
+          catalogTestOs.Setenv("PREFIX", prefix)
+          catalogTestOs.Setenv("TERMUX_VERSION", "test")
+          var got = DownloadableNames(missingOf("keytool", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"))
+          catalogExpect(catalogTestStrings.Join(got, " ")).toBe("kotlinc apksigner d8 r8 bundletool")
+        })
+      // The missing-tools error is one short block: names once,
+      // the exact pkg command, and the setup download line —
+      // never a repeated per-tool tools-dir path.
+      catalogIt("renders Termux guidance as one short block", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var prefix = catalogTestFilepath.Join(toolsTempDir(), "usr")
+          catalogTestOs.Setenv("PREFIX", prefix)
+          catalogTestOs.Setenv("TERMUX_VERSION", "test")
+          var guidance = MissingGuidance(missingOf("aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8"))
+          var lines = catalogTestStrings.Split(guidance, "\n")
+          catalogExpect(len(lines) <= 3).toBe(true)
+          for (want of []string{
+              "missing build tools: aapt2, zipalign, kotlinc, apksigner, d8, r8",
+              "pkg install -y aapt2 aapt",
+              "tamk setup",
+            }) {
+            catalogExpect(catalogTestStrings.Contains(guidance, want)).toBe(true)
+          }
+          catalogExpect(catalogTestStrings.Contains(guidance, ".tamk")).toBe(false)
+          catalogExpect(catalogTestStrings.Contains(guidance, prefix)).toBe(false)
+          catalogExpect(catalogTestStrings.Contains(guidance, "pkg install -y aapt2 zipalign")).toBe(false)
+        })
+      // On non-amd64 desktop Linux the native tools are not
+      // downloadable either (only the jars are); guidance must
+      // not send the user into a setup loop that can never
+      // provide them.
+      catalogIt("excludes native downloads on linux/arm64 only", () => {
+          var got = downloadableNames(missingOf("aapt2", "zipalign", "kotlinc", "d8"), "linux", "arm64", false)
+          catalogExpect(catalogTestStrings.Join(got, " ")).toBe("kotlinc d8")
+          var amd64 = downloadableNames(missingOf("aapt2", "zipalign", "kotlinc"), "linux", "amd64", false)
+          catalogExpect(catalogTestStrings.Join(amd64, " ")).toBe("aapt2 zipalign kotlinc")
+          var darwin = downloadableNames(missingOf("aapt2", "zipalign"), "darwin", "arm64", false)
+          catalogExpect(catalogTestStrings.Join(darwin, " ")).toBe("aapt2 zipalign")
+        })
+      catalogIt("reports unknown tools and empty guidance honestly", () => {
+          var tool, ok = CatalogTool("nosuchtool")
+          catalogExpect(ok).toBe(false)
+          catalogExpect(tool.Name).toBe("nosuchtool")
+          catalogExpect(MissingGuidance(null)).toBe("")
+          catalogExpect(catalogTestStrings.Join(Names(missingOf("d8", "aapt2")), " ")).toBe("d8 aapt2")
+        })
+    })
+}

@@ -1,0 +1,126 @@
+package tools
+
+import managerTestContext from "context"
+import managerTestOs from "os"
+import managerTestFilepath from "path/filepath"
+import managerTestStrings from "strings"
+import managerTestConfig from "tamk/config"
+import { describe as managerDescribe, expect as managerExpect, it as managerIt } from "gecko/test"
+
+// Shared fixtures for the tools tests. Every case controls the
+// environment signals resolution consults (PATH, JAVA_HOME,
+// PREFIX, TERMUX_VERSION, HOME) and restores them afterwards,
+// like a session started with a cleaned environment.
+func toolsTempDir(): string {
+  var dir, err = managerTestOs.MkdirTemp("", "tamk-tools-test-*")
+  if (err != null) {
+    throw `mkdir temp: ${err}`
+  }
+  return dir
+}
+
+func writeToolsFile(path: string, body: string, mode: managerTestOs.FileMode) {
+  var mkdirErr = managerTestOs.MkdirAll(managerTestFilepath.Dir(path), 0o755)
+  if (mkdirErr != null) {
+    throw `mkdir fixture: ${mkdirErr}`
+  }
+  var writeErr = managerTestOs.WriteFile(path, []byte(body), mode)
+  if (writeErr != null) {
+    throw `write fixture: ${writeErr}`
+  }
+}
+
+func scrubToolsEnv(): map[string]string {
+  var keys = []string{"PATH", "JAVA_HOME", "JAVA_OPTS", "PREFIX", "TERMUX_VERSION", "HOME", "TAMK_HOME"}
+  var saved = map[string]string{}
+  for (key of keys) {
+    saved[key] = managerTestOs.Getenv(key)
+    managerTestOs.Unsetenv(key)
+  }
+  return saved
+}
+
+func restoreToolsEnv(saved: map[string]string) {
+  for (key, value of saved) {
+    if (value == "") {
+      managerTestOs.Unsetenv(key)
+    } else {
+      managerTestOs.Setenv(key, value)
+    }
+  }
+}
+
+func TestNewManager() {
+  managerDescribe("New", () => {
+      // The tool manager must not re-derive a state root:
+      // callers pass the ToolsDir derived from the resolved
+      // TAMKHome, so tools always share the one state
+      // directory with everything else.
+      managerIt("uses the provided tools directory", () => {
+          var dir = managerTestFilepath.Join(toolsTempDir(), "tools")
+          var manager = New(Config{ToolsDir: dir})
+          managerExpect(manager.ToolsDir()).toBe(dir)
+        })
+      managerIt("refuses an empty tools directory", () => {
+          managerExpect(managerTestStrings.Contains(newManagerFailure(), "ToolsDir is required")).toBe(true)
+        })
+      managerIt("wires the configuration through ConfigFor", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var home = toolsTempDir()
+          defer managerTestOs.RemoveAll(home)
+          managerTestOs.Setenv("HOME", home)
+          var cfg = managerTestConfig.New()
+          var wired = ConfigFor(cfg)
+          managerExpect(wired.ToolsDir).toBe(cfg.ToolsDir)
+          managerExpect(wired.DevDir).toBe(cfg.DevDir)
+          managerExpect(wired.SDKPath).toBe(cfg.SDKPath)
+          managerExpect(wired.SDKPathExplicit).toBe(cfg.SDKPathExplicit)
+          managerExpect(wired.DevDirExplicit).toBe(cfg.DevDirExplicit)
+        })
+    })
+  managerDescribe("ToolManager contract", () => {
+      // The base class is the contract: an implementation that
+      // forgets a method fails loudly, naming the method,
+      // instead of silently resolving nothing.
+      managerIt("fails loudly naming the unimplemented method", () => {
+          managerExpect(baseManagerFailure()).toBe("ToolManager.AAPT2 is not implemented")
+        })
+    })
+  managerDescribe("cachedTool", () => {
+      managerIt("stores, returns and clears resolutions", () => {
+          var cache = newCachedTool()
+          var _, ok = cache.Get("aapt2")
+          managerExpect(ok).toBe(false)
+          cache.Set("aapt2", "/tools/aapt2")
+          var path, found = cache.Get("aapt2")
+          managerExpect(found).toBe(true)
+          managerExpect(path).toBe("/tools/aapt2")
+          cache.Clear()
+          var _, afterClear = cache.Get("aapt2")
+          managerExpect(afterClear).toBe(false)
+        })
+    })
+}
+
+// try/catch is a statement, not valid inside the arrow
+// literals the test cases are written as, so the throwing
+// calls live in plain helpers.
+func newManagerFailure(): string {
+  try {
+    New(Config{})
+  } catch (err) {
+    return `${err}`
+  }
+  return ""
+}
+
+func baseManagerFailure(): string {
+  var base = new ToolManager()
+  try {
+    base.AAPT2(managerTestContext.Background())
+  } catch (err) {
+    return `${err}`
+  }
+  return ""
+}

@@ -1,0 +1,134 @@
+package tools
+
+import versionsTestContext from "context"
+import versionsTestOs from "os"
+import versionsTestFilepath from "path/filepath"
+import versionsTestStrings from "strings"
+import { describe as versionsDescribe, expect as versionsExpect, it as versionsIt } from "gecko/test"
+
+interface CompareCase {
+  a: string
+  b: string
+  want: int
+  ok: bool
+}
+
+interface BelowCase {
+  tool: string
+  version: string
+  want: bool
+}
+
+interface ExtractCase {
+  output: string
+  want: string
+}
+
+func TestVersions() {
+  versionsDescribe("CompareVersions", () => {
+      versionsIt("compares numeric cores and refuses unknown", () => {
+          var cases = []CompareCase{
+            CompareCase{a: "2.4.0", b: "2.5.0", want: -1, ok: true},
+            CompareCase{a: "2.5.0", b: "2.5.0", want: 0, ok: true},
+            CompareCase{a: "2.5.1", b: "2.5.0", want: 1, ok: true},
+            CompareCase{a: "2.4.0-release-123", b: "2.5.0", want: -1, ok: true},
+            CompareCase{a: "9.6.0-alpha15", b: "9.2.0", want: 1, ok: true},
+            CompareCase{a: "8.6.2-dev", b: "9.2.0", want: -1, ok: true},
+            CompareCase{a: "2.19-12874835", b: "2.19", want: 0, ok: true},
+            CompareCase{a: "2.20", b: "2.19", want: 1, ok: true},
+            CompareCase{a: "21.0.13", b: "21", want: 1, ok: true},
+            CompareCase{a: "1.8.0", b: "21", want: -1, ok: true},
+            CompareCase{a: "35.0.1", b: "35.0.0", want: 1, ok: true},
+            CompareCase{a: "unknown", b: "2.5.0", want: 0, ok: false},
+            CompareCase{a: "", b: "2.5.0", want: 0, ok: false},
+            CompareCase{a: "2.5.0", b: "unknown", want: 0, ok: false},
+          }
+          for (tc of cases) {
+            var got, ok = CompareVersions(tc.a, tc.b)
+            versionsExpect(got).toBe(tc.want)
+            versionsExpect(ok).toBe(tc.ok)
+          }
+        })
+    })
+  versionsDescribe("BelowMinimum", () => {
+      versionsIt("holds each tool to its floor", () => {
+          // The versions seen on a real device: an older Kotlin
+          // compiler and an R8 without build metadata are below
+          // the floor; an unknown zipalign is not evidence of
+          // old.
+          var cases = []BelowCase{
+            BelowCase{tool: "kotlinc", version: "2.4.0", want: true},
+            BelowCase{tool: "kotlinc", version: PinnedKotlinVersion, want: false},
+            BelowCase{tool: "r8", version: "8.6.2-dev", want: true},
+            BelowCase{tool: "r8", version: "9.2.4", want: false},
+            BelowCase{tool: "d8", version: "9.6.0-alpha15", want: false},
+            BelowCase{tool: "zipalign", version: "unknown", want: false},
+            BelowCase{tool: "zipalign", version: "34.0.0", want: true},
+            BelowCase{tool: "aapt2", version: "2.19-12874835", want: false},
+            BelowCase{tool: "apksigner", version: "0.9", want: false},
+            BelowCase{tool: "java", version: "17.0.1", want: true},
+            BelowCase{tool: "java", version: "21.0.13", want: false},
+            BelowCase{tool: "nosuchtool", version: "0.0.1", want: false},
+          }
+          for (tc of cases) {
+            versionsExpect(BelowMinimum(tc.tool, tc.version)).toBe(tc.want)
+          }
+          var _, known = MinimumVersion("nosuchtool")
+          versionsExpect(known).toBe(false)
+        })
+    })
+  versionsDescribe("ExtractVersion", () => {
+      versionsIt("prefers the version a tool names as its own", () => {
+          var cases = []ExtractCase{
+            // The Termux launcher warning names a native
+            // library's version before the compiler's own; the
+            // compiler's wins.
+            ExtractCase{output: "Failed to load native library:jansi-2.4.0-d02d6718-libjansi.so. osinfo: Linux/arm64\n" +
+              "info: kotlinc-jvm 2.5.0 (JRE 21.0.13.1)\n", want: "2.5.0"},
+            ExtractCase{output: "kotlinc-jvm 2.4.0 (JRE 21)", want: "2.4.0"},
+            ExtractCase{output: "Android Asset Packaging Tool (aapt) 2.19-12874835", want: "2.19-12874835"},
+            ExtractCase{output: "D8 9.2.4-dev", want: "9.2.4-dev"},
+            ExtractCase{output: "R8 9.6.0-alpha15", want: "9.6.0-alpha15"},
+            ExtractCase{output: "0.9", want: "0.9"},
+            ExtractCase{output: "1.18.3", want: "1.18.3"},
+            ExtractCase{output: "openjdk version \"21.0.13.1\" 2026-11-17", want: "21.0.13"},
+            ExtractCase{output: "no version here", want: ""},
+            ExtractCase{output: "", want: ""},
+          }
+          for (tc of cases) {
+            versionsExpect(ExtractVersion(tc.output)).toBe(tc.want)
+          }
+        })
+    })
+  versionsDescribe("probe tuning", () => {
+      // A direct java probe gets the small heap; a heap the
+      // caller already chose, and non-java tools, are left
+      // alone.
+      versionsIt("sizes the probe heap only for bare java", () => {
+          var tuned = probeArgv([]string{"/jdk/bin/java", "-jar", "/tools/d8.jar", "--version"})
+          versionsExpect(versionsTestStrings.Join(tuned, " ")).toBe("/jdk/bin/java -Xmx256m -XX:TieredStopAtLevel=1 -jar /tools/d8.jar --version")
+          var chosen = probeArgv([]string{"/jdk/bin/java", "-Xmx2g", "-jar", "/tools/d8.jar"})
+          versionsExpect(versionsTestStrings.Join(chosen, " ")).toBe("/jdk/bin/java -Xmx2g -jar /tools/d8.jar")
+          var script = probeArgv([]string{"/tools/kotlinc", "-version"})
+          versionsExpect(versionsTestStrings.Join(script, " ")).toBe("/tools/kotlinc -version")
+        })
+      versionsIt("probes a real script and reports unknown honestly", () => {
+          var dir = toolsTempDir()
+          defer versionsTestOs.RemoveAll(dir)
+          var script = versionsTestFilepath.Join(dir, "faketool")
+          writeToolsFile(script, "#!/bin/sh\necho 'faketool version 3.4.5'\n", 0o755)
+          versionsExpect(ProbeVersion(versionsTestContext.Background(), []string{script, "--version"})).toBe("3.4.5")
+          versionsExpect(ProbeVersion(versionsTestContext.Background(), []string{versionsTestFilepath.Join(dir, "missing")})).toBe(unknownVersion)
+          versionsExpect(ProbeVersion(versionsTestContext.Background(), null)).toBe(unknownVersion)
+        })
+      versionsIt("reads the zipalign revision beside the binary", () => {
+          var dir = toolsTempDir()
+          defer versionsTestOs.RemoveAll(dir)
+          var zipalign = versionsTestFilepath.Join(dir, "zipalign")
+          writeToolsFile(zipalign, "fake", 0o755)
+          versionsExpect(ZipalignVersion(zipalign)).toBe(unknownVersion)
+          writeToolsFile(versionsTestFilepath.Join(dir, "source.properties"), "Pkg.Revision=37.0.0\n", 0o644)
+          versionsExpect(ZipalignVersion(zipalign)).toBe(PinnedBuildToolsVersion)
+        })
+    })
+}

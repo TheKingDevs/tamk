@@ -1,0 +1,559 @@
+//go:build !windows
+package tools
+
+import downloadZip from "archive/zip"
+import downloadContext from "context"
+import downloadIo from "io"
+import downloadOs from "os"
+import downloadFilepath from "path/filepath"
+import downloadRuntime from "runtime"
+import downloadStrings from "strings"
+import downloadSync from "sync"
+import downloadTime from "time"
+import downloadConfig from "tamk/config"
+import downloadPath from "tamk/download"
+import downloadLogger from "tamk/logger"
+import downloadProgress from "tamk/progress"
+
+// Pinned build-tool versions downloaded by setup (see
+// versions.gk for the policy). All artifacts come from the
+// official distribution points: Google's Android repository
+// and the Kotlin/bundletool releases.
+const buildToolsVersion = PinnedBuildToolsVersion
+
+const kotlinVersion = PinnedKotlinVersion
+
+const bundletoolVersion = PinnedBundletoolVersion
+
+// Download URLs are vars so tests can point them at a loopback
+// fixture server instead of the network.
+var kotlinDownloadURL = "https://github.com/JetBrains/kotlin/releases/download/v" + kotlinVersion +
+"/kotlin-compiler-" + kotlinVersion + ".zip"
+
+var bundletoolDownloadURL = "https://github.com/google/bundletool/releases/download/" + bundletoolVersion +
+"/bundletool-all-" + bundletoolVersion + ".jar"
+
+// buildToolsDownloadURL overrides the platform URL when set
+// (tests only).
+var buildToolsDownloadURL = ""
+
+// buildToolsArchiveVersion is the version as it appears in the
+// official archive file name: trailing .0 components are
+// dropped (37.0.0 ships as build-tools_r37_linux.zip, 36.1.0 as
+// r36.1, 35.0.1 as r35.0.1). Constructing the name from the
+// full pin 404s for every .0.0 release.
+func buildToolsArchiveVersion(): string {
+  var version = buildToolsVersion
+  while (downloadStrings.HasSuffix(version, ".0")) {
+    version = downloadStrings.TrimSuffix(version, ".0")
+  }
+  return version
+}
+
+// buildToolsPlan decides what the official build-tools archive
+// can provide on this platform. The archive's native binaries
+// (aapt2, zipalign) are desktop Linux x86_64 / macOS builds:
+// they cannot run on Termux (arm64 + bionic) or on non-amd64
+// Linux, so there only the multi-platform jars
+// (lib/apksigner.jar, lib/d8.jar, which also provides r8) are
+// extracted and the native tools must come from the platform
+// package manager. Extracting a binary that cannot execute
+// would be worse than missing: it would look installed and
+// fail mid-build.
+func buildToolsPlan(goos: string, goarch: string, termux: bool): (string, bool, error) {
+  if (buildToolsDownloadURL != "") {
+    return buildToolsDownloadURL, termux || (goos == "linux" && goarch != "amd64"), null
+  }
+  switch (goos) {
+    case "linux", "android": {
+      var url = "https://dl.google.com/android/repository/build-tools_r" + buildToolsArchiveVersion() + "_linux.zip"
+      return url, termux || goarch != "amd64", null
+    }
+    case "darwin": {
+      return "https://dl.google.com/android/repository/build-tools_r" + buildToolsArchiveVersion() + "_macosx.zip", false, null
+    }
+    default {
+      return "", false, error(`automatic tool download is not available on ${goos}: install the Android build tools and the Kotlin compiler and put them on the PATH`)
+    }
+  }
+}
+
+// buildToolsFiles is the subset of the build-tools archive
+// tamk needs; extracting everything would also install
+// LLVM/renderscript (~150 MB).
+var buildToolsFiles = map[string]bool{
+  toolAAPT2: true,
+  toolZipalign: true,
+  toolApkSigner: true,
+  toolD8: true,
+  "dexdump": true,
+  "lib/apksigner.jar": true,
+  "lib/d8.jar": true,
+  "lib64/libc++.so": true,
+  "lib64/libc++.so.1": true,
+  "NOTICE.txt": true,
+  "source.properties": true,
+  "runtime.properties": true,
+}
+
+// buildToolsJarFiles is the jars-only subset extracted where
+// the archive's native binaries cannot run (Termux, non-amd64
+// Linux).
+var buildToolsJarFiles = map[string]bool{
+  "lib/apksigner.jar": true,
+  "lib/d8.jar": true,
+  "NOTICE.txt": true,
+  "source.properties": true,
+  "runtime.properties": true,
+}
+
+// allDownloadableTools is every tool setup tries to provide.
+var allDownloadableTools = []string{toolAAPT2, toolZipalign, toolKotlinc, toolApkSigner, toolD8, toolR8, toolBundletool}
+
+// downloadMissingTools fetches every requested build tool that
+// neither the PATH, the Termux prefix nor the tools directory
+// provides yet, with measured byte progress. Native tools on
+// Termux (aapt2, zipalign) and the JDK are not downloadable
+// here and are left for pkg; the caller re-checks with
+// CheckMissing and guides the user for the rest. It keeps
+// going after a failure so one broken download does not hide
+// the others, and reports all of them. A nil names list means
+// every downloadable tool (the setup path): setup also
+// provisions the pinned copy of a tool whose resolved copy is
+// older than the supported minimum, does not run at all, or is
+// a managed copy reporting a version other than the pin, while
+// a tool at or above the minimum is left alone — no download
+// without need, and the build preflight (explicit names) never
+// probes or downloads over a present tool.
+func (m: *SystemState) downloadMissingTools(ctx: downloadContext.Context, names: []string): error {
+  var provisioning = names == null
+  if (provisioning) {
+    names = allDownloadableTools
+  }
+  var want = map[string]bool{}
+  for (name of DownloadableNames(CheckMissing(ctx, m.asManager(), names))) {
+    want[name] = true
+  }
+  if (provisioning) {
+    for (name of m.toolsNeedingProvision(ctx, names)) {
+      want[name] = true
+    }
+  }
+  if (len(want) == 0) {
+    return null
+  }
+  // Whatever downloads now must win over resolutions and
+  // version probes cached earlier in this process.
+  defer m.cache.Clear()
+  defer m.clearProbeCache()
+  var failures: []string
+  // apksigner/d8/r8 come from the build-tools archive (jars on
+  // Termux, full subset on desktop); aapt2/zipalign only where
+  // the archive's native binaries actually run.
+  var _, jarsOnly, planErr = buildToolsPlan(downloadRuntime.GOOS, downloadRuntime.GOARCH, downloadConfig.IsTermuxEnv())
+  var needsBuildTools = want[toolApkSigner] || want[toolD8] || want[toolR8] ||
+  (!jarsOnly && (want[toolAAPT2] || want[toolZipalign]))
+  if (needsBuildTools) {
+    if (planErr != null) {
+      failures = append(failures, planErr.Error())
+    } else {
+      var err = m.downloadBuildTools(ctx, jarsOnly)
+      if (err != null) {
+        failures = append(failures, err.Error())
+      }
+    }
+  }
+  if (want[toolKotlinc]) {
+    var err = m.downloadKotlinCompiler(ctx)
+    if (err != null) {
+      failures = append(failures, err.Error())
+    }
+  }
+  if (want[toolBundletool]) {
+    var err = m.downloadBundletool(ctx)
+    if (err != null) {
+      failures = append(failures, err.Error())
+    }
+  }
+  if (len(failures) > 0) {
+    // The raw failure (URL, DNS, socket detail) is verbose-only;
+    // the error the user acts on is plain.
+    downloadLogger.Debug(`Build tool download failures: ${downloadStrings.Join(failures, "; ")}`)
+    return error("could not download every build tool; check your connection and run 'tamk setup' again")
+  }
+  return null
+}
+
+// toolsNeedingProvision probes the resolved copy of each named
+// downloadable tool and returns the ones setup must
+// (re)provision with the pinned copy: older than the supported
+// minimum, not running at all (version unknown — a
+// present-but-broken copy is exactly what re-running setup
+// must heal, not leave in place), or a managed copy reporting
+// a version other than the pin. The one exception is zipalign,
+// whose unknown version is benign (see versions.gk) and never
+// triggers a download on its own. Probing happens only here,
+// on the explicit setup path: resolution and builds never pay
+// for it.
+func (m: *SystemState) toolsNeedingProvision(ctx: downloadContext.Context, names: []string): []string {
+  var downloadable = map[string]bool{}
+  for (name of downloadableNames(catalogToolsOf(names), downloadRuntime.GOOS, downloadRuntime.GOARCH, downloadConfig.IsTermuxEnv())) {
+    downloadable[name] = true
+  }
+  var probes = m.probeAllTools(ctx, names)
+  var needing: []string
+  for (i, name of names) {
+    if (!downloadable[name]) {
+      continue
+    }
+    var version = probes[i].version
+    var managed = probes[i].managed
+    var resolved = probes[i].resolved
+    if (!resolved) {
+      continue
+    }
+    var reason = ""
+    switch () {
+      case version == unknownVersion && name != toolZipalign: {
+        reason = "does not run"
+      }
+      case BelowMinimum(name, version): {
+        reason = `${version} is below the supported minimum`
+      }
+      case managed && pinMismatch(name, version): {
+        reason = `${version} is not the pinned version`
+      }
+    }
+    if (reason != "") {
+      downloadLogger.Debug(`${name} ${reason}; setup will download the pinned copy`)
+      needing = append(needing, name)
+    }
+  }
+  return needing
+}
+
+func catalogToolsOf(names: []string): []MissingTool {
+  var missing = make([]MissingTool, 0, len(names))
+  for (name of names) {
+    var tool, _ = CatalogTool(name)
+    missing = append(missing, MissingTool{BuildTool: tool})
+  }
+  return missing
+}
+
+// probeResolvedTool probes the version of the copy of name
+// that resolution would run, plus where the copy came from and
+// whether it resolved at all. Jar-form references ("<java>
+// -jar <jar>", "<java> -cp <jar> <class>") are split on their
+// separators so paths with spaces survive, and the probe runs
+// with the environment a build would give the tool.
+func (m: *SystemState) probeResolvedTool(ctx: downloadContext.Context, name: string): (string, bool, bool) {
+  var tool, err = m.resolveNamedTool(ctx, name)
+  if (err != null) {
+    return unknownVersion, false, false
+  }
+  var managed = m.isManagedReference(tool)
+  if (name == toolZipalign) {
+    return ZipalignVersion(tool), managed, true
+  }
+  var argv = toolReferenceArgv(tool)
+  switch (name) {
+    case toolAAPT2, toolApkSigner, toolBundletool: {
+      argv = append(argv, "version")
+    }
+    case toolKotlinc: {
+      argv = append(argv, "-version")
+    }
+    default {
+      // d8, r8
+      argv = append(argv, "--version")
+    }
+  }
+  return probeVersion(ctx, argv, m.toolsDir), managed, true
+}
+
+// ToolProbe is one probeResolvedTool result.
+interface ToolProbe {
+  version: string
+  managed: bool
+  resolved: bool
+}
+
+// probeAllTools probes every named tool two at a time: each
+// probe can be a JVM start, setup must not pay for them in
+// series on a phone, and five at once thrash CPU and memory
+// until healthy tools time out and report unknown. Results
+// align with names, and each result is cached on the manager
+// so setup's second probe round (validation after
+// provisioning) only re-probes what a download or repair
+// actually changed.
+func (m: *SystemState) probeAllTools(ctx: downloadContext.Context, names: []string): []ToolProbe {
+  var probes = make([]ToolProbe, len(names))
+  var sem = make(chan bool, 2)
+  var wg: downloadSync.WaitGroup
+  for (i, name of names) {
+    wg.Add(1)
+    go func(index: int, toolName: string) {
+      defer wg.Done()
+      sem <- true
+      defer func() {
+        var _ = <-sem
+      }()
+      probes[index] = m.probeToolCached(ctx, toolName)
+    }(i, name)
+  }
+  wg.Wait()
+  return probes
+}
+
+// probeToolCached is probeResolvedTool with the manager's
+// probe cache; clearProbeCache drops it whenever tools change
+// under the manager (a download, a repair).
+func (m: *SystemState) probeToolCached(ctx: downloadContext.Context, name: string): ToolProbe {
+  m.probeMu.Lock()
+  var cached, ok = m.probeCache[name]
+  if (ok) {
+    m.probeMu.Unlock()
+    return cached
+  }
+  m.probeMu.Unlock()
+  var version, managed, resolved = m.probeResolvedTool(ctx, name)
+  var probe = ToolProbe{version: version, managed: managed, resolved: resolved}
+  m.probeMu.Lock()
+  if (m.probeCache == null) {
+    m.probeCache = map[string]ToolProbe{}
+  }
+  m.probeCache[name] = probe
+  m.probeMu.Unlock()
+  return probe
+}
+
+func (m: *SystemState) clearProbeCache() {
+  m.probeMu.Lock()
+  m.probeCache = null
+  m.probeMu.Unlock()
+}
+
+func toolReferenceArgv(tool: string): []string {
+  var java, rest, ok = downloadStrings.Cut(tool, " -cp ")
+  if (ok) {
+    var cut = downloadStrings.LastIndex(rest, " ")
+    if (cut >= 0) {
+      return []string{java, "-cp", rest[:cut], rest[cut + 1:]}
+    }
+  }
+  var javaJar, jar, jarOk = downloadStrings.Cut(tool, " -jar ")
+  if (jarOk) {
+    return []string{javaJar, "-jar", jar}
+  }
+  return []string{tool}
+}
+
+func (m: *SystemState) downloadBuildTools(ctx: downloadContext.Context, jarsOnly: bool): error {
+  var url, _, err = buildToolsPlan(downloadRuntime.GOOS, downloadRuntime.GOARCH, downloadConfig.IsTermuxEnv())
+  if (err != null) {
+    return err
+  }
+  downloadLogger.Debug(`Downloading Android build-tools ${buildToolsVersion}`)
+  var files = buildToolsFiles
+  if (jarsOnly) {
+    files = buildToolsJarFiles
+  }
+  return downloadProgress.RunBytes(downloadOs.Stderr, "Downloading build tools", (report: func(written: int64, total: int64)): error => {
+      var zipPath, fetchErr = m.fetchToTemp(ctx, url, report)
+      if (fetchErr != null) {
+        return error("download build tools", fetchErr)
+      }
+      defer downloadOs.Remove(zipPath)
+      var dest = downloadFilepath.Join(m.toolsDir, "build-tools")
+      // The archive wraps everything in one android-<api>/
+      // directory.
+      return extractZip(zipPath, dest, true, (rel: string): bool => {
+          return files[rel]
+        })
+    })
+}
+
+func (m: *SystemState) downloadKotlinCompiler(ctx: downloadContext.Context): error {
+  return downloadProgress.RunBytes(downloadOs.Stderr, "Downloading the code compiler", (report: func(written: int64, total: int64)): error => {
+      var zipPath, fetchErr = m.fetchToTemp(ctx, kotlinDownloadURL, report)
+      if (fetchErr != null) {
+        return error("download the code compiler", fetchErr)
+      }
+      defer downloadOs.Remove(zipPath)
+      // The archive root is kotlinc/, which becomes
+      // toolsDir/kotlinc.
+      return extractZip(zipPath, m.toolsDir, false, (rel: string): bool => {
+          return downloadStrings.HasPrefix(rel, "kotlinc/")
+        })
+    })
+}
+
+func (m: *SystemState) downloadBundletool(ctx: downloadContext.Context): error {
+  var dest = downloadFilepath.Join(m.toolsDir, "bundletool.jar")
+  return downloadProgress.RunBytes(downloadOs.Stderr, "Downloading app bundle support", (report: func(written: int64, total: int64)): error => {
+      var err = downloadPath.ToFileWithProgress(ctx, bundletoolDownloadURL, dest, 256 << 20, report)
+      if (err != null) {
+        return error("download app bundle support", err)
+      }
+      return null
+    })
+}
+
+// fetchToTemp downloads url into a temp file inside the tools
+// directory.
+func (m: *SystemState) fetchToTemp(ctx: downloadContext.Context, url: string, report: func(written: int64, total: int64)): (string, error) {
+  var mkdirErr = downloadOs.MkdirAll(m.toolsDir, 0o750)
+  if (mkdirErr != null) {
+    return "", mkdirErr
+  }
+  var tmp, err = downloadOs.CreateTemp(m.toolsDir, ".tamk-tool-*.zip")
+  if (err != null) {
+    return "", err
+  }
+  var tmpPath = tmp.Name()
+  var closeErr = tmp.Close()
+  if (closeErr != null) {
+    return "", closeErr
+  }
+  // The download path renames over the destination.
+  downloadOs.Remove(tmpPath)
+  var fetchCtx, cancel = downloadContext.WithTimeout(ctx, 10 * downloadTime.Minute)
+  defer cancel()
+  var fetchErr = downloadPath.ToFileWithProgress(fetchCtx, url, tmpPath, 512 << 20, report)
+  if (fetchErr != null) {
+    downloadOs.Remove(tmpPath)
+    return "", fetchErr
+  }
+  return tmpPath, null
+}
+
+// extractZip extracts the allowed entries of zipPath under
+// destDir, atomically: extraction happens in a sibling temp
+// directory that is renamed into place, so an interrupted
+// setup never leaves half a tool that later looks installed.
+// When stripFirst is set, the archive's single top-level
+// directory is removed from every path.
+func extractZip(zipPath: string, destDir: string, stripFirst: bool, allow: func(rel: string): bool): error {
+  var reader, err = downloadZip.OpenReader(zipPath)
+  if (err != null) {
+    return error("open downloaded archive", err)
+  }
+  defer reader.Close()
+  var parent = downloadFilepath.Dir(destDir)
+  var mkdirErr = downloadOs.MkdirAll(parent, 0o750)
+  if (mkdirErr != null) {
+    return mkdirErr
+  }
+  var tmpDir, tempErr = downloadOs.MkdirTemp(parent, ".tamk-extract-*")
+  if (tempErr != null) {
+    return tempErr
+  }
+  defer downloadOs.RemoveAll(tmpDir)
+  var total: int64 = 0
+  for (entry of reader.File) {
+    var rel = entry.Name
+    if (stripFirst) {
+      var cut = downloadStrings.Index(rel, "/")
+      if (cut >= 0) {
+        rel = rel[cut + 1:]
+      } else {
+        continue
+      }
+    }
+    if (rel == "" || !allow(rel)) {
+      continue
+    }
+    // Zip-slip guard: entries must stay inside the target
+    // directory, and symlinks/special files are never
+    // materialized.
+    var target = downloadFilepath.Join(tmpDir, downloadFilepath.FromSlash(rel))
+    if (target != tmpDir && !downloadStrings.HasPrefix(target, tmpDir + string(downloadOs.PathSeparator))) {
+      return error(`archive entry ${quote(entry.Name)} escapes target directory`)
+    }
+    if (entry.Mode() & downloadOs.ModeSymlink != 0) {
+      continue
+    }
+    if (entry.FileInfo().IsDir()) {
+      var dirErr = downloadOs.MkdirAll(target, 0o750)
+      if (dirErr != null) {
+        return dirErr
+      }
+      continue
+    }
+    var parentErr = downloadOs.MkdirAll(downloadFilepath.Dir(target), 0o750)
+    if (parentErr != null) {
+      return parentErr
+    }
+    var mode: downloadOs.FileMode = 0o644
+    if (entry.Mode() & 0o111 != 0) {
+      mode = 0o755
+    }
+    // Target containment inside tmpDir is checked immediately
+    // above.
+    var out, openErr = downloadOs.OpenFile(target, downloadOs.O_CREATE | downloadOs.O_WRONLY | downloadOs.O_TRUNC, mode)
+    if (openErr != null) {
+      return openErr
+    }
+    var rc, entryErr = entry.Open()
+    if (entryErr != null) {
+      out.Close()
+      return entryErr
+    }
+    var written, copyErr = downloadIo.Copy(out, downloadIo.LimitReader(rc, 1 << 30))
+    rc.Close()
+    var closeErr = out.Close()
+    if (copyErr != null) {
+      return copyErr
+    }
+    if (closeErr != null) {
+      return closeErr
+    }
+    total += written
+    if (total > 2 << 30) {
+      return error("extracted archive exceeds size limit")
+    }
+  }
+  // Scripts are repaired for this device before they land in
+  // place (Termux only; see script_repair.gk), so a freshly
+  // downloaded launcher execs from the first build, not only
+  // after a later setup repair pass.
+  var _, repairErr = repairManagedScripts(tmpDir)
+  if (repairErr != null) {
+    return repairErr
+  }
+  // Merge the extracted tree into destDir (destDir may already
+  // hold other tools, for example toolsDir itself for
+  // kotlinc/).
+  return mergeTree(tmpDir, destDir)
+}
+
+// mergeTree moves every entry of src into dst, replacing
+// existing files.
+func mergeTree(src: string, dst: string): error {
+  return downloadFilepath.Walk(src, (path: string, info: downloadOs.FileInfo, err: error): error => {
+      if (err != null) {
+        return err
+      }
+      var rel, relErr = downloadFilepath.Rel(src, path)
+      if (relErr != null) {
+        return relErr
+      }
+      if (rel == ".") {
+        return downloadOs.MkdirAll(dst, 0o750)
+      }
+      var target = downloadFilepath.Join(dst, rel)
+      if (info.IsDir()) {
+        return downloadOs.MkdirAll(target, 0o750)
+      }
+      var mkdirErr = downloadOs.MkdirAll(downloadFilepath.Dir(target), 0o750)
+      if (mkdirErr != null) {
+        return mkdirErr
+      }
+      // Same filesystem (sibling temp dir), so rename always
+      // works. Merging the extracted tree from a sibling temp
+      // dir this process created.
+      downloadOs.Remove(target)
+      return downloadOs.Rename(path, target)
+    })
+}
