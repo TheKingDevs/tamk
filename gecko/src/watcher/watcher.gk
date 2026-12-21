@@ -1,0 +1,310 @@
+// Package watcher watches project files for changes and reports
+// them to one handler, debounced: a burst of writes (an editor
+// saving, a formatter touching many files) becomes one handler
+// call per changed path after the tree goes quiet, instead of a
+// rebuild per filesystem event.
+package watcher
+
+import fsnotify from "github.com/fsnotify/fsnotify"
+import os from "os"
+import filepath from "path/filepath"
+import strings from "strings"
+import sync from "sync"
+import logger from "tamk/logger"
+import time from "time"
+
+// FileChangeHandler receives the path of each changed file, once
+// per debounce window no matter how many events the file produced.
+type FileChangeHandler func(path: string)
+
+// ExtSet is a set of lowercase file extensions, dot included.
+type ExtSet map[string]bool
+
+// WatchExtensions are the file kinds a dev session reacts to.
+// tamk.config is watched so an external WebApp session notices a
+// web_url edit instead of serving the old address forever.
+var WatchExtensions = ExtSet{
+  ".html": true, ".css": true, ".js": true,
+  ".json": true, ".png": true, ".jpg": true,
+  ".jpeg": true, ".svg": true, ".webp": true,
+  ".xml": true, ".kt": true, ".config": true,
+}
+
+// IgnoreDirs are directory names never watched, wherever they sit
+// under the root: version control, dependencies, secrets and build
+// output change constantly and mean nothing to a preview.
+var IgnoreDirs = map[string]bool{
+  ".git": true,
+  "node_modules": true,
+  "secret": true,
+  ".idea": true,
+  ".tamk-build": true,
+}
+
+// stopSignal is the empty value on a run's done channel; closing
+// the channel is the signal, the value itself carries nothing.
+interface StopSignal {}
+
+// watchRun is everything one Start created. The goroutines capture
+// their run instead of reading fields off the Watcher, so a restart
+// can never hand an old goroutine the new run's channels (the Go
+// original read its watcher field unlocked from both loops).
+interface WatchRun {
+  fs: *fsnotify.Watcher,
+  events: chan string,
+  done: chan StopSignal,
+  pending: map[string]bool,
+  wg: sync.WaitGroup
+}
+
+// Watcher reports debounced file changes under one root. The zero
+// value is not usable; call New. Start and Stop are safe to call
+// from different goroutines; they serialize against each other.
+interface Watcher {
+  handler: FileChangeHandler,
+  debounce: time.Duration,
+  gate: sync.Mutex,
+  mu: sync.Mutex,
+  running: bool,
+  current: *WatchRun
+}
+
+// New builds a Watcher reporting to handler after debounce of
+// quiet. A non-positive debounce means the default 500ms (the Go
+// original only defaulted zero, so a negative value fired the
+// timer immediately and silently disabled debouncing).
+func New(handler: FileChangeHandler, debounce: time.Duration): *Watcher {
+  if (debounce <= 0) {
+    debounce = 500 * time.Millisecond
+  }
+  return &Watcher{handler: handler, debounce: debounce}
+}
+
+// Start begins watching watchPath recursively. Starting an already
+// running watcher stops the previous run first instead of leaking
+// its fsnotify instance and goroutines. A root that does not exist
+// is an error, not a silent no-op watch.
+func (w: *Watcher) Start(watchPath: string): error {
+  w.gate.Lock()
+  defer w.gate.Unlock()
+  w.stopLocked()
+  var info, statErr = os.Stat(watchPath)
+  if (statErr != null) {
+    return error(`cannot watch ${quote(watchPath)}`, statErr)
+  }
+  if (!info.IsDir()) {
+    return error(`cannot watch ${quote(watchPath)}: not a directory`)
+  }
+  var fs, fsErr = fsnotify.NewWatcher()
+  if (fsErr != null) {
+    return fsErr
+  }
+  var walkErr = filepath.WalkDir(watchPath, func(path: string, d: os.DirEntry, err: error): error {
+      if (err != null) {
+        return null
+      }
+      if (d.IsDir()) {
+        // Never skip the root itself, even if its name is ignored.
+        if (path != watchPath && IgnoreDirs[filepath.Base(path)]) {
+          return filepath.SkipDir
+        }
+        return fs.Add(path)
+      }
+      return null
+    })
+  if (walkErr != null) {
+    fs.Close()
+    return walkErr
+  }
+  var run = &WatchRun{
+    fs: fs,
+    events: make(chan string, 256),
+    done: make(chan StopSignal),
+    pending: make(map[string]bool),
+  }
+  w.mu.Lock()
+  w.current = run
+  w.running = true
+  w.mu.Unlock()
+  run.wg.Add(2)
+  go w.processEvents(run)
+  go w.watchLoop(run)
+  return null
+}
+
+// Stop ends the current run and waits for its goroutines to exit,
+// so a stopped watcher holds no file descriptors and delivers no
+// further handler calls. Stopping a stopped watcher is a no-op.
+func (w: *Watcher) Stop() {
+  w.gate.Lock()
+  defer w.gate.Unlock()
+  w.stopLocked()
+}
+
+func (w: *Watcher) stopLocked() {
+  w.mu.Lock()
+  if (!w.running) {
+    w.mu.Unlock()
+    return
+  }
+  w.running = false
+  var run = w.current
+  w.current = null
+  w.mu.Unlock()
+  close(run.done)
+  run.fs.Close()
+  run.wg.Wait()
+}
+
+// IsRunning reports whether a run is active.
+func (w: *Watcher) IsRunning(): bool {
+  w.mu.Lock()
+  defer w.mu.Unlock()
+  return w.running
+}
+
+// watchLoop translates raw filesystem events into queued paths.
+// Directories created after Start are registered as they appear,
+// otherwise files inside them would never trigger a rebuild.
+func (w: *Watcher) watchLoop(run: *WatchRun) {
+  defer run.wg.Done()
+  defer func() {
+    var r = recover()
+    if (r != null) {
+      logger.Error(`Watcher stopped unexpectedly: ${r}`)
+    }
+  }()
+  var event: fsnotify.Event
+  var ok = false
+  var fsErr: error
+  for (true) {
+    select {
+      case event, ok = <-run.fs.Events: {
+        if (!ok) {
+          return
+        }
+        if (event.Op&fsnotify.Create != 0) {
+          var info, statErr = os.Stat(event.Name)
+          if (statErr == null && info.IsDir()) {
+            if (!IgnoreDirs[filepath.Base(event.Name)]) {
+              w.addTree(run, event.Name)
+            }
+            continue
+          }
+        }
+        if (event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) != 0) {
+          var ext = strings.ToLower(filepath.Ext(event.Name))
+          if (WatchExtensions[ext]) {
+            w.queueEvent(run, event.Name)
+          }
+        }
+      }
+      case fsErr, ok = <-run.fs.Errors: {
+        if (!ok) {
+          return
+        }
+        logger.Warn(`Watcher error: ${fsErr}`)
+      }
+      case <-run.done: {
+        return
+      }
+    }
+  }
+}
+
+// addTree registers root and every non-ignored directory under it.
+func (w: *Watcher) addTree(run: *WatchRun, root: string) {
+  filepath.WalkDir(root, func(path: string, d: os.DirEntry, err: error): error {
+      if (err == null && d.IsDir()) {
+        if (path != root && IgnoreDirs[filepath.Base(path)]) {
+          return filepath.SkipDir
+        }
+        run.fs.Add(path)
+      }
+      return null
+    })
+}
+
+// queueEvent never blocks the watch loop: a full queue drops the
+// event with a warning instead of stalling every later change.
+func (w: *Watcher) queueEvent(run: *WatchRun, name: string) {
+  select {
+    case run.events <- name: {
+    }
+    default {
+      logger.Warn(`Watcher event queue full, dropping change to ${name}`)
+    }
+  }
+}
+
+// processEvents debounces: each queued path resets the timer, and
+// when the tree stays quiet for the whole debounce window the
+// handler runs once per distinct pending path.
+func (w: *Watcher) processEvents(run: *WatchRun) {
+  defer run.wg.Done()
+  var timer = time.NewTimer(w.debounce)
+  timer.Stop()
+  defer timer.Stop()
+  var path = ""
+  for (true) {
+    select {
+      case path = <-run.events: {
+        run.pending[path] = true
+        // Drain a timer that already fired so Reset cannot leave
+        // a stale tick queued behind the new window.
+        if (!timer.Stop()) {
+          select {
+            case <-timer.C: {
+            }
+            default {
+            }
+          }
+        }
+        timer.Reset(w.debounce)
+      }
+      case <-timer.C: {
+        var pending = run.pending
+        run.pending = make(map[string]bool)
+        for (path in pending) {
+          select {
+            case <-run.done: {
+              return
+            }
+            default {
+            }
+          }
+          w.callHandler(path)
+        }
+      }
+      case <-run.done: {
+        return
+      }
+    }
+  }
+}
+
+// callHandler isolates the handler: a panicking handler is logged
+// and the watcher keeps watching. In the Go original the panic
+// killed the event goroutine, so the session looked alive while
+// no change was ever reported again.
+func (w: *Watcher) callHandler(path: string) {
+  defer func() {
+    var r = recover()
+    if (r != null) {
+      logger.Error(`File change handler panicked on ${path}: ${r}`)
+    }
+  }()
+  w.handler(path)
+}
+
+export {
+  FileChangeHandler,
+  ExtSet,
+  WatchExtensions,
+  IgnoreDirs,
+  Watcher,
+  New,
+  Start,
+  Stop,
+  IsRunning
+}

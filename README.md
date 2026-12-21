@@ -1,6 +1,6 @@
 # T.A.M.K — Termux APK Manager Kit
 
-> **Experimental Gecko migration:** the `test` and `beta` branches carry an in-progress migration of tamk to the Gecko language (`tamk-2.0.0-beta`). The official, supported release remains this Go implementation on `main` until the migration is proven safe. See [documentation/GECKO_MIGRATION.md](documentation/GECKO_MIGRATION.md).
+> **Experimental Gecko migration:** the `test` and `beta` branches carry an in-progress migration of tamk to the Gecko language (`tamk-2.0.0-beta`). The official, supported release remains this Go implementation on `main` until the migration is proven safe. Slice 8 (file watcher + HMR dev preview, `tamk-beta dev <assets-directory> [--no-ws]`) is proven and promoted to `beta` with 196 tests passing; the dev-session orchestration still lives in the official release. See [documentation/GECKO_MIGRATION.md](documentation/GECKO_MIGRATION.md).
 
 
 T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvolvimento Android nativo diretamente no Termux. Escrito em Go com Clean Architecture v4. Permite criar, compilar, assinar e instalar APKs Android sem um PC.

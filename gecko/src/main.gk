@@ -2,13 +2,19 @@ package main
 
 import context from "context"
 import os from "os"
+import signal from "os/signal"
+import filepath from "path/filepath"
+import syscall from "syscall"
+import time from "time"
 import { Logo } from "tamk/assets"
 import config from "tamk/config"
+import devserver from "tamk/devserver"
 import download from "tamk/download"
 import filesystem from "tamk/filesystem"
 import logger from "tamk/logger"
 import progress from "tamk/progress"
 import { PrintTerminal } from "tamk/qrcode"
+import watcher from "tamk/watcher"
 import { NewPackageName, NewProjectName, ParseVersion } from "tamk/valueobject"
 
 const version = "2.0.0-beta"
@@ -39,6 +45,7 @@ func printHelp() {
   println("  tamk-beta qr <url>")
   println("  tamk-beta download <https-url> <destination>")
   println("  tamk-beta project <project-directory>")
+  println("  tamk-beta dev <assets-directory> [--no-ws]")
   println("")
   println("Migrated so far: domain value objects (project name, package")
   println("name and version validation), the install QR code renderer,")
@@ -49,7 +56,8 @@ func printHelp() {
   println("behind -V/--verbose, color only on a real terminal), the")
   println("hardened download path (HTTPS only, size limited, atomic),")
   println("and the file-backed repositories (project config, build")
-  println("cache and templates).")
+  println("cache and templates), and the dev preview with live")
+  println("reload (loopback only, file watcher, HMR websocket).")
   println("Everything else still lives in the official Go release.")
 }
 
@@ -158,6 +166,78 @@ func projectCmd(args: []string): int {
   return 0
 }
 
+// dev serves one assets directory as the loopback preview with
+// live reload: the watcher debounces edits and the HMR server
+// pushes them to connected pages, the same leaf the official
+// dev session composes. The bridge is injected into the served
+// index page in memory; nothing on disk is modified. With
+// --no-ws the preview is plain HTTP, refreshed by hand.
+func devCmd(args: []string): int {
+  var noWebSocket = false
+  var positional: []string
+  for (arg of args) {
+    if (arg == "--no-ws") {
+      noWebSocket = true
+    } else {
+      positional = append(positional, arg)
+    }
+  }
+  if (len(positional) != 1) {
+    println(os.Stderr, "usage: tamk-beta dev <assets-directory> [--no-ws]")
+    return 2
+  }
+  var assetsDir, absErr = filepath.Abs(positional[0])
+  if (absErr != null) {
+    logger.Error(`could not resolve ${quote(positional[0])}: ${absErr}`)
+    return 1
+  }
+  var info, statErr = os.Stat(filepath.Join(assetsDir, "index.html"))
+  if (statErr != null || info.IsDir()) {
+    logger.Error(`no index.html in ${assetsDir} to serve`)
+    return 1
+  }
+  var dev = devserver.New(assetsDir, noWebSocket)
+  var listener, port, listenErr = devserver.Listen()
+  if (listenErr != null) {
+    logger.Error(`${listenErr}`)
+    return 1
+  }
+  var watch = watcher.New((path: string) => {
+      if (!noWebSocket && dev.HMR().ClientCount() > 0) {
+        dev.HMR().OnFileChanged(path)
+        logger.Info(`${filepath.Base(path)} changed, preview updated on ${dev.HMR().ClientCount()} connected pages`)
+      } else {
+        logger.Info(`${filepath.Base(path)} changed`)
+      }
+    }, 500*time.Millisecond)
+  var watchErr = watch.Start(assetsDir)
+  if (watchErr != null) {
+    listener.Close()
+    logger.Error(`could not watch ${assetsDir}: ${watchErr}`)
+    return 1
+  }
+  var server = dev.HTTPServer()
+  go func() {
+    var serveErr = server.Serve(listener)
+    if (serveErr != null && serveErr.Error() != "http: Server closed") {
+      logger.Error(`The preview server stopped unexpectedly: ${serveErr}`)
+    }
+  }()
+  logger.Success(`Preview: http://127.0.0.1:${port}/`)
+  logger.Info("Watching your files for changes")
+  logger.Info("Press Ctrl+C to stop")
+  var signals = make(chan os.Signal, 1)
+  signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+  var received: os.Signal
+  received = <-signals
+  _ = received
+  watch.Stop()
+  server.Close()
+  dev.Close()
+  logger.Info("Dev mode stopped")
+  return 0
+}
+
 func main() {
   // -V/--verbose may appear anywhere, as in the official CLI; the
   // rest are the command and its arguments. The logger is
@@ -201,6 +281,9 @@ func main() {
     }
     case "project": {
       os.Exit(projectCmd(args[1:]))
+    }
+    case "dev": {
+      os.Exit(devCmd(args[1:]))
     }
     default {
       logger.Error(`unknown command ${quote(args[0])}: run 'tamk-beta help'`)

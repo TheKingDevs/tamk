@@ -56,8 +56,8 @@ lives, and it migrates last, in pieces.
 | --- | --- | --- |
 | `spf13/cobra` (+ `pflag`, `mousetrap`) | 7 files, the whole CLI tree | Go module via `gpm`, or a Gecko-native CLI. Structural: the CLI does not migrate without one of the two. Unblocked in slice 2 (cobra builds and runs through `gpm`; see below). |
 | `golang.org/x/term` (+ `x/sys`) | 6 files: terminal detection, size, masked password | Go module via `gpm`. Encapsulates termios; no direct termios in tamk. **Migrated in slice 2** (`gecko/src/terminal/`); masked password stays with the CLI slice. |
-| `gorilla/websocket` | 1 file (HMR server) | Go module via `gpm`, confined. Unblocked in slice 2; not yet migrated. |
-| `fsnotify/fsnotify` | 1 file (`pkg/watcher`) | Go module via `gpm`, confined. Unblocked in slice 2; not yet migrated. |
+| `gorilla/websocket` | 1 file (HMR server) | Go module via `gpm`, confined. **Migrated in slice 8** (`gecko/src/devserver/`, v1.5.3). |
+| `fsnotify/fsnotify` | 1 file (`pkg/watcher`) | Go module via `gpm`, confined. **Migrated in slice 8** (`gecko/src/watcher/`, v1.10.1). |
 | `skip2/go-qrcode` | 1 file, 21 lines | Go module via `gpm`. **Migrated in slice 2** (`gecko/src/qrcode/`). |
 | `golang.org/x/image` | 1 file (icon resize, WebP) | Go module via `gpm`, confined. Unblocked in slice 2; not yet migrated. |
 
@@ -110,8 +110,8 @@ A fresh clone of tamk therefore only needs a current Gecko install.
 | Behavioral interfaces | 5 declarations, 30 methods (`domain/repository` x4, `tools.ToolManager` x14) | Gecko `interface` is a data shape, not a method set. The 4 repository contracts were redesigned as base classes in slice 3 (below); `tools.ToolManager` gets the same treatment in its slice. |
 | `os/exec` | 39 calls, 16 files; heart of the build pipeline | Standard library; viable, but the build pipeline migrates late and needs device proof. |
 | `archive/zip` | 8 files | Standard library; viable with the build slice. |
-| HTTP server/client | 2 servers (dev/HMR, install page), 3 clients | Standard library; viable. WebSocket handler needs `gorilla/websocket` via `gpm` (unblocked) or a rewrite. |
-| Concurrency | 15 goroutines, 19 channels, 12 selects | Gecko supports `go`/channels/`select`; proven in slice 6 (`pkg/progress` animation goroutine + concurrent logger/spinner hammer cases, including a real pseudo-terminal); `pkg/watcher` remains. |
+| HTTP server/client | 2 servers (dev/HMR, install page), 3 clients | Standard library; viable. WebSocket handler migrated in slice 8 (`gorilla/websocket` via `gpm`, confined to `devserver`); the install-page server remains with its slice. |
+| Concurrency | 15 goroutines, 19 channels, 12 selects | Gecko supports `go`/channels/`select`; proven in slice 6 (`pkg/progress` animation goroutine + concurrent logger/spinner hammer cases, including a real pseudo-terminal); `pkg/watcher` and the HMR server migrated in slice 8 with behavioral concurrency proof (no race detector; see below). |
 | `context.Context` | 208 signatures, 44 files | Standard library; mechanical. |
 | Terminal | only through `x/term` | Detection/size migrated in slice 2; masked password prompt is the sensitive part and stays with the CLI slice. |
 | Platform split | build tags only for Windows (`internal/tools`); 37 `runtime.GOOS/GOARCH` checks | `GKOS`/`GKARCH` cross-build proven for android/arm64 in slice 1; Windows embed set needs its own proof. |
@@ -132,7 +132,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 5 | `internal/config` | done | Environment detection, state paths, home/temp resolution; 23 new Gecko tests, 92 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `version` command consumes it (environment + state directory). |
 | 6 | `pkg/logger` + `pkg/progress` | done | Labeled clean lines, color per stream, verbose gating, ASCII spinner with real elapsed time; 24 new Gecko tests, 116 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven. The beta entry point consumes the logger (`-V`/`--verbose`); the spinner's consumer is the test suite until the download/tools slices. |
 | 7 | `pkg/download` + `internal/repository/filesystem` | done | Hardened download (HTTPS only, limited, atomic, measured progress into the spinner) and the three file-backed repositories extending the slice 3 contracts; 53 new Gecko tests, 169 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `download` and `project` commands are the consumers. `internal/repository/update_repository.go` (335 lines, update checks) stays for its own slice; it is the remaining repository implementation. |
-| 8 | `pkg/watcher` + HMR | next | Needs `fsnotify` + `gorilla/websocket` or rewrites. |
+| 8 | `pkg/watcher` + HMR leaf of `internal/usecase` | done | Watcher whole plus the HMR/dev-server leaf carved from the monolith (origin/host/symlink checks, 32-client cap, frame limit, keepalive); 27 new Gecko tests, 196 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, live `dev` preview proven on loopback. The beta `dev <assets-directory> [--no-ws]` command is the consumer. `DevModeUseCase` orchestration (password, rebuild, WebApp status) stays for the use-case slice. |
 | 9 | `internal/tools` | next | Tool resolution, Windows embed set, exec. |
 | 10 | `internal/usecase`, in pieces | next | The monolith; build pipeline and hardening last, with device proof per piece. |
 | 11 | `internal/delivery/cli` | next | Cobra via `gpm` proven in slice 2; wizard and shell included. |
@@ -628,6 +628,97 @@ Friction found in slice 7:
 - No toolchain change was needed; binaries were rebuilt from
   the Gecko `master` before measuring, per the slice 4 lesson.
 
+### Slice 8 — watcher and HMR (`pkg/watcher` + the HMR leaf of `internal/usecase`)
+
+What migrated: `pkg/watcher` whole, and the HMR/dev-server leaf
+carved out of the use-case monolith (`hmr_server.go` plus the
+static preview, health probe and loopback listener that
+`development.go` composed inline). The watcher keeps its surface
+and rules: recursive watch, 500 ms debounce coalescing a burst
+into one call per path, ignored directories and unwatched
+extensions skipped, directories created after start picked up,
+removals reported, a panicking handler logged without killing
+the watch, nothing delivered after stop. Tightened where the Go
+version was loose, each with a case: a missing or non-directory
+root is refused instead of watching nothing silently, a negative
+debounce falls back to the default instead of disabling
+coalescing, the event queue is bounded and drops with a warning
+instead of blocking the fsnotify goroutine, and concurrent
+start/stop/writes survive without leaking goroutines.
+
+The dev server keeps the official behavior — loopback bind on
+8765 with an ephemeral fallback when the port is busy, the
+bridge injected into the served index page in memory (nothing on
+disk is modified), css/js swapped in place, full reload for
+everything else, `--no-ws` plain HTTP — and closes the holes the
+Go version left open, each with a case: the websocket upgrade
+only accepts a local `Origin` (none, `file://`, or loopback; a
+foreign origin gets 403 before any client slot is taken), every
+route including health sits behind a loopback `Host` check so a
+DNS-rebinding site cannot read the preview, a symlink inside the
+assets pointing outside is refused after `EvalSymlinks` (the
+lexical traversal check cannot see it), clients are capped at
+32 with the slot reserved before the upgrade so a flood cannot
+race past it, inbound frames are limited to 4096 bytes, and
+keepalive is a 30 s ping against a 90 s read deadline so dead
+pages are reaped instead of accumulating.
+
+The consumer is real: `tamk-beta dev <assets-directory>
+[--no-ws]` binds 127.0.0.1, watches the directory, pushes
+reloads to connected pages and stops cleanly on Ctrl+C, under
+the experimental warning. Proven on the built binary against a
+throwaway assets directory on loopback: the index was served
+with the bridge injected, health answered, a foreign `Origin`
+upgrade was refused with 403, a local websocket client connected
+(101) and received `{"type":"reload"}` after the file was
+edited, and SIGINT stopped the process with exit 0. What did
+not move: the `DevModeUseCase` orchestration in
+`development.go` (743 lines — password prompt, rebuild on
+change, external WebApp status, `/__tamk/status`, bridge written
+into the file for the WebView). That is use-case slice work; this
+slice proves the leaf it will compose.
+
+| Measure | Go | Gecko | Reading |
+| --- | ---: | ---: | --- |
+| Production lines (`pkg/watcher` 235 + `hmr_server.go` 257) | 492 | 863 (`watcher` 310 + `hmr` 319 + `server` 234) | Not like-for-like, and named as such: `server.gk` is the preview/health/listener leaf extracted from `development.go`, which the Go count does not include because it is still inside the 743-line orchestration file. The rest is explicit `export`s, the origin/host/symlink checks, the client cap with pre-upgrade reservation, keepalive, and the bounded watcher queue — hardening the Go version did not have. |
+| Test lines / cases | 354 lines + 29 benchmark lines | 751 lines, 27 cases (10 watcher + 17 devserver) | Every Go case ported, plus coverage that did not exist: foreign-origin refusal, non-loopback Host on every route, symlink escape, client cap, frame limit, dead-client reaping, queue-full drop, handler panic, concurrent start/stop, negative debounce, missing root. |
+| Dependencies | 0 new | 2 new declared | `fsnotify v1.10.1` and `gorilla/websocket v1.5.3` via `gpm`, confined to these two packages; `gpm verify` 5 ok, no known vulnerabilities. Both were already the Go implementation's dependencies — no new trust, only newly declared in the manifest. |
+| Binary size (beta, linux/amd64) | not measured (no Go toolchain here) | 11,515,795 bytes warm; 11,516,048 cold | Slice 7 beta was 10,292,434 bytes. The +1.22 MB is fsnotify, gorilla/websocket and the dev-server surface now linked through the `dev` command. |
+| Cold / warm build (beta, linux/amd64) | not measured | 51.91 s cold (fresh `GKCACHE`), 7.19 s warm | Same method, one sample each. Cross builds in the same run: windows/amd64 11,922,944 bytes in 10.49 s, android/arm64 11,604,973 bytes in 7.71 s. Warm builds keep creeping up with package count (4.92 s at slice 7) — the staged-tree cache named in the accumulated reading matters more each slice. |
+| Test run | not measured | 196 cases, 22.1 s wall warm | Up from 169. The watcher cases are time-based by nature (debounce windows), so this slice's cases are the slowest in the suite; compilation still dominates. |
+
+What this slice loses, honestly: the race detector, again, and
+this time on the most concurrent code migrated so far.
+`gecko test` has no race mode (flags are `-name`/`-timeout`/
+`-module`/`-fast`), so watcher and HMR concurrency is proven
+behaviorally — concurrent start/stop/writes, queue-full drops,
+client churn, no goroutine leak after stop — not race-checked.
+The official Go release remains the only race-checked line until
+the toolchain grows a race mode; that is the cover, and the
+use-case slice should not compose this leaf into a release
+candidate before either the race mode exists or that risk is
+accepted explicitly. The watcher benchmarks
+(`benchmark_test.go`) also have no Gecko harness yet, same as
+slice 7's hash benchmarks: debounce behavior is proven correct,
+not measured against the Go numbers. And the orchestration
+staying in the monolith means the beta `dev` is a preview leaf,
+not the official dev session — no rebuild, no password, no
+WebApp status — named here instead of implied.
+
+Friction found in slice 8:
+
+- No toolchain change was needed; the toolchain was rebuilt from
+  Gecko `master` `42331538e` before measuring, per the slice 4
+  lesson, and both new dependencies resolved, verified and built
+  through `gpm` without incident — the slice 2 unblocking now
+  covers the last two external modules this migration needed
+  before the tools slice.
+- Time-based tests are the suite's long pole: debounce and
+  keepalive cases wait real milliseconds, so the full run grew
+  from 10.61 s to 22.1 s for 27 added cases. A fake-clock seam
+  in the watcher would fix it, but inventing one for test speed
+  alone would diverge from the Go surface; named, not hidden.
+
 ### Accumulated reading
 
 **What improved.** The output surface survived migration intact
@@ -680,8 +771,11 @@ The race detector has no Gecko equivalent yet (slice 6):
 concurrency is proven behaviorally, and the official Go release
 remains the only race-checked line until the toolchain grows a
 race mode. Benchmarks have no Gecko harness yet either
-(slice 7): the build-hash fingerprint is proven correct and
-deterministic, not measured against the Go benchmark numbers. `go:embed` needed no equivalent invented: the same directive
+(slices 7–8): the build-hash fingerprint and the watcher
+debounce are proven correct and deterministic, not measured
+against the Go benchmark numbers. Slice 8 also leaves the
+`DevModeUseCase` orchestration inside the monolith: the beta
+`dev` is the proven preview leaf, not the official dev session. `go:embed` needed no equivalent invented: the same directive
 works in `.gk` and is proven byte-identical up to the
 101,785,972-byte Windows set (slice 4); what remains is
 per-OS conditional embed for that set and its warm-build

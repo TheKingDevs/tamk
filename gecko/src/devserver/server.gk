@@ -1,0 +1,234 @@
+package devserver
+
+import bytes from "bytes"
+import io from "io"
+import srvNet from "net"
+import srvHttp from "net/http"
+import os from "os"
+import srvFilepath from "path/filepath"
+import srvStrings from "strings"
+import srvLogger from "tamk/logger"
+import srvTime from "time"
+
+// PreferredPort is where a dev session listens when it is free;
+// the bridge and the printed preview URL assume it first.
+const PreferredPort = 8765
+
+// maxInjectBytes bounds the index page read into memory to inject
+// the bridge. A larger index is served as-is, streamed.
+const maxInjectBytes = 4 << 20
+
+// DevServer is the HTTP surface of a dev session over one assets
+// directory: the HMR websocket upgrade and the static preview,
+// behind the loopback Host check. It never writes to the assets:
+// the bridge script is injected into the served index page in
+// memory, so stopping a session cannot leave a modified
+// index.html behind (the Go session edited the file on disk and
+// restored it on stop, losing the race against edits made during
+// the session).
+interface DevServer {
+  assetsDir: string,
+  noWebSocket: bool,
+  pushes: *HMRServer
+}
+
+// New builds a DevServer serving assetsDir. With noWebSocket the
+// preview is plain HTTP: no bridge is injected and upgrade
+// requests are refused, so the page is refreshed by hand.
+func New(assetsDir: string, noWebSocket: bool): *DevServer {
+  return &DevServer{
+    assetsDir: assetsDir,
+    noWebSocket: noWebSocket,
+    pushes: NewHMRServer(assetsDir),
+  }
+}
+
+// HMR exposes the push side so a watcher can feed it changes.
+func (d: *DevServer) HMR(): *HMRServer {
+  return d.pushes
+}
+
+// Handler is the whole HTTP surface, wrapped in the loopback Host
+// check: health probe, websocket upgrade and static preview all
+// sit behind it.
+func (d: *DevServer) Handler(): srvHttp.Handler {
+  var mux = srvHttp.NewServeMux()
+  mux.HandleFunc("/__tamk/health", func(w: srvHttp.ResponseWriter, r: *srvHttp.Request) {
+      w.Header().Set("Content-Type", "application/json")
+      w.Write([]byte("{\"ok\":true,\"service\":\"tamk-dev\"}\n"))
+    })
+  mux.HandleFunc("/", d.handleRoot)
+  return LoopbackHostOnly(mux)
+}
+
+// HTTPServer wraps Handler with the session's timeouts: a slow
+// header trickle or an idle keep-alive must not hold the preview
+// port hostage, and headers are bounded.
+func (d: *DevServer) HTTPServer(): *srvHttp.Server {
+  return &srvHttp.Server{
+    Handler: d.Handler(),
+    ReadHeaderTimeout: 5 * srvTime.Second,
+    IdleTimeout: 60 * srvTime.Second,
+    MaxHeaderBytes: 1 << 20,
+  }
+}
+
+// Close disconnects every HMR client. The HTTP listener is the
+// caller's to close.
+func (d: *DevServer) Close() {
+  d.pushes.Close()
+}
+
+// Listen binds the preview on loopback only: PreferredPort when
+// free, an ephemeral port when another session holds it (a
+// collision used to kill HMR silently). Binding every interface
+// would only expose project paths to the LAN. Returns the
+// listener and the port actually bound.
+func Listen(): (srvNet.Listener, int, error) {
+  var listener, listenErr = srvNet.Listen("tcp", `127.0.0.1:${PreferredPort}`)
+  if (listenErr != null) {
+    listener, listenErr = srvNet.Listen("tcp", "127.0.0.1:0")
+    if (listenErr == null) {
+      srvLogger.Warn("The preview port is busy, using another port")
+    }
+  }
+  if (listenErr != null) {
+    return null, 0, error("could not start the dev server on loopback", listenErr)
+  }
+  var addr, ok = listener.Addr().(*srvNet.TCPAddr)
+  if (ok) {
+    return listener, addr.Port, null
+  }
+  return listener, PreferredPort, null
+}
+
+// LoopbackHostOnly rejects requests whose Host header is not a
+// loopback name. The server binds 127.0.0.1, but a DNS-rebinding
+// site resolves its own hostname to 127.0.0.1 and the browser
+// then sends that hostname as Host; without this check any
+// website the user visits could read the preview.
+func LoopbackHostOnly(next: srvHttp.Handler): srvHttp.Handler {
+  return srvHttp.HandlerFunc(func(w: srvHttp.ResponseWriter, r: *srvHttp.Request) {
+      if (!IsLoopbackHost(r.Host)) {
+        srvHttp.Error(w, "forbidden host", srvHttp.StatusForbidden)
+        return
+      }
+      next.ServeHTTP(w, r)
+    })
+}
+
+// handleRoot serves the websocket upgrade for HMR clients and,
+// for plain HTTP, the static preview of the assets.
+func (d: *DevServer) handleRoot(w: srvHttp.ResponseWriter, r: *srvHttp.Request) {
+  if (srvStrings.EqualFold(r.Header.Get("Upgrade"), "websocket")) {
+    if (d.noWebSocket) {
+      srvHttp.Error(w, "websocket disabled (--no-ws): refresh the preview by hand", srvHttp.StatusUpgradeRequired)
+      return
+    }
+    d.pushes.HandleWebSocket(w, r)
+    return
+  }
+  if (r.Method != srvHttp.MethodGet && r.Method != srvHttp.MethodHead) {
+    srvHttp.Error(w, "method not allowed", srvHttp.StatusMethodNotAllowed)
+    return
+  }
+  d.serveStatic(w, r)
+}
+
+// serveStatic serves one file confined to the assets directory:
+// lexical traversal is refused, and a symlink inside the assets
+// must not serve files outside them, so both sides are resolved
+// and the real path must stay contained. Files stream from disk;
+// only a bounded index page is read whole, to inject the bridge.
+func (d: *DevServer) serveStatic(w: srvHttp.ResponseWriter, r: *srvHttp.Request) {
+  var rel = srvStrings.TrimPrefix(srvFilepath.Clean("/"+r.URL.Path), "/")
+  if (rel == "" || rel == ".") {
+    rel = "index.html"
+  }
+  var full = srvFilepath.Join(d.assetsDir, srvFilepath.FromSlash(rel))
+  if (full != d.assetsDir && !srvStrings.HasPrefix(full, d.assetsDir+string(os.PathSeparator))) {
+    srvHttp.NotFound(w, r)
+    return
+  }
+  var realAssets, assetsErr = srvFilepath.EvalSymlinks(d.assetsDir)
+  if (assetsErr != null) {
+    srvHttp.NotFound(w, r)
+    return
+  }
+  var realFull, fullErr = srvFilepath.EvalSymlinks(full)
+  if (fullErr != null || (realFull != realAssets && !srvStrings.HasPrefix(realFull, realAssets+string(os.PathSeparator)))) {
+    srvHttp.NotFound(w, r)
+    return
+  }
+  var file, openErr = os.Open(realFull)
+  if (openErr != null) {
+    srvHttp.NotFound(w, r)
+    return
+  }
+  defer file.Close()
+  var info, statErr = file.Stat()
+  if (statErr != null || info.IsDir()) {
+    srvHttp.NotFound(w, r)
+    return
+  }
+  w.Header().Set("Cache-Control", "no-store")
+  if (!d.noWebSocket && srvFilepath.Base(realFull) == "index.html" && info.Size() <= maxInjectBytes) {
+    var data, readErr = io.ReadAll(file)
+    if (readErr == null) {
+      var page = injectBridge(data)
+      srvHttp.ServeContent(w, r, info.Name(), info.ModTime(), bytes.NewReader(page))
+      return
+    }
+  }
+  srvHttp.ServeContent(w, r, info.Name(), info.ModTime(), file)
+}
+
+// bridgeScript is the client half of HMR, injected into the
+// served index page: reload on demand, swap css/js in place, and
+// announce itself with a hello the server only logs.
+const bridgeScript = `<script>
+/* tamk-hmr-bridge */
+(function () {
+  var ws = new WebSocket('ws://' + location.host + '/');
+  ws.onmessage = function (e) {
+    var msg = JSON.parse(e.data);
+    if (msg.type === 'reload') { location.reload(); }
+    else if (msg.type === 'css-update') {
+      document.querySelectorAll('link[rel="stylesheet"]').forEach(function (link) {
+        link.href = link.href.split('?')[0] + '?t=' + Date.now();
+      });
+    } else if (msg.type === 'js-update') { location.reload(); }
+  };
+  ws.onopen = function () { ws.send(JSON.stringify({type: 'hello'})); };
+})();
+</script>`
+
+// injectBridge inserts the bridge before </body>, or appends it
+// when the page has none. A page already carrying the bridge (a
+// leftover from an older session) is served unchanged.
+func injectBridge(page: []byte): []byte {
+  if (bytes.Contains(page, []byte("tamk-hmr-bridge"))) {
+    return page
+  }
+  var lower = bytes.ToLower(page)
+  var at = bytes.LastIndex(lower, []byte("</body>"))
+  if (at < 0) {
+    return append(page, []byte("\n"+bridgeScript+"\n")...)
+  }
+  var out = make([]byte, 0, len(page)+len(bridgeScript)+1)
+  out = append(out, page[:at]...)
+  out = append(out, []byte(bridgeScript+"\n")...)
+  out = append(out, page[at:]...)
+  return out
+}
+
+export {
+  PreferredPort,
+  DevServer,
+  New,
+  HMR,
+  Handler,
+  HTTPServer,
+  Listen,
+  LoopbackHostOnly
+}
