@@ -1,0 +1,25 @@
+package entity
+
+export type UpdateLevel int
+
+export const UpdateLevelOptional: UpdateLevel = 0
+
+export const UpdateLevelPatch: UpdateLevel = 1
+
+export const UpdateLevelMinor: UpdateLevel = 2
+
+export const UpdateLevelMajor: UpdateLevel = 3
+
+export const UpdateLevelCritical: UpdateLevel = 4
+
+export interface UpdateInfo {
+  CurrentVersion: string
+  LatestVersion: string
+  Level: UpdateLevel
+  ReleaseNotes: string
+  DownloadURL: string
+  // ChecksumURL is the SHA256SUMS.txt asset of the same release,
+  // when the release publishes one.
+  ChecksumURL: string
+  ReleaseDate: string
+}

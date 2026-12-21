@@ -1,0 +1,308 @@
+package entity
+
+import json from "encoding/json"
+import { describe, expect, it } from "gecko/test"
+
+func TestBuild() {
+  describe("build entities", () => {
+      it("gives every phase a value", () => {
+          var phases = [
+            BuildPhaseAAPT2Compile,
+            BuildPhaseAAPT2Link,
+            BuildPhaseKotlinCompile,
+            BuildPhaseD8,
+            BuildPhaseR8,
+            BuildPhasePackageDEX,
+            BuildPhaseZipalign,
+            BuildPhaseApkSign,
+            BuildPhaseAABBuild,
+          ]
+          for (phase of phases) {
+            expect(phase == "").toBe(false)
+          }
+          expect(`${BuildTargetAPK}`).toBe("apk")
+          expect(`${BuildTargetAAB}`).toBe("aab")
+        })
+      it("records a successful result", () => {
+          var result = &BuildResult{Success: true, APKPath: "/tmp/test/myapp-1.0.0-release.apk"}
+          expect(result.Success).toBe(true)
+          expect(result.APKPath).toBe("/tmp/test/myapp-1.0.0-release.apk")
+        })
+      it("records a failed result with phase and message", () => {
+          var result = &BuildResult{Success: false, Phase: BuildPhaseD8, ErrorMsg: "compilation error"}
+          expect(result.Success).toBe(false)
+          expect(result.Phase).toBe(BuildPhaseD8)
+          expect(result.ErrorMsg).toBe("compilation error")
+        })
+      it("tracks cache hashes and change state", () => {
+          var cache = BuildCache{Hash: "abc", PrevHash: "def", Changed: true}
+          expect(cache.Hash).toBe("abc")
+          expect(cache.PrevHash).toBe("def")
+          expect(cache.Changed).toBe(true)
+        })
+    })
+}
+
+func TestProject() {
+  describe("project entity", () => {
+      it("keeps the type and mode values stable", () => {
+          expect(`${ProjectTypeWebApp}`).toBe("webapp")
+          expect(`${ProjectTypeUIAPK}`).toBe("ui_apk")
+          expect(`${ProjectTypeConsole}`).toBe("console")
+          expect(`${WebContentInternal}`).toBe("internal")
+          expect(`${WebContentExternal}`).toBe("external")
+          expect(`${UIFrameworkXML}`).toBe("xml")
+          expect(`${UIFrameworkCompose}`).toBe("compose")
+        })
+      it("preserves the creation fields", () => {
+          var project = &Project{
+            Name: "TestApp",
+            Type: ProjectTypeWebApp,
+            Version: "1.0.0",
+            Company: "TestCompany",
+            PackageName: "com.testcompany.testapp",
+            MinSDK: 21,
+            TargetSDK: 30,
+          }
+          expect(project.Name).toBe("TestApp")
+          expect(project.MinSDK).toBe(21)
+          expect(project.TargetSDK).toBe(30)
+          expect(project.Type).toBe(ProjectTypeWebApp)
+          expect(project.Version).toBe("1.0.0")
+          expect(project.Company).toBe("TestCompany")
+          expect(project.PackageName).toBe("com.testcompany.testapp")
+        })
+    })
+}
+
+func TestNormalizeTypeFields() {
+  describe("NormalizeTypeFields", () => {
+      it("makes an internal webapp self-contained", () => {
+          var project = &Project{
+            Type: ProjectTypeWebApp,
+            UIFramework: UIFrameworkXML,
+            AuthReturnURL: "myapp://auth",
+            IconSource: IconSourceSite,
+            LegacyIconSourceURL: "https://example.com/favicon.ico",
+          }
+          project.NormalizeTypeFields()
+          expect(`${project.UIFramework}`).toBe("")
+          expect(project.WebMode).toBe(WebContentInternal)
+          expect(project.WebURL).toBe("file:///android_asset/index.html")
+          expect(project.AuthReturnURL).toBe("")
+          expect(project.IconSource).toBe("")
+          expect(project.LegacyIconSourceURL).toBe("")
+        })
+      it("keeps an external webapp's url, return link and icon origin", () => {
+          var project = &Project{
+            Type: ProjectTypeWebApp,
+            WebMode: WebContentExternal,
+            WebURL: "https://example.com",
+            AuthReturnURL: "myapp://auth",
+            IconSource: IconSourceSite,
+            UIFramework: UIFrameworkCompose,
+          }
+          project.NormalizeTypeFields()
+          expect(project.WebURL).toBe("https://example.com")
+          expect(project.AuthReturnURL).toBe("myapp://auth")
+          expect(project.IconSource).toBe(IconSourceSite)
+          expect(`${project.UIFramework}`).toBe("")
+        })
+      it("drops web fields from ui_apk and defaults the framework", () => {
+          var project = &Project{
+            Type: ProjectTypeUIAPK,
+            WebURL: "https://example.com",
+            WebMode: WebContentExternal,
+            AuthReturnURL: "myapp://auth",
+            IconSource: IconSourceLocal,
+            LegacyIconSourceURL: "https://example.com/favicon.ico",
+          }
+          project.NormalizeTypeFields()
+          expect(project.WebURL).toBe("")
+          expect(`${project.WebMode}`).toBe("")
+          expect(project.AuthReturnURL).toBe("")
+          expect(project.IconSource).toBe("")
+          expect(project.LegacyIconSourceURL).toBe("")
+          expect(project.UIFramework).toBe(UIFrameworkXML)
+        })
+      it("keeps compose on ui_apk", () => {
+          var project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkCompose}
+          project.NormalizeTypeFields()
+          expect(project.UIFramework).toBe(UIFrameworkCompose)
+        })
+      it("drops web, framework and SDK levels from console", () => {
+          var project = &Project{
+            Type: ProjectTypeConsole,
+            WebURL: "https://example.com",
+            WebMode: WebContentInternal,
+            UIFramework: UIFrameworkXML,
+            MinSDK: 24,
+            TargetSDK: 36,
+          }
+          project.NormalizeTypeFields()
+          expect(project.WebURL).toBe("")
+          expect(`${project.WebMode}`).toBe("")
+          expect(`${project.UIFramework}`).toBe("")
+          expect(project.MinSDK).toBe(0)
+          expect(project.TargetSDK).toBe(0)
+        })
+    })
+}
+
+func TestSecurity() {
+  describe("security presets", () => {
+      it("keeps none disabled with every check off", () => {
+          var cfg = SecurityConfigForLevel(SecurityLevelNone)
+          expect(cfg.Enabled).toBe(false)
+          expect(cfg.Level).toBe(SecurityLevelNone)
+          expect(cfg.Guardian.AntiDebug).toBe(false)
+          expect(cfg.Guardian.AntiRoot).toBe(false)
+          expect(cfg.Guardian.AntiFrida).toBe(false)
+          expect(cfg.Guardian.AntiEmulator).toBe(false)
+          expect(cfg.Guardian.Integrity).toBe(false)
+          expect(cfg.Guardian.RASP).toBe(false)
+        })
+      it("enables only anti-debug on basic", () => {
+          var cfg = SecurityConfigForLevel(SecurityLevelBasic)
+          expect(cfg.Enabled).toBe(true)
+          expect(cfg.Guardian.AntiDebug).toBe(true)
+          expect(cfg.Guardian.AntiRoot).toBe(false)
+          expect(cfg.Guardian.AntiFrida).toBe(false)
+          expect(cfg.Guardian.Integrity).toBe(false)
+          expect(cfg.Guardian.RASP).toBe(false)
+        })
+      it("enables the standard guardian set", () => {
+          var cfg = SecurityConfigForLevel(SecurityLevelStandard)
+          expect(cfg.Enabled).toBe(true)
+          expect(cfg.Guardian.AntiDebug).toBe(true)
+          expect(cfg.Guardian.AntiRoot).toBe(true)
+          expect(cfg.Guardian.AntiFrida).toBe(true)
+          expect(cfg.Guardian.AntiEmulator).toBe(false)
+          expect(cfg.Guardian.Integrity).toBe(true)
+          expect(cfg.Guardian.RASP).toBe(false)
+        })
+      it("enables everything on maximum", () => {
+          var cfg = SecurityConfigForLevel(SecurityLevelMaximum)
+          expect(cfg.Enabled).toBe(true)
+          expect(cfg.Guardian.AntiDebug).toBe(true)
+          expect(cfg.Guardian.AntiRoot).toBe(true)
+          expect(cfg.Guardian.AntiFrida).toBe(true)
+          expect(cfg.Guardian.AntiEmulator).toBe(true)
+          expect(cfg.Guardian.Integrity).toBe(true)
+          expect(cfg.Guardian.RASP).toBe(true)
+        })
+      it("defaults to disabled none, also for an unknown level", () => {
+          var cfg = DefaultSecurityConfig()
+          expect(cfg.Enabled).toBe(false)
+          expect(cfg.Level).toBe(SecurityLevelNone)
+          var unknown = SecurityConfigForLevel("bogus")
+          expect(unknown.Enabled).toBe(false)
+          expect(unknown.Level).toBe(SecurityLevelNone)
+        })
+      it("keeps the tamk.config JSON field names", () => {
+          var raw, err = json.Marshal(SecurityConfigForLevel(SecurityLevelBasic))
+          expect(err).toBeNull()
+          expect(string(raw)).toBe(
+            `{"enabled":true,"level":"basic","guardian":{"anti_debug":true,"anti_root":false,"anti_frida":false,"anti_emulator":false,"integrity":false,"rasp":false}}`,
+          )
+        })
+    })
+}
+
+func TestNamedTemplates() {
+  describe("named templates", () => {
+      it("looks up ignoring case and records the canonical spelling", () => {
+          var cases = map[string]string{
+            "simple": "simple",
+            "SIMPLE": "simple",
+            "counter": "counter",
+            "Counter": "counter",
+            "webLab": "webLab",
+            "weblab": "webLab",
+            "WEBLAB": "webLab",
+            " webLab": "webLab",
+          }
+          for (input, want of cases) {
+            var tmpl, ok = LookupNamedTemplate(input)
+            expect(ok).toBe(true)
+            expect(tmpl.Name).toBe(want)
+          }
+          for (input of ["", "bogus", "web-lab", "console", "ui_apk"]) {
+            var _, ok = LookupNamedTemplate(input)
+            expect(ok).toBe(false)
+          }
+        })
+      it("keeps the catalog contract the CLI lists", () => {
+          expect(len(NamedTemplates)).toBe(3)
+          expect(NamedTemplates[0].Name).toBe("simple")
+          expect(NamedTemplates[0].DefaultName).toBe("notify")
+          expect(NamedTemplates[0].Type).toBe(ProjectTypeUIAPK)
+          expect(NamedTemplates[0].Framework).toBe(UIFrameworkXML)
+          expect(NamedTemplates[1].Name).toBe("counter")
+          expect(NamedTemplates[1].DefaultName).toBe("Counter")
+          expect(NamedTemplates[1].Type).toBe(ProjectTypeUIAPK)
+          expect(NamedTemplates[1].Framework).toBe(UIFrameworkCompose)
+          expect(NamedTemplates[2].Name).toBe("webLab")
+          expect(NamedTemplates[2].DefaultName).toBe("WebLab")
+          expect(NamedTemplates[2].Type).toBe(ProjectTypeWebApp)
+          expect(`${NamedTemplates[2].Framework}`).toBe("")
+          for (tmpl of NamedTemplates) {
+            expect(tmpl.Description == "").toBe(false)
+          }
+          expect(NamedTemplateNames()).toBe("simple, counter, webLab")
+        })
+      it("labels the engine each template implies", () => {
+          expect(NamedTemplates[0].TypeLabel()).toBe("ui_apk (xml)")
+          expect(NamedTemplates[1].TypeLabel()).toBe("ui_apk (compose)")
+          expect(NamedTemplates[2].TypeLabel()).toBe("webapp")
+        })
+      it("cleans a recorded template that no longer matches", () => {
+          var project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Template: "SIMPLE"}
+          project.NormalizeTypeFields()
+          expect(project.Template).toBe("simple")
+          project = &Project{Type: ProjectTypeWebApp, Template: "simple"}
+          project.NormalizeTypeFields()
+          expect(project.Template).toBe("")
+          project = &Project{Type: ProjectTypeConsole, Template: "counter"}
+          project.NormalizeTypeFields()
+          expect(project.Template).toBe("")
+        })
+      it("carries template files and mappings", () => {
+          var tmpl = Template{
+            Name: "main",
+            SourcePath: "templates/main",
+            DestPath: "app/main",
+            Placeholders: map[string]string{"name": "App"},
+          }
+          expect(tmpl.Placeholders["name"]).toBe("App")
+          var mapping = TemplateMapping{Dest: "icon.png", Template: "icon", Internal: true, Binary: true}
+          expect(mapping.Binary).toBe(true)
+          expect(mapping.Internal).toBe(true)
+        })
+    })
+}
+
+func TestUpdate() {
+  describe("update entity", () => {
+      it("orders the levels", () => {
+          expect(UpdateLevelOptional < UpdateLevelPatch).toBe(true)
+          expect(UpdateLevelPatch < UpdateLevelMinor).toBe(true)
+          expect(UpdateLevelMinor < UpdateLevelMajor).toBe(true)
+          expect(UpdateLevelMajor < UpdateLevelCritical).toBe(true)
+        })
+      it("preserves the update info fields", () => {
+          var info = &UpdateInfo{
+            CurrentVersion: "1.0.0",
+            LatestVersion: "1.1.0",
+            Level: UpdateLevelMinor,
+            ReleaseNotes: "Bug fixes and improvements",
+            DownloadURL: "https://github.com/TheKingDevs/tamk/releases/v1.1.0",
+          }
+          expect(info.CurrentVersion).toBe("1.0.0")
+          expect(info.Level).toBe(UpdateLevelMinor)
+          expect(info.LatestVersion).toBe("1.1.0")
+          expect(info.ReleaseNotes == "").toBe(false)
+          expect(info.DownloadURL == "").toBe(false)
+        })
+    })
+}

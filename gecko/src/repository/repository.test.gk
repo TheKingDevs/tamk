@@ -1,0 +1,239 @@
+package repository
+
+import testContext from "context"
+import testEntity from "tamk/entity"
+import tamkErrors from "tamk/tamkerrors"
+import { describe, expect, it } from "gecko/test"
+
+// The contracts have no production consumer in the beta yet: the use
+// cases that depend on them migrate in a later slice. Until then
+// these in-memory implementations are the consumer, proving each
+// contract can be implemented by extension and dispatched through
+// the base class, which is also how a test double is written now.
+class MemoryProjectRepository extends ProjectRepository {
+  saved: map[string]*testEntity.Project
+
+  constructor() {
+    super()
+    this.saved = map[string]*testEntity.Project{}
+  }
+
+  Save(ctx: testContext.Context, project: *testEntity.Project, path: string): error {
+    this.saved[path] = project
+    return null
+  }
+
+  Load(ctx: testContext.Context, path: string): (*testEntity.Project, error) {
+    var project, ok = this.saved[path]
+    if (!ok) {
+      return null, tamkErrors.ErrProjectNotFound
+    }
+    return project, null
+  }
+
+  Exists(ctx: testContext.Context, path: string): bool {
+    var _, ok = this.saved[path]
+    return ok
+  }
+}
+
+class MemoryBuildRepository extends BuildRepository {
+  caches: map[string]*testEntity.BuildCache
+
+  constructor() {
+    super()
+    this.caches = map[string]*testEntity.BuildCache{}
+  }
+
+  CalculateProjectHash(ctx: testContext.Context, projectPath: string): (string, error) {
+    return `hash-of-${projectPath}`, null
+  }
+
+  LoadCache(ctx: testContext.Context, projectPath: string): (*testEntity.BuildCache, error) {
+    var cache, ok = this.caches[projectPath]
+    if (!ok) {
+      return &testEntity.BuildCache{}, null
+    }
+    return cache, null
+  }
+
+  SaveCache(ctx: testContext.Context, projectPath: string, cache: *testEntity.BuildCache): error {
+    this.caches[projectPath] = cache
+    return null
+  }
+
+  MustRecompile(ctx: testContext.Context, projectPath: string, currentHash: string): (bool, error) {
+    var cache, err = this.LoadCache(ctx, projectPath)
+    if (err != null) {
+      return false, err
+    }
+    return cache.Hash != currentHash, null
+  }
+}
+
+class MemoryTemplateRepository extends TemplateRepository {
+  written: map[string]string
+
+  constructor() {
+    super()
+    this.written = map[string]string{}
+  }
+
+  LoadTemplateForType(ctx: testContext.Context, projectType: string, name: string): (string, error) {
+    return `template ${projectType}/${name}`, null
+  }
+
+  ApplyPlaceholdersFor(destPath: string, content: string, placeholders: map[string]string): string {
+    var result = content
+    for (key, value of placeholders) {
+      result = result + ` ${key}=${value}`
+    }
+    return result
+  }
+
+  WriteTemplate(ctx: testContext.Context, projectPath: string, destPath: string, content: string): error {
+    this.written[destPath] = content
+    return null
+  }
+
+  GetMappings(ctx: testContext.Context, projectType: string, isInternal: bool): ([]testEntity.TemplateMapping, error) {
+    return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: projectType, Internal: isInternal}}, null
+  }
+
+  GetNamedTemplateMappings(ctx: testContext.Context, template: string, isInternal: bool): ([]testEntity.TemplateMapping, error) {
+    return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: template, Internal: isInternal}}, null
+  }
+}
+
+class MemoryUpdateRepository extends UpdateRepository {
+  constructor() {
+    super()
+  }
+
+  CheckForUpdates(ctx: testContext.Context, currentVersion: string): (*testEntity.UpdateInfo, error) {
+    return &testEntity.UpdateInfo{CurrentVersion: currentVersion, LatestVersion: "9.9.9", Level: testEntity.UpdateLevelMajor}, null
+  }
+
+  DetectUpdateLevel(latestVersion: string, currentVersion: string, releaseNotes: string): testEntity.UpdateLevel {
+    return testEntity.UpdateLevelMajor
+  }
+
+  DownloadUpdate(ctx: testContext.Context, url: string, destPath: string, onProgress: func(written: int64, total: int64)): error {
+    onProgress(50, 100)
+    onProgress(100, 100)
+    return null
+  }
+
+  FetchText(ctx: testContext.Context, url: string): (string, error) {
+    return `text from ${url}`, null
+  }
+}
+
+func TestProjectRepositoryContract() {
+  describe("ProjectRepository contract", () => {
+      it("dispatches through the base class to the implementation", () => {
+          var repo: *ProjectRepository = new MemoryProjectRepository()
+          var ctx = testContext.Background()
+          var project = &testEntity.Project{Name: "App", Type: testEntity.ProjectTypeWebApp}
+          expect(repo.Exists(ctx, "/tmp/app")).toBe(false)
+          expect(repo.Save(ctx, project, "/tmp/app")).toBeNull()
+          expect(repo.Exists(ctx, "/tmp/app")).toBe(true)
+          var loaded, err = repo.Load(ctx, "/tmp/app")
+          expect(err).toBeNull()
+          expect(loaded.Name).toBe("App")
+        })
+      it("reports a missing project with the shared sentinel", () => {
+          var repo: *ProjectRepository = new MemoryProjectRepository()
+          var _, err = repo.Load(testContext.Background(), "/nope")
+          expect(err).toBe(tamkErrors.ErrProjectNotFound)
+        })
+    })
+}
+
+func TestBuildRepositoryContract() {
+  describe("BuildRepository contract", () => {
+      it("hashes, caches and decides recompilation", () => {
+          var repo: *BuildRepository = new MemoryBuildRepository()
+          var ctx = testContext.Background()
+          var hash, hashErr = repo.CalculateProjectHash(ctx, "/tmp/app")
+          expect(hashErr).toBeNull()
+          expect(hash).toBe("hash-of-/tmp/app")
+          var must, mustErr = repo.MustRecompile(ctx, "/tmp/app", hash)
+          expect(mustErr).toBeNull()
+          expect(must).toBe(true)
+          expect(repo.SaveCache(ctx, "/tmp/app", &testEntity.BuildCache{Hash: hash})).toBeNull()
+          var cache, cacheErr = repo.LoadCache(ctx, "/tmp/app")
+          expect(cacheErr).toBeNull()
+          expect(cache.Hash).toBe(hash)
+          var again, againErr = repo.MustRecompile(ctx, "/tmp/app", hash)
+          expect(againErr).toBeNull()
+          expect(again).toBe(false)
+        })
+    })
+}
+
+func TestTemplateRepositoryContract() {
+  describe("TemplateRepository contract", () => {
+      it("loads, fills, writes and maps templates", () => {
+          var repo: *TemplateRepository = new MemoryTemplateRepository()
+          var ctx = testContext.Background()
+          var content, err = repo.LoadTemplateForType(ctx, "webapp", "main")
+          expect(err).toBeNull()
+          expect(content).toBe("template webapp/main")
+          var filled = repo.ApplyPlaceholdersFor("main", content, map[string]string{"name": "App"})
+          expect(filled).toBe("template webapp/main name=App")
+          expect(repo.WriteTemplate(ctx, "/tmp/app", "main", filled)).toBeNull()
+          var mappings, mapErr = repo.GetMappings(ctx, "webapp", true)
+          expect(mapErr).toBeNull()
+          expect(len(mappings)).toBe(1)
+          expect(mappings[0].Internal).toBe(true)
+          var named, namedErr = repo.GetNamedTemplateMappings(ctx, "webLab", false)
+          expect(namedErr).toBeNull()
+          expect(named[0].Template).toBe("webLab")
+        })
+    })
+}
+
+func TestUpdateRepositoryContract() {
+  describe("UpdateRepository contract", () => {
+      it("checks, classifies, downloads with progress and fetches", () => {
+          var repo: *UpdateRepository = new MemoryUpdateRepository()
+          var ctx = testContext.Background()
+          var info, err = repo.CheckForUpdates(ctx, "1.0.0")
+          expect(err).toBeNull()
+          expect(info.CurrentVersion).toBe("1.0.0")
+          expect(info.LatestVersion).toBe("9.9.9")
+          expect(repo.DetectUpdateLevel("9.9.9", "1.0.0", "")).toBe(testEntity.UpdateLevelMajor)
+          var reports: []int64 = []
+          var downloadErr = repo.DownloadUpdate(ctx, "https://example.com/tamk", "/tmp/tamk", (written: int64, total: int64) => {
+              reports = append(reports, written)
+            })
+          expect(downloadErr).toBeNull()
+          expect(len(reports)).toBe(2)
+          expect(reports[1] == 100).toBe(true)
+          var text, textErr = repo.FetchText(ctx, "https://example.com/notes")
+          expect(textErr).toBeNull()
+          expect(text).toBe("text from https://example.com/notes")
+        })
+    })
+}
+
+func TestContractBaseFailsLoudly() {
+  describe("contract base classes", () => {
+      it("throw instead of pretending an unimplemented method worked", () => {
+          expect(unimplementedMessage()).toBe("ProjectRepository.Exists is not implemented")
+        })
+    })
+}
+
+// try/catch is a statement, not valid inside the it callback, so the
+// probe lives in its own function.
+func unimplementedMessage(): string {
+  var repo = new ProjectRepository()
+  try {
+    repo.Exists(testContext.Background(), "/tmp/app")
+  } catch (e) {
+    return `${e}`
+  }
+  return ""
+}

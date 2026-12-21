@@ -1,0 +1,65 @@
+package tamkerrors
+
+// Shared sentinel errors (the Go original is pkg/errors; the Gecko
+// package cannot be named errors because a local directory with that
+// name shadows the standard library errors package for the whole
+// project, breaking errors.Is everywhere else). Callers match them with errors.Is through
+// whatever cause chain wraps them.
+export var ErrProjectNotFound = error("project not found")
+
+export var ErrKeystoreNotFound = error("keystore not found")
+
+export var ErrKeystoreInvalidPass = error("keystore password incorrect")
+
+export var ErrNotAWebAppProject = error("not a WebApp project")
+
+export var ErrAPKBaseNotFound = error("APK base not found (build the project first)")
+
+/**
+ * BuildError is a build failure tied to the phase that was running.
+ * The message names the clean stage the user saw, never the internal
+ * tool that happened to fail inside it; the cause after the colon is
+ * the real one, unchanged, so the user can act on it.
+ */
+export interface BuildError {
+  Phase: string
+  Err: error
+}
+
+// phaseStage names a build phase the way the user sees the build.
+func phaseStage(phase: string): string {
+  switch (phase) {
+    case "aapt2_compile", "aapt2_link": {
+      return "preparing resources"
+    }
+    case "kotlin_compile": {
+      return "compiling code"
+    }
+    case "d8": {
+      return "preparing code"
+    }
+    case "r8": {
+      return "optimizing and protecting code"
+    }
+    case "package_dex", "zipalign": {
+      return "packaging the app"
+    }
+    case "apk_sign": {
+      return "signing the app"
+    }
+    case "aab_build": {
+      return "packaging the app bundle"
+    }
+    default {
+      return "building"
+    }
+  }
+}
+
+export func (e: *BuildError) Error(): string {
+  return `build failed while ${phaseStage(e.Phase)}: ${e.Err}`
+}
+
+export func (e: *BuildError) Unwrap(): error {
+  return e.Err
+}

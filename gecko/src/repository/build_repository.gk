@@ -1,0 +1,31 @@
+package repository
+
+import buildContext from "context"
+import buildEntity from "tamk/entity"
+
+/**
+ * BuildRepository is the contract for build-cache state: hashing a
+ * project, loading and saving the cache record, and deciding
+ * whether a recompile is needed. Same redesign as
+ * ProjectRepository: a base class implementations extend and
+ * override; see that file for what the redesign keeps and loses.
+ */
+export class BuildRepository {
+  CalculateProjectHash(ctx: buildContext.Context, projectPath: string): (string, error) {
+    throw "BuildRepository.CalculateProjectHash is not implemented"
+  }
+
+  LoadCache(ctx: buildContext.Context, projectPath: string): (*buildEntity.BuildCache, error) {
+    throw "BuildRepository.LoadCache is not implemented"
+  }
+
+  SaveCache(ctx: buildContext.Context, projectPath: string, cache: *buildEntity.BuildCache): error {
+    throw "BuildRepository.SaveCache is not implemented"
+  }
+
+  MustRecompile(ctx: buildContext.Context, projectPath: string, currentHash: string): (bool, error) {
+    throw "BuildRepository.MustRecompile is not implemented"
+  }
+}
+
+export { CalculateProjectHash, LoadCache, SaveCache, MustRecompile }

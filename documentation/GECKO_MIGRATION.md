@@ -100,7 +100,7 @@ toolchain built with that fix until it lands upstream.
 | Point | Size | Verdict |
 | --- | --- | --- |
 | `go:embed` | 6 directives, 4 files; templates/pages/catalog (~688 KB), `android.jar` (21 MB), Windows-only jars/zip (~98 MB) | Needs a Gecko embed story proven per asset class: small text first, then the template tree, then large binaries. Unproven; own slice. |
-| Behavioral interfaces | 5 declarations, 30 methods (`domain/repository` x4, `tools.ToolManager` x14) | Gecko `interface` is a data shape, not a method set. Each contract needs a redesign (class/concrete type), not a translation. |
+| Behavioral interfaces | 5 declarations, 30 methods (`domain/repository` x4, `tools.ToolManager` x14) | Gecko `interface` is a data shape, not a method set. The 4 repository contracts were redesigned as base classes in slice 3 (below); `tools.ToolManager` gets the same treatment in its slice. |
 | `os/exec` | 39 calls, 16 files; heart of the build pipeline | Standard library; viable, but the build pipeline migrates late and needs device proof. |
 | `archive/zip` | 8 files | Standard library; viable with the build slice. |
 | HTTP server/client | 2 servers (dev/HMR, install page), 3 clients | Standard library; viable. WebSocket handler needs `gorilla/websocket` via `gpm` (unblocked) or a rewrite. |
@@ -120,7 +120,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | --- | --- | --- | --- |
 | 1 | `internal/domain/valueobject` → `gecko/src/valueobject/` + beta entry point (`version`/`help`/`validate`) | done | Same behavior and test cases; 9 Gecko tests pass; linux/amd64 and android/arm64 builds proven. |
 | 2 | `pkg/qrcode` → `gecko/src/qrcode/` + `x/term` leaf → `gecko/src/terminal/` + beta `qr <url>` command | done | External modules unblocked (above); 6 new Gecko tests, 15 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven. |
-| 3 | `pkg/errors` + `internal/domain/entity` + `internal/domain/repository` | next | Pure domain, stdlib only; repository contracts need the interface redesign. |
+| 3 | `pkg/errors` + `internal/domain/entity` + `internal/domain/repository` | done | Errors/entities as shapes and sentinels; the 4 repository contracts redesigned as base classes (below); 37 new Gecko tests, 52 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-cache install/build/test proven. |
 | 4 | `assets` + `internal/bundled` (embed proof) | next | Small text embed first, then the 99-file template tree. |
 | 5 | `internal/config` | next | Platform paths/env; high fan-in, stdlib only. |
 | 6 | `pkg/logger` + `pkg/progress` | next | Terminal + concurrency proof; `x/term` leaf already migrated in slice 2. |
@@ -178,6 +178,71 @@ of estimated.
 | Cross-compile | not measured (no Go toolchain here; the driver cross build produced no binary) | windows/amd64 10.59 s, 3,500,544 bytes; android/arm64 6.51 s, 3,406,673 bytes | Gecko cross targets proven from the same command; the Go comparison needs a machine with Go installed. |
 | Test run | not measured (no `go test` here) | 15 cases in 7.62 s wall, compile included | Gecko test time is mostly compilation; case execution itself is milliseconds. |
 
+### Slice 3 — errors, entities and repository contracts
+
+The contract redesign, decided per contract and applied to all four
+(`ProjectRepository` 3 methods, `BuildRepository` 4,
+`TemplateRepository` 5, `UpdateRepository` 4): each Go behavioral
+interface becomes a Gecko base class whose methods throw
+"not implemented"; an implementation extends it and overrides every
+method, and callers depend on the base class. Proven by in-memory
+implementations in the test suite dispatching through base-typed
+references, including the `context.Context` parameters, pointer
+entities, slice results and the download progress callback. The
+alternative — a data shape of function fields — was rejected: it
+loses the named contract and method grouping, and an unset field
+panics at call time instead of failing at the contract.
+
+What the redesign keeps: inversion of control (use cases will depend
+on the base class, not the filesystem implementation), virtual
+dispatch, subtyping in parameters/returns, and test doubles (a fake
+is a subclass; the four in-memory fakes are exactly that). What it
+loses, honestly: structural satisfaction — a type that merely has
+the methods no longer qualifies, implementations must explicitly
+extend, and adapting a foreign type takes a wrapper subclass; there
+is no interface composition/embedding and no downcast or type switch
+over contracts yet; forgetting an override is a runtime throw, not
+a compile error (the base method names itself in the message, and
+the test suite proves that path). None of the four contracts needed
+structural satisfaction or composition in the Go code — each has
+exactly one production implementation and is consumed through the
+interface — so no contract was held back on `test`; if
+`tools.ToolManager` (14 methods) turns out to need either, it will
+be named there.
+
+| Measure | Go | Gecko | Reading |
+| --- | ---: | ---: | --- |
+| Production lines (`pkg/errors` 50 + `entity` 381 + `domain/repository` 71) | 502 | 583 | Gecko is ~16% longer here: 16 contract methods each carry a throw body the Go interface did not need, every public name carries an explicit `export`, and the redesign cost is documented in the contract files themselves. Pure entity/error logic is at parity; the contract tax is the difference. |
+| Test lines / cases | 383 lines, 17 test functions, 0 for the contracts | 617 lines, 37 cases | All Go cases ported, plus coverage that did not exist: the full `NormalizeTypeFields` matrix (only the template field was tested), every `BuildError` phase mapping, `TypeLabel`, the security JSON field names, and the four contracts with fakes. More lines because there is more proven, not more boilerplate per case. |
+| Dependencies | 0 | 0 | Stdlib only on both sides (`context`, `strings`, `encoding/json` in tests). |
+| Binary size (beta, linux/amd64) | not measured (no Go toolchain here) | 3,279,711 bytes warm build; 3,279,558 cold | Slice 2 beta was 3,280,029 bytes; the domain slice adds no measurable size because the beta entry point does not pull the contracts into a command yet — the test suite is their consumer until the use-case slice, and that is named rather than hidden behind a fake command. |
+| Cold build (clean copy, fresh `GKCACHE`) | not measured | 27.81 s after a 5.06 s `gpm install` | Same method as slice 2 (34.81 s cold then); one sample each, treat as shape, not a race. |
+| Warm build | not measured | 1.80 s linux, 1.86 s android/arm64, 2.24 s windows/amd64 | Warm is fast again once staged; slice 2's 6.27 s warm sample included dependency re-verification after install. |
+| Test run | not measured (no `go test` here) | 52 cases, 8.66 s wall warm, 12.03 s in the clean copy | Compilation dominates; case execution is microseconds. |
+
+Friction found in slice 3:
+
+- A local package directory named `errors` shadows the standard
+  library `errors` package for the whole project: `errors.Is` stops
+  resolving even through an alias, including in packages migrated
+  earlier. The migrated package therefore lives in
+  `gecko/src/tamkerrors/` (package `tamkerrors`), a deliberate name
+  divergence from Go's `pkg/errors`, documented in the file. It can
+  take the original name back when the toolchain resolves standard
+  library and local packages by path instead of by directory name.
+- `expect(...).toBe(...)` is type-strict: a defined string type
+  (`ProjectType`) is not equal to its string spelling in `toBe`,
+  while `==` compares them fine. Tests interpolate typed values
+  (`` `${value}` ``) when asserting the spelling.
+- `try`/`catch` is a statement and cannot appear inside the `it`
+  callback; probing a throw needs a helper function outside the
+  callback.
+- The duplicate-import-name friction from slices 1-2 is now the
+  dominant style tax: four contract files in one package each import
+  `context` and the entity package under per-file aliases
+  (`projectContext`, `buildEntity`, ...). It needs the toolchain fix
+  before the use-case monolith moves.
+
 ### Accumulated reading
 
 **What improved.** Test ergonomics (same cases, ~half the lines,
@@ -208,8 +273,11 @@ one by one — slice 2 fixed three of them. Compile-cache maturity
 shows in the warm-build number.
 
 **What the migration loses, and how it is covered.** Behavioral
-interfaces (5 declarations) have no direct Gecko spelling; each
-contract is redesigned per slice instead of translated.
+interfaces have no direct Gecko spelling; the 4 repository contracts
+became base classes in slice 3, keeping inversion and dispatch and
+losing structural satisfaction, composition and compile-time
+completeness (details and cover in the slice 3 section).
+`tools.ToolManager` is the remaining one.
 `go:embed` has no proven Gecko equivalent yet; it gets its own
 slice, small text first. Anything the beta cannot do yet stays in
 the official Go release, which remains the only supported binary
