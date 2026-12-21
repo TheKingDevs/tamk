@@ -134,7 +134,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 7 | `pkg/download` + `internal/repository/filesystem` | done | Hardened download (HTTPS only, limited, atomic, measured progress into the spinner) and the three file-backed repositories extending the slice 3 contracts; 53 new Gecko tests, 169 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `download` and `project` commands are the consumers. `internal/repository/update_repository.go` (335 lines, update checks) stays for its own slice; it is the remaining repository implementation. |
 | 8 | `pkg/watcher` + HMR leaf of `internal/usecase` | done | Watcher whole plus the HMR/dev-server leaf carved from the monolith (origin/host/symlink checks, 32-client cap, frame limit, keepalive); 27 new Gecko tests, 196 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, live `dev` preview proven on loopback. The beta `dev <assets-directory> [--no-ws]` command is the consumer. `DevModeUseCase` orchestration (password, rebuild, WebApp status) stays for the use-case slice. |
 | 9 | `internal/tools` | done | Whole package: catalog, JDK resolution, pinned managed copies with Termux shebang repair, version probes, single embedded Android platform with SHA-256 legacy migration, per-OS managers behind the `ToolManager` base class. Android platform embedded in every build; Windows set embedded only in the Windows build (build-tagged file, proven by cross-build sizes). 52 new Gecko tests, 248 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/test/build proven, live `tools` preflight proven (missing and found). The beta `tools [--setup]` command is the consumer. Devices/adb and the per-RAM Java heap live in `internal/usecase` in both lines and stay for slice 10. |
-| 10 | `internal/usecase`, in pieces | next | The monolith; build pipeline and hardening last, with device proof per piece. |
+| 10 | `internal/usecase`, in pieces | in progress | The monolith, split into the pieces below; build pipeline and hardening last, with a signed-APK proof. |
 | 11 | `internal/delivery/cli` | next | Cobra via `gpm` proven in slice 2; wizard and shell included. |
 
 ## Friction found in slice 1
@@ -836,6 +836,56 @@ Friction found in slice 9:
 - The 512 MB tmpfs `/tmp` cannot stage the Windows embed set;
   cross-builds need a roomier `TMPDIR`, same as slice 4.
 
+
+
+### Slice 10 — use cases in pieces (`internal/usecase`, 16,757 lines)
+
+The monolith migrates as one Gecko package, `gecko/src/usecase/`,
+piece by piece in dependency order: leaf helpers first, the build
+pipeline and hardening last. A piece is done only when its Gecko
+form builds, its ported test cases pass with the same assertions
+as the Go original (plus new coverage where Go had none), and the
+measured comparative for the piece is recorded below. Increments
+proven on `test` promote to `beta` by merge; the official Go
+`main` is untouched and the experimental warning stands.
+
+`hmr_server.go` (257 lines) already migrated in slice 8 as
+`gecko/src/devserver/`; in this slice it is wiring only — the
+development piece consumes `devserver.NewHMRServer` instead of a
+second copy. `internal/repository/update_repository.go` (335
+lines), the last repository implementation left by slice 7,
+migrates with the update piece as `gecko/src/updaterepo/`, a
+class extending the slice 3 update contract.
+
+Test method, named once: Gecko tests take no `testing.T`
+parameter, so the ported cases run against a small harness type
+in the package's test files that records `Error`/`Errorf`,
+panics a sentinel on `Fatal`/`Fatalf`/`Skip` (recovered by the
+case wrapper, which also runs cleanups and restores the
+environment), and provides `TempDir`, `Setenv`, `Cleanup`,
+`Run` and `Context` with the same meaning. The assertions are
+the Go ones, unchanged; what is lost is the standard runner's
+reporting, parallelism and `-run` filtering, covered by
+`gecko test -name` and by the official line keeping the
+standard suite until the migration completes.
+
+| # | Piece | Go lines | Status |
+| --- | --- | ---: | --- |
+| 10.1 | Leaf helpers: `parallel`, `zip`, `apk_finder`, `tool_versions`, `compile_sdk`, `auth_return`, `app_log`, `run` | 1,620 | next |
+| 10.2 | Libraries, setup, install, update: `library_manager`, `environment_setup`, `install`, `update` (+ `updaterepo` 335) | 1,199 | next |
+| 10.3 | Logs: `logs` | 795 | next |
+| 10.4 | Devices: `device`, `device_registry`, `device_adb`, `device_enable_code` | 2,355 | next |
+| 10.5 | Development: `development` (+ devserver wiring) | 743 | next |
+| 10.6 | Project creation: `project_create`, `icon`, `favicon`, `site_icon_refresh` | 1,678 | next |
+| 10.7 | Maven, AAR, Compose, WebApp runtime: `maven_resolver`, `aar`, `compose`, `webapp_runtime`, `webapp_runtime_kotlin` | 3,584 | next |
+| 10.8 | Build and hardening: `build_env`, `build_governor`, `project_build`, `hardening`, `dex_strip`, `r8_metadata`, `xml_activity` | 4,526 | next |
+
+Line counts are production lines per file on `main`; the pieces
+sum to 16,500, plus the 257 already migrated as devserver =
+16,757. The comparative per piece is appended here as each
+piece lands: production/test lines, cases before and after,
+what improved, what got worse and the plan, what is better in
+each version, and losses with their cover.
 
 ### Accumulated reading
 
