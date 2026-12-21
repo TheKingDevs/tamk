@@ -1,0 +1,95 @@
+package usecase
+
+
+
+
+import securityTemplatesTestOs from "os"
+import securityTemplatesTestFilepath from "path/filepath"
+import securityTemplatesTestStrings from "strings"
+import securityTemplatesTestConfig from "tamk/config"
+import securityTemplatesTestEntity from "tamk/entity"
+import securityTemplatesTestFilesystem from "tamk/filesystem"
+
+func guardianUseCase(t: *TestT): (*BuildProjectUseCase, *securityTemplatesTestConfig.Config) {
+  t.Helper()
+  var cfg = securityTemplatesTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ToolsDir = securityTemplatesTestFilepath.Join(cfg.TAMKHome, "tools")
+  return NewBuildProjectUseCase(cfg, securityTemplatesTestFilesystem.BuildRepositoryAsContract(), securityTemplatesTestFilesystem.ProjectRepositoryAsContract()), cfg
+}
+
+// Guardian templates ship inside the binary: with an empty state
+// directory every template is injected. The old implementation read
+// them from TAMK_HOME/templates, skipped the missing ones at debug
+// level, and still reported all of them injected.
+func TestInjectSecurityTemplates_FromEmbed() {
+  var t = newTestT()
+  defer t.finish()
+  var uc, _ = guardianUseCase(t)
+  var proj = t.TempDir()
+  var project = &securityTemplatesTestEntity.Project{Name: "App", PackageName: "com.example.app"}
+  {
+    var err = uc.injectSecurityTemplates(project, proj)
+    if (err != null) {
+      t.Fatalf("injectSecurityTemplates: %v", err)
+    }
+  }
+  var securityDir = securityTemplatesTestFilepath.Join(proj, "src", "main", "kotlin", "com", "example", "app", "security")
+  for (var tmpl of securityTemplates) {
+    var out = securityTemplatesTestFilepath.Join(securityDir, securityTemplatesTestStrings.TrimSuffix(tmpl, ".tmpl"))
+    var data, err = securityTemplatesTestOs.ReadFile(out)
+    if (err != null) {
+      t.Errorf("security template %s not injected: %v", tmpl, err)
+      continue
+    }
+    if (securityTemplatesTestStrings.Contains(string(data), "{{PACKAGE}}")) {
+      t.Errorf("%s still contains the package placeholder", out)
+    }
+  }
+}
+
+// A user override wins, and a broken override fails the injection
+// instead of silently shipping without the requested protection.
+func TestInjectSecurityTemplates_OverrideAndBrokenOverride() {
+  var t = newTestT()
+  defer t.finish()
+  var uc, cfg = guardianUseCase(t)
+  var project = &securityTemplatesTestEntity.Project{Name: "App", PackageName: "com.example.app"}
+  var override = securityTemplatesTestFilepath.Join(cfg.TAMKHome, "templates", "security", "kotlin", "GuardianBridge.kt.tmpl")
+  {
+    var err = securityTemplatesTestOs.MkdirAll(securityTemplatesTestFilepath.Dir(override), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = securityTemplatesTestOs.WriteFile(override, []byte("package {{PACKAGE}}.security // OVERRIDE"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var proj = t.TempDir()
+  {
+    var err = uc.injectSecurityTemplates(project, proj)
+    if (err != null) {
+      t.Fatalf("injectSecurityTemplates with override: %v", err)
+    }
+  }
+  var data, err = securityTemplatesTestOs.ReadFile(securityTemplatesTestFilepath.Join(proj, "src", "main", "kotlin", "com", "example", "app", "security", "GuardianBridge.kt"))
+  if (err != null || !securityTemplatesTestStrings.Contains(string(data), "OVERRIDE") || !securityTemplatesTestStrings.Contains(string(data), "com.example.app.security")) {
+    t.Errorf("override not used: %q, %v", data, err)
+  }
+  var broken = securityTemplatesTestFilepath.Join(cfg.TAMKHome, "templates", "security", "kotlin", "StringObfuscator.kt.tmpl")
+  {
+    var err = securityTemplatesTestOs.MkdirAll(broken, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = uc.injectSecurityTemplates(project, t.TempDir())
+    if (err == null) {
+      t.Error("broken security override was skipped silently, want error")
+    }
+  }
+}

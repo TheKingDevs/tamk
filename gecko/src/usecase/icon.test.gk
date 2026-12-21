@@ -1,0 +1,236 @@
+package usecase
+
+
+
+
+import iconTestBytes from "bytes"
+import iconTestBase64 from "encoding/base64"
+import iconTestBinary from "encoding/binary"
+import iconTestImage from "image"
+import iconTestColor from "image/color"
+import iconTestJpeg from "image/jpeg"
+import iconTestPng from "image/png"
+import iconTestStrings from "strings"
+
+// AnonShape42c395 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape42c395 {
+  nameValue: string
+  data: []byte
+  format: string
+
+}
+
+// AnonShape905565 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape905565 {
+  nameValue: string
+  data: []byte
+  want: string
+
+}
+
+func solidIcon(size: int, c: iconTestColor.RGBA): *iconTestImage.RGBA {
+  var img = iconTestImage.NewRGBA(iconTestImage.Rect(0, 0, size, size))
+  for (var y of range(size)) {
+    for (var x of range(size)) {
+      img.SetRGBA(x, y, c)
+    }
+  }
+  return img
+}
+
+func pngBytes(t: *TestT, img: iconTestImage.Image): []byte {
+  t.Helper()
+  var buf: iconTestBytes.Buffer
+  {
+    var err = iconTestPng.Encode(&buf, img)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  return buf.Bytes()
+}
+
+func TestDecodeIconImageFormats() {
+  var t = newTestT()
+  defer t.finish()
+  var red = solidIcon(64, iconTestColor.RGBA{200, 30, 30, 255})
+  var jpg: iconTestBytes.Buffer
+  {
+    var err = iconTestJpeg.Encode(&jpg, red, null)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var webp, err = iconTestBase64.StdEncoding.DecodeString(
+    "UklGRlAAAABXRUJQVlA4IEQAAADwAwCdASpAAEAAPjEYi0QiIaERBAAgAwS0gDsAfgAAEZ9x1gArxCmAAP72vgf//MEr8g3ah//+lwfpcH6XB/6LgAAAAA==")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  for (var tc of []AnonShape42c395{
+    {"png", pngBytes(t, red), "png"},
+    {"jpeg", jpg.Bytes(), "jpeg"},
+    {"webp", webp, "webp"},
+    {"ico-png-entry", icoWithPNGEntry(t, pngBytes(t, red), 64), "ico"},
+    {"ico-dib-entry", icoWithDIBEntry(48), "ico"},
+  }) {
+    var img, format, err = DecodeIconImage(tc.data)
+    if (err != null) {
+      t.Errorf("%s: %v", tc.nameValue, err)
+      continue
+    }
+    if (format != tc.format) {
+      t.Errorf("%s: format %q, want %q", tc.nameValue, format, tc.format)
+    }
+    if (img.Bounds().Dx() < MinIconSize) {
+      t.Errorf("%s: decoded %v, want at least %dpx", tc.nameValue, img.Bounds(), MinIconSize)
+    }
+  }
+}
+
+func TestDecodeIconImageRejects() {
+  var t = newTestT()
+  defer t.finish()
+  for (var tc of []AnonShape905565{
+    {"svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100"/></svg>`), "SVG"},
+    {"svg-xml", []byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>`), "SVG"},
+    {"tiny", pngBytes(t, solidIcon(16, iconTestColor.RGBA{0, 0, 0, 255})), "minimum"},
+    {"garbage", []byte("not an image at all, just text padding"), "decode"},
+    {"empty", null, "empty"},
+  }) {
+    {
+      var _, _, err = DecodeIconImage(tc.data)
+      if (err == null ||
+      !iconTestStrings.Contains(err.Error(), tc.want)) {
+        t.Errorf("%s: err = %v, want containing %q", tc.nameValue, err, tc.want)
+      }
+    }
+  }
+}
+
+func icoWithPNGEntry(t: *TestT, pngData: []byte, size: int): []byte {
+  t.Helper()
+  var buf: iconTestBytes.Buffer
+  _ = iconTestBinary.Write(&buf, iconTestBinary.LittleEndian, []uint16{0, 1, 1})
+  buf.WriteByte(byte(size))
+  buf.WriteByte(byte(size))
+  buf.Write([]byte{0, 0, 1, 0, 32, 0})
+  _ = iconTestBinary.Write(&buf, iconTestBinary.LittleEndian, uint32(len(pngData)))
+  _ = iconTestBinary.Write(&buf, iconTestBinary.LittleEndian, uint32(6+16))
+  buf.Write(pngData)
+  return buf.Bytes()
+}
+
+// icoWithDIBEntry builds a 32bpp BMP/DIB icon entry (blue square,
+// alpha 0 everywhere so transparency comes from the AND mask, which
+// is all-clear here: fully opaque).
+func icoWithDIBEntry(size: int): []byte {
+  var rowSize = size * 4
+  var dib = make([]byte, 40+rowSize*size+((size+31)/32)*4*size)
+  iconTestBinary.LittleEndian.PutUint32(dib[0:4], 40)
+  iconTestBinary.LittleEndian.PutUint32(dib[4:8], uint32(size))
+  iconTestBinary.LittleEndian.PutUint32(dib[8:12], uint32(size*2))
+  iconTestBinary.LittleEndian.PutUint16(dib[12:14], 1)
+  iconTestBinary.LittleEndian.PutUint16(dib[14:16], 32)
+  for (var i = 40; i < 40+rowSize*size; i += 4) {
+    dib[i+0] = 220 // B
+    dib[i+1] = 40  // G
+    dib[i+2] = 40  // R
+    dib[i+3] = 0   // A unused
+  }
+  var buf: iconTestBytes.Buffer
+  _ = iconTestBinary.Write(&buf, iconTestBinary.LittleEndian, []uint16{0, 1, 1})
+  buf.WriteByte(byte(size))
+  buf.WriteByte(byte(size))
+  buf.Write([]byte{0, 0, 1, 0, 32, 0})
+  _ = iconTestBinary.Write(&buf, iconTestBinary.LittleEndian, uint32(len(dib)))
+  _ = iconTestBinary.Write(&buf, iconTestBinary.LittleEndian, uint32(6+16))
+  buf.Write(dib)
+  return buf.Bytes()
+}
+
+func TestGenerateIconFiles() {
+  var t = newTestT()
+  defer t.finish()
+  var files, err = GenerateIconFiles(solidIcon(256, iconTestColor.RGBA{200, 30, 30, 255}))
+  if (err != null) {
+    t.Fatal(err)
+  }
+  // 5 densities x (foreground + square + round) + background + 2 adaptive.
+  if (len(files) != 18) {
+    t.Errorf("generated %d files, want 18", len(files))
+  }
+  for (var dest, want of map[string]int{
+    "res/drawable-mdpi/ic_launcher_foreground.png":    108,
+    "res/drawable-xxxhdpi/ic_launcher_foreground.png": 432,
+    "res/mipmap-mdpi/ic_launcher.png":                 48,
+    "res/mipmap-xxxhdpi/ic_launcher_round.png":        192,
+  }) {
+    var cfg, err = iconTestPng.DecodeConfig(iconTestBytes.NewReader(files[dest]))
+    if (err != null || cfg.Width != want || cfg.Height != want) {
+      t.Errorf("%s = %dx%d (%v), want %dx%d", dest, cfg.Width, cfg.Height, err, want, want)
+    }
+  }
+  {
+    var bg = string(files["res/drawable/ic_launcher_background.xml"])
+    if (!iconTestStrings.Contains(bg, "#C81E1E")) {
+      t.Errorf("background not sampled from opaque corners:\n%s", bg)
+    }
+  }
+  {
+    var adaptive = string(files["res/mipmap-anydpi-v26/ic_launcher.xml"])
+    if (!iconTestStrings.Contains(adaptive, "<adaptive-icon")) {
+      t.Errorf("adaptive icon malformed:\n%s", adaptive)
+    }
+    // Round fallback corners are transparent, center opaque.
+  }
+  var round, errNext1 = iconTestPng.Decode(iconTestBytes.NewReader(files["res/mipmap-xxxhdpi/ic_launcher_round.png"]))
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  {
+    var _, _, _, a = round.At(0, 0).RGBA()
+    if (a != 0) {
+      t.Errorf("round corner alpha = %d, want 0", a)
+    }
+  }
+  {
+    var _, _, _, a = round.At(96, 96).RGBA()
+    if (a != 0xFFFF) {
+      t.Errorf("round center alpha = %d, want opaque", a)
+    }
+  }
+}
+
+// Transparent artwork gets a background it cannot vanish into:
+// light artwork on black, dark artwork on white.
+func TestIconBackgroundTransparentArtwork() {
+  var t = newTestT()
+  defer t.finish()
+  var light = iconTestImage.NewRGBA(iconTestImage.Rect(0, 0, 128, 128))
+  for (var y = 32; y < 96; y++) {
+    for (var x = 32; x < 96; x++) {
+      light.SetRGBA(x, y, iconTestColor.RGBA{250, 250, 250, 255})
+    }
+  }
+  {
+    var bg = iconBackground(light)
+    if (bg != (iconTestColor.RGBA{0, 0, 0, 255})) {
+      t.Errorf("light artwork background = %v, want black", bg)
+    }
+  }
+  var dark = iconTestImage.NewRGBA(iconTestImage.Rect(0, 0, 128, 128))
+  for (var y = 32; y < 96; y++) {
+    for (var x = 32; x < 96; x++) {
+      dark.SetRGBA(x, y, iconTestColor.RGBA{20, 20, 20, 255})
+    }
+  }
+  {
+    var bg = iconBackground(dark)
+    if (bg != (iconTestColor.RGBA{255, 255, 255, 255})) {
+      t.Errorf("dark artwork background = %v, want white", bg)
+    }
+  }
+}

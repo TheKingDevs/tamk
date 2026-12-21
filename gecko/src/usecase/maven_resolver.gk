@@ -1,0 +1,973 @@
+package usecase
+
+
+
+
+import mavenResolverContext from "context"
+import mavenResolverJson from "encoding/json"
+import mavenResolverXml from "encoding/xml"
+import mavenResolverErrors from "errors"
+import mavenResolverHttp from "net/http"
+import mavenResolverRegexp from "regexp"
+import mavenResolverSort from "sort"
+import mavenResolverStrconv from "strconv"
+import mavenResolverStrings from "strings"
+import mavenResolverDownload from "tamk/download"
+
+// AnonShapeEe3094 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeEe3094 {
+  versionValue: string
+  targetValue: string
+
+}
+
+// AnonShape42341e is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape42341e {
+  key: string
+  depth: int
+
+}
+
+// AnonShape11536c is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape11536c {
+  Name: string `json:"name"`
+  Attributes: map[string]any `json:"attributes"`
+  AvailableAt: *struct {
+    Group: string `json:"group"`
+    Module: string `json:"module"`
+    Version: string `json:"version"`
+  } `json:"available-at"`
+  Files: []struct {
+    Name: string `json:"name"`
+    URL: string `json:"url"`
+    SHA256: string `json:"sha256"`
+  } `json:"files"`
+  Dependencies: []struct {
+    Group: string `json:"group"`
+    Module: string `json:"module"`
+    Version: struct {
+      Requires: string `json:"requires"`
+      Strictly: string `json:"strictly"`
+      Prefers: string `json:"prefers"`
+    } `json:"version"`
+    Attributes: map[string]any `json:"attributes"`
+    Excludes: []struct {
+      Group: string `json:"group"`
+      Module: string `json:"module"`
+    } `json:"excludes"`
+  } `json:"dependencies"`
+  DependencyConstraints: []struct {
+    Group: string `json:"group"`
+    Module: string `json:"module"`
+    Version: struct {
+      Requires: string `json:"requires"`
+      Strictly: string `json:"strictly"`
+    } `json:"version"`
+  } `json:"dependencyConstraints"`
+
+}
+
+// AnonShape9e468f is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape9e468f {
+  GroupID: string `xml:"groupId"`
+  ArtifactID: string `xml:"artifactId"`
+  Version: string `xml:"version"`
+
+}
+
+// AnonShape0aaad8 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape0aaad8 {
+  Entries: []PomProperty `xml:",any"`
+
+}
+
+// AnonShapeE27a23 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeE27a23 {
+  Dependencies: []PomDependency `xml:"dependencies>dependency"`
+
+}
+
+// AnonShape737e1a is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape737e1a {
+  GroupID: string `xml:"groupId"`
+  ArtifactID: string `xml:"artifactId"`
+
+}
+
+// Maven resolution for Android libraries.
+//
+// tamk does not embed a full build system, so this resolver implements
+// the subset of Maven/Gradle semantics AndroidX libraries actually use:
+//
+//   - Gradle module metadata (.module) is preferred: the java-runtime
+//     variant for Android (libraryelements aar/jar, jvm.environment
+//     android or absent, kotlin platform androidJvm or absent) is
+//     selected, and "available-at" redirects (Kotlin multiplatform
+//     roots such as androidx.compose.ui:ui -> ui-android) are followed.
+//   - POMs are the fallback (kotlinx, annotations, jspecify, ...):
+//     compile/runtime scope, non-optional dependencies, properties,
+//     dependencyManagement versions and parent POM inheritance.
+//   - Version conflicts resolve to the highest version, like Gradle.
+//   - Exclusions declared on a dependency edge prune that subtree.
+//   - Repositories are Google Maven (dl.google.com) and Maven Central
+//     (repo1.maven.org), always HTTPS through the hardened download
+//     path. The repository that serves a coordinate is recorded so the
+//     artifact itself is fetched from the same origin.
+//
+// Version ranges and dependency constraints are intentionally not
+// supported: tamk pins its root coordinates (see compose.go) and the
+// transitive graph is resolved deterministically from them. A range in
+// metadata fails loudly instead of silently picking something.
+const (
+  googleMavenBase  = "https://dl.google.com/dl/android/maven2/"
+  centralMavenBase = "https://repo1.maven.org/maven2/"
+)
+
+interface MavenCoordinate {
+  Group: string `json:"group"`
+  Artifact: string `json:"artifact"`
+  Version: string `json:"version"`
+}
+
+func (c: MavenCoordinate) key(): string {
+  return c.Group + ":" + c.Artifact
+}
+
+func (c: MavenCoordinate) String(): string {
+  return c.Group + ":" + c.Artifact + ":" + c.Version
+}
+
+var mavenSegmentPattern = mavenResolverRegexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+func validateCoordinate(c: MavenCoordinate): error {
+  for (var seg of []string{c.Group, c.Artifact, c.Version}) {
+    if (!mavenSegmentPattern.MatchString(seg) || mavenResolverStrings.Contains(seg, "..")) {
+      return error(`invalid maven coordinate ${quote(c.String())}`)
+    }
+  }
+  return null
+}
+
+// resolvedArtifact is one node of the resolved graph: the coordinate to
+// download, the file name the repository serves it as, and the BFS depth
+// from the roots (roots are depth 0; shallower libraries win resource
+// conflicts at link time).
+interface ResolvedArtifact {
+  Coordinate: MavenCoordinate `json:"coordinate"`
+  File: string `json:"file"`
+  URL: string `json:"url"`
+  // SHA256 from Gradle module metadata when published; downloads are
+  // verified against it.
+  SHA256: string `json:"sha256,omitempty"`
+  Depth: int `json:"depth"`
+}
+
+func (a: ResolvedArtifact) isAAR(): bool {
+  return mavenResolverStrings.HasSuffix(a.File, ".aar")
+}
+
+type mavenFetcher func(ctx: mavenResolverContext.Context, url: string): ([]byte, error)
+
+func defaultMavenFetch(ctx: mavenResolverContext.Context, url: string): ([]byte, error) {
+  return mavenResolverDownload.Fetch(ctx, url, 16<<20)
+}
+
+interface MavenResolver {
+  fetch: mavenFetcher
+  // metaCache holds prefetched metadata (fetched in parallel batches;
+  // applied in queue order so selection semantics stay deterministic).
+  metaCache: map[string]MetaResult
+  // skip drops coordinates entirely (the Kotlin standard library is
+  // provided by the compiler distribution, so downloading another
+  // copy would only duplicate classes in the DEX).
+  skip: func(MavenCoordinate): bool
+}
+
+func newMavenResolver(): *MavenResolver {
+  return &MavenResolver{fetch: defaultMavenFetch, metaCache: map[string]MetaResult{}}
+}
+
+interface MetaResult {
+  meta: *ArtifactMetadata
+  err: error
+}
+
+// prefetch fetches metadata for the next batch of queued coordinates in
+// parallel. Errors are cached and only surfaced if the coordinate is
+// still needed when its turn comes.
+func (r: *MavenResolver) prefetch(ctx: mavenResolverContext.Context, queue: []ResolveRequest) {
+  var seen = map[string]bool{}
+  var batch: []MavenCoordinate
+  var limit = currentBuildLimits().download * 4
+  for (var req of queue) {
+    if (len(batch) >= limit) {
+      break
+    }
+    var key = req.coord.String()
+    if (seen[key]) {
+      continue
+    }
+    seen[key] = true
+    {
+      var _, cached = r.metaCache[key]
+      if (!cached) {
+        batch = append(batch, req.coord)
+      }
+    }
+  }
+  if (len(batch) <= 1) {
+    return
+  }
+  var results = make([]MetaResult, len(batch))
+  _ = parallelFor(len(batch), currentBuildLimits().download, func(i: int): error{
+      var meta, err = r.fetchMetadata(ctx, batch[i])
+      results[i] = MetaResult{meta: meta, err: err}
+      return null
+    })
+  for (var i, coord of batch) {
+    r.metaCache[coord.String()] = results[i]
+  }
+}
+
+// repositoriesFor orders the repositories for a group: AndroidX and
+// Google artifacts live on Google Maven, everything else on Central.
+// The other repository is still tried on a 404.
+func repositoriesFor(group: string): []string {
+  if (mavenResolverStrings.HasPrefix(group, "androidx.") || mavenResolverStrings.HasPrefix(group, "com.google.android") ||
+  mavenResolverStrings.HasPrefix(group, "com.android.") || group == "com.google.guava") {
+    return []string{googleMavenBase, centralMavenBase}
+  }
+  return []string{centralMavenBase, googleMavenBase}
+}
+
+func mavenPath(c: MavenCoordinate, ext: string): string {
+  return mavenResolverStrings.ReplaceAll(c.Group, ".", "/") + "/" + c.Artifact + "/" + c.Version +
+  "/" + c.Artifact + "-" + c.Version + "." + ext
+}
+
+interface ResolveRequest {
+  coord: MavenCoordinate
+  depth: int
+  excludes: map[string]bool
+}
+
+// resolve walks the transitive graph of roots and returns the selected
+// artifacts sorted by depth, then coordinate, so downstream steps
+// (resource overlay order, cache fingerprints) are deterministic.
+func (r: *MavenResolver) resolveArtifacts(ctx: mavenResolverContext.Context, roots: []MavenCoordinate): ([]ResolvedArtifact, error) {
+  var selected = map[string]*ResolvedArtifact{}
+  // aliases records multiplatform redirects: requested key -> the
+  // version that was redirected and the target key. Without it, an
+  // older transitive request for the root coordinate (ui:1.0.1 after
+  // ui:1.13.1 redirected to ui-android) would re-enter the graph and
+  // duplicate classes.
+  type alias AnonShapeEe3094
+  var aliases = map[string]alias{}
+  // edges records dependency keys followed for the selected version
+  // of each artifact, so artifacts only reachable through a
+  // superseded version can be pruned at the end.
+  var edges = map[string]map[string]bool{}
+  // floors are version minimums from dependency constraints.
+  var floors = map[string]string{}
+  var queue = make([]ResolveRequest, 0, len(roots))
+  for (var root of roots) {
+    queue = append(queue, ResolveRequest{coord: root, depth: 0})
+  }
+  // Bound the walk so hostile or broken metadata cannot loop forever.
+  for (var steps = 0; len(queue) > 0; steps++) {
+    if (steps > 4000) {
+      return null, error(`maven resolution exceeded 4000 steps (graph too large or cyclic metadata)`)
+    }
+    var req = queue[0]
+    queue = queue[1:]
+    var coord = req.coord
+    {
+      var floor, ok = floors[coord.key()]
+      if (ok && compareVersions(floor, coord.Version) > 0) {
+        coord.Version = floor
+      }
+    }
+    {
+      var err = validateCoordinate(coord)
+      if (err != null) {
+        return null, err
+      }
+    }
+    if (r.skip != null && r.skip(coord)) {
+      continue
+    }
+    {
+      var prev, ok = selected[coord.key()]
+      if (ok && compareVersions(prev.Coordinate.Version, coord.Version) >= 0) {
+        continue
+      }
+    }
+    {
+      var a, ok = aliases[coord.key()]
+      if (ok && compareVersions(a.versionValue, coord.Version) >= 0) {
+        continue
+      }
+    }
+    r.prefetch(ctx, queue)
+    var meta: *ArtifactMetadata
+    {
+      var cached, ok = r.metaCache[coord.String()]
+      if (ok) {
+        if (cached.err != null) {
+          return null, cached.err
+        }
+        meta = cached.meta
+      } else {
+        var err: error
+        meta, err = r.fetchMetadata(ctx, coord)
+        if (err != null) {
+          return null, err
+        }
+      }
+    }
+    if (meta.redirect != null) {
+      aliases[coord.key()] = alias{versionValue: coord.Version, targetValue: meta.redirect.key()}
+      queue = append([]ResolveRequest{{coord: *meta.redirect, depth: req.depth, excludes: req.excludes}}, queue...)
+      continue
+    }
+    selected[coord.key()] = &ResolvedArtifact{
+      Coordinate: coord,
+      File:       meta.file,
+      URL: meta.repo + mavenResolverStrings.ReplaceAll(coord.Group, ".", "/") + "/" + coord.Artifact +
+      "/" + coord.Version + "/" + meta.file,
+      SHA256: meta.sha256,
+      Depth:  req.depth,
+    }
+    edges[coord.key()] = map[string]bool{}
+    for (var constraint of meta.constraints) {
+      var key = constraint.key()
+      // Record the floor even before the coordinate enters the
+      // graph (the constraining library may be processed before
+      // the dependency that pulls the constrained artifact in).
+      // A floor alone never adds an artifact: it only raises
+      // requests that arrive through real dependencies.
+      {
+        var current, ok = floors[key]
+        if (!ok || compareVersions(constraint.Version, current) > 0) {
+          floors[key] = constraint.Version
+          // Re-queue when the constraint raises a coordinate
+          // that was already selected (or redirected) lower.
+          var needsBump = false
+          {
+            var prev, ok = selected[key]
+            if (ok && compareVersions(prev.Coordinate.Version, constraint.Version) < 0) {
+              needsBump = true
+            }
+          }
+          {
+            var a, ok = aliases[key]
+            if (ok && compareVersions(a.versionValue, constraint.Version) < 0) {
+              needsBump = true
+            }
+          }
+          if (needsBump) {
+            queue = append(queue, ResolveRequest{
+                coord: constraint, depth: req.depth + 1, excludes: req.excludes,
+              })
+          }
+        }
+      }
+    }
+    for (var dep of meta.deps) {
+      if (req.excludes[dep.coord.key()]) {
+        continue
+      }
+      edges[coord.key()][dep.coord.key()] = true
+      var excludes = req.excludes
+      if (len(dep.excludes) > 0) {
+        excludes = map[string]bool{}
+        for (var k in req.excludes) {
+          excludes[k] = true
+        }
+        for (var ex of dep.excludes) {
+          excludes[ex] = true
+        }
+      }
+      queue = append(queue, ResolveRequest{coord: dep.coord, depth: req.depth + 1, excludes: excludes})
+    }
+  }
+  // Prune to what is reachable from the roots through the selected
+  // versions, recomputing depth as the shortest path (shallower
+  // libraries win resource conflicts at link time).
+  var depths = map[string]int{}
+  type visit AnonShape42341e
+  var visits = []visit{}
+  for (var root of roots) {
+    visits = append(visits, visit{key: root.key(), depth: 0})
+  }
+  for (len(visits) > 0) {
+    var v = visits[0]
+    visits = visits[1:]
+    var key = v.key
+    {
+      var a, ok = aliases[key]
+      if (ok) {
+        key = a.targetValue
+      }
+    }
+    {
+      var prev, ok = depths[key]
+      if (ok && prev <= v.depth) {
+        continue
+      }
+    }
+    {
+      var _, ok = selected[key]
+      if (!ok) {
+        continue // skipped coordinate (e.g. kotlin-stdlib)
+      }
+    }
+    depths[key] = v.depth
+    for (var depKey in edges[key]) {
+      visits = append(visits, visit{key: depKey, depth: v.depth + 1})
+    }
+  }
+  var out = make([]ResolvedArtifact, 0, len(depths))
+  for (var key, depth of depths) {
+    var artifact = *selected[key]
+    artifact.Depth = depth
+    out = append(out, artifact)
+  }
+  mavenResolverSort.Slice(out, func(i: int, j: int): bool{
+      if (out[i].Depth != out[j].Depth) {
+        return out[i].Depth < out[j].Depth
+      }
+      return out[i].Coordinate.String() < out[j].Coordinate.String()
+    })
+  return out, null
+}
+
+interface MavenDependency {
+  coord: MavenCoordinate
+  excludes: []string
+}
+
+interface ArtifactMetadata {
+  file: string
+  repo: string
+  sha256: string
+  deps: []MavenDependency
+  constraints: []MavenCoordinate
+  redirect: *MavenCoordinate
+}
+
+// fetchMetadata tries .module then .pom in each repository. A 404 moves
+// to the next format/repository; any other failure is fatal because it
+// means the graph cannot be known.
+func (r: *MavenResolver) fetchMetadata(ctx: mavenResolverContext.Context, coord: MavenCoordinate): (*ArtifactMetadata, error) {
+  var lastErr: error
+  for (var repo of repositoriesFor(coord.Group)) {
+    var data, err = r.fetch(ctx, repo+mavenPath(coord, "module"))
+    if (err == null) {
+      var meta, parseErr = parseModuleMetadata(coord, data)
+      if (parseErr != null) {
+        return null, error(`${coord}`, parseErr)
+      }
+      meta.repo = repo
+      return meta, null
+    }
+    if (!isNotFound(err)) {
+      return null, error(`fetch metadata for ${coord}`, err)
+    }
+    data, err = r.fetch(ctx, repo+mavenPath(coord, "pom"))
+    if (err == null) {
+      var meta, parseErr = r.parsePOM(ctx, coord, repo, data, 0)
+      if (parseErr != null) {
+        return null, error(`${coord}`, parseErr)
+      }
+      meta.repo = repo
+      return meta, null
+    }
+    if (!isNotFound(err)) {
+      return null, error(`fetch metadata for ${coord}`, err)
+    }
+    lastErr = err
+  }
+  return null, error(`artifact ${coord} not found in Google Maven or Maven Central`, lastErr)
+}
+
+func isNotFound(err: error): bool {
+  var httpErr: *mavenResolverDownload.HTTPError
+  return mavenResolverErrors.As(err, &httpErr) && httpErr.StatusCode == mavenResolverHttp.StatusNotFound
+}
+
+// --- Gradle module metadata ---
+interface ModuleMetadata {
+  Variants: []AnonShape11536c `json:"variants"`
+}
+
+func parseModuleMetadata(coord: MavenCoordinate, data: []byte): (*ArtifactMetadata, error) {
+  var mod: ModuleMetadata
+  {
+    var err = mavenResolverJson.Unmarshal(data, &mod)
+    if (err != null) {
+      return null, error(`parse module metadata`, err)
+    }
+    // Prefer the Android variant; pure JVM libraries (kotlinx,
+    // collection-jvm, annotation-jvm) only publish a standard-jvm
+    // variant, which is exactly what belongs in the DEX for them.
+  }
+  for (var wantAndroid of []bool{true, false}) {
+    for (var variant of mod.Variants) {
+      var attrs = variant.Attributes
+      var attr = func(name: string): string{
+        {
+          var v, ok = attrs[name].(string)
+          if (ok) {
+            return v
+          }
+        }
+        return ""
+      }
+      if (attr("org.gradle.category") != "library" || attr("org.gradle.usage") != "java-runtime") {
+        continue
+      }
+      var env = attr("org.gradle.jvm.environment")
+      var platform = attr("org.jetbrains.kotlin.platform.type")
+      var isAndroid = env == "android" || platform == "androidJvm"
+      var isJVM = env == "standard-jvm" || platform == "jvm" || (env == "" && platform == "")
+      if (wantAndroid && !isAndroid && (env != "" || platform != "")) {
+        continue
+      }
+      if (!wantAndroid && !isJVM) {
+        continue
+      }
+      var elements = attr("org.gradle.libraryelements")
+      if (elements != "" && elements != "aar" && elements != "jar") {
+        continue
+      }
+      if (variant.AvailableAt != null) {
+        var redirect = MavenCoordinate{
+          Group:    variant.AvailableAt.Group,
+          Artifact: variant.AvailableAt.Module,
+          Version:  variant.AvailableAt.Version,
+        }
+        {
+          var err = validateCoordinate(redirect)
+          if (err != null) {
+            return null, err
+          }
+        }
+        return &ArtifactMetadata{redirect: &redirect}, null
+      }
+      var meta = &ArtifactMetadata{}
+      if (len(variant.Files) > 0) {
+        // "name" is the local file name (ui.aar); "url" is
+        // what the repository actually serves
+        // (ui-android-1.13.1.aar).
+        meta.file = variant.Files[0].URL
+        if (meta.file == "") {
+          meta.file = variant.Files[0].Name
+        }
+        meta.sha256 = variant.Files[0].SHA256
+      } else {
+        var ext = elements
+        if (ext == "") {
+          ext = "jar"
+        }
+        meta.file = coord.Artifact + "-" + coord.Version + "." + ext
+      }
+      if (!mavenSegmentPattern.MatchString(meta.file) || mavenResolverStrings.Contains(meta.file, "..")) {
+        return null, error(`unsafe artifact file name ${quote(meta.file)} in module metadata`)
+      }
+      for (var dep of variant.Dependencies) {
+        // BOM/platform dependencies only constrain versions;
+        // they carry no artifact to download or dex.
+        {
+          var category, ok = dep.Attributes["org.gradle.category"].(string)
+          if (ok && category == "platform") {
+            continue
+          }
+        }
+        var version = dep.Version.Requires
+        if (version == "") {
+          version = dep.Version.Strictly
+        }
+        if (version == "") {
+          version = dep.Version.Prefers
+        }
+        if (version == "") {
+          continue
+        }
+        if (mavenResolverStrings.HasPrefix(version, "[") || mavenResolverStrings.HasPrefix(version, "(")) {
+          return null, error(`version range ${quote(version)} for ${dep.Group}:${dep.Module} is not supported; pin the root coordinate instead`)
+        }
+        var md = MavenDependency{coord: MavenCoordinate{Group: dep.Group, Artifact: dep.Module, Version: version}}
+        for (var ex of dep.Excludes) {
+          md.excludes = append(md.excludes, ex.Group+":"+ex.Module)
+        }
+        meta.deps = append(meta.deps, md)
+      }
+      // Dependency constraints align atomic groups (all of
+      // androidx.activity at one version, all of compose.ui at
+      // one version). Ignoring them mixes e.g. activity 1.13
+      // with activity-ktx 1.7, whose classes moved into
+      // activity itself: duplicate classes in the DEX.
+      for (var constraint of variant.DependencyConstraints) {
+        var version = constraint.Version.Requires
+        if (version == "") {
+          version = constraint.Version.Strictly
+        }
+        if (version == "" || mavenResolverStrings.HasPrefix(version, "[") || mavenResolverStrings.HasPrefix(version, "(")) {
+          continue
+        }
+        meta.constraints = append(meta.constraints, MavenCoordinate{
+            Group: constraint.Group, Artifact: constraint.Module, Version: version,
+          })
+      }
+      return meta, null
+    }
+  }
+  return null, error(`no Android or JVM java-runtime variant in module metadata`)
+}
+
+// --- POM fallback ---
+interface PomFile {
+  XMLName: mavenResolverXml.Name `xml:"project"`
+  Parent: *AnonShape9e468f `xml:"parent"`
+  GroupID: string `xml:"groupId"`
+  ArtifactID: string `xml:"artifactId"`
+  Version: string `xml:"version"`
+  Packaging: string `xml:"packaging"`
+  Properties: AnonShape0aaad8 `xml:"properties"`
+  DependencyManagement: AnonShapeE27a23 `xml:"dependencyManagement"`
+  Dependencies: []PomDependency `xml:"dependencies>dependency"`
+}
+
+interface PomProperty {
+  XMLName: mavenResolverXml.Name
+  Value: string `xml:",chardata"`
+}
+
+interface PomDependency {
+  GroupID: string `xml:"groupId"`
+  ArtifactID: string `xml:"artifactId"`
+  Version: string `xml:"version"`
+  Type: string `xml:"type"`
+  Scope: string `xml:"scope"`
+  Optional: string `xml:"optional"`
+  Exclusions: []AnonShape737e1a `xml:"exclusions>exclusion"`
+}
+
+func (r: *MavenResolver) parsePOM(ctx: mavenResolverContext.Context, coord: MavenCoordinate, repo: string, data: []byte, depth: int): (*ArtifactMetadata, error) {
+  if (depth > 4) {
+    return null, error(`POM parent chain too deep`)
+  }
+  var pom: PomFile
+  {
+    var err = mavenResolverXml.Unmarshal(data, &pom)
+    if (err != null) {
+      return null, error(`parse POM`, err)
+    }
+  }
+  var props = map[string]string{
+    "project.groupId":    coord.Group,
+    "project.artifactId": coord.Artifact,
+    "project.version":    coord.Version,
+    "pom.groupId":        coord.Group,
+    "pom.version":        coord.Version,
+  }
+  var managed = map[string]string{}
+  var inherited: []PomDependency
+  if (pom.Parent != null && mavenResolverStrings.TrimSpace(pom.Parent.Version) != "") {
+    var parent = MavenCoordinate{
+      Group:    mavenResolverStrings.TrimSpace(pom.Parent.GroupID),
+      Artifact: mavenResolverStrings.TrimSpace(pom.Parent.ArtifactID),
+      Version:  mavenResolverStrings.TrimSpace(pom.Parent.Version),
+    }
+    {
+      var err = validateCoordinate(parent)
+      if (err == null) {
+        var parentData, errNext1 = r.fetch(ctx, repo+mavenPath(parent, "pom"))
+        err = errNext1
+        if (err != null && !isNotFound(err)) {
+          return null, error(`fetch parent POM ${parent}`, err)
+        }
+        if (err == null) {
+          var parentMeta, err = r.parsePOMRaw(ctx, parent, repo, parentData, depth+1)
+          if (err != null) {
+            return null, err
+          }
+          for (var k, v of parentMeta.props) {
+            props[k] = v
+          }
+          for (var k, v of parentMeta.managed) {
+            managed[k] = v
+          }
+          inherited = parentMeta.deps
+        }
+      }
+    }
+  }
+  for (var entry of pom.Properties.Entries) {
+    props[entry.XMLName.Local] = mavenResolverStrings.TrimSpace(entry.Value)
+  }
+  var expand = func(s: string): string{
+    return expandPOMProperties(mavenResolverStrings.TrimSpace(s), props)
+  }
+  for (var dep of pom.DependencyManagement.Dependencies) {
+    {
+      var v = expand(dep.Version)
+      if (v != "") {
+        managed[expand(dep.GroupID)+":"+expand(dep.ArtifactID)] = v
+      }
+    }
+  }
+  var packaging = mavenResolverStrings.TrimSpace(pom.Packaging)
+  if (packaging == "") {
+    packaging = "jar"
+  }
+  var meta = &ArtifactMetadata{file: coord.Artifact + "-" + coord.Version + "." + packaging}
+  var seen = map[string]bool{}
+  for (var dep of append(inherited, pom.Dependencies...)) {
+    var scope = mavenResolverStrings.TrimSpace(dep.Scope)
+    if (scope == "test" || scope == "provided" || scope == "system") {
+      continue
+    }
+    if (mavenResolverStrings.TrimSpace(dep.Optional) == "true") {
+      continue
+    }
+    var depType = mavenResolverStrings.TrimSpace(dep.Type)
+    if (depType == "pom" || scope == "import") {
+      continue // BOM import: tamk pins roots itself
+    }
+    var group, artifact = expand(dep.GroupID), expand(dep.ArtifactID)
+    var version = expand(dep.Version)
+    if (version == "") {
+      version = managed[group+":"+artifact]
+    }
+    if (group == "" || artifact == "" || version == "" || mavenResolverStrings.Contains(version, "${")) {
+      continue
+    }
+    if (mavenResolverStrings.HasPrefix(version, "[") || mavenResolverStrings.HasPrefix(version, "(")) {
+      return null, error(`version range ${quote(version)} for ${group}:${artifact} is not supported; pin the root coordinate instead`)
+    }
+    var key = group + ":" + artifact
+    if (seen[key]) {
+      continue
+    }
+    seen[key] = true
+    var md = MavenDependency{coord: MavenCoordinate{Group: group, Artifact: artifact, Version: version}}
+    for (var ex of dep.Exclusions) {
+      md.excludes = append(md.excludes, expand(ex.GroupID)+":"+expand(ex.ArtifactID))
+    }
+    meta.deps = append(meta.deps, md)
+  }
+  return meta, null
+}
+
+interface PomRaw {
+  props: map[string]string
+  managed: map[string]string
+  deps: []PomDependency
+}
+
+// parsePOMRaw extracts inheritable state from a parent POM without
+// turning the parent itself into an artifact.
+func (r: *MavenResolver) parsePOMRaw(ctx: mavenResolverContext.Context, coord: MavenCoordinate, repo: string, data: []byte, depth: int): (*PomRaw, error) {
+  if (depth > 4) {
+    return null, error(`POM parent chain too deep`)
+  }
+  var pom: PomFile
+  {
+    var err = mavenResolverXml.Unmarshal(data, &pom)
+    if (err != null) {
+      return null, error(`parse parent POM`, err)
+    }
+  }
+  var raw = &PomRaw{props: map[string]string{}, managed: map[string]string{}}
+  if (pom.Parent != null && mavenResolverStrings.TrimSpace(pom.Parent.Version) != "") {
+    var parent = MavenCoordinate{
+      Group:    mavenResolverStrings.TrimSpace(pom.Parent.GroupID),
+      Artifact: mavenResolverStrings.TrimSpace(pom.Parent.ArtifactID),
+      Version:  mavenResolverStrings.TrimSpace(pom.Parent.Version),
+    }
+    {
+      var err = validateCoordinate(parent)
+      if (err == null) {
+        {
+          var parentData, err = r.fetch(ctx, repo+mavenPath(parent, "pom"))
+          if (err == null) {
+            var grand, errNext2 = r.parsePOMRaw(ctx, parent, repo, parentData, depth+1)
+            err = errNext2
+            if (err != null) {
+              return null, err
+            }
+            for (var k, v of grand.props) {
+              raw.props[k] = v
+            }
+            for (var k, v of grand.managed) {
+              raw.managed[k] = v
+            }
+            raw.deps = append(raw.deps, grand.deps...)
+          }
+        }
+      }
+    }
+  }
+  for (var entry of pom.Properties.Entries) {
+    raw.props[entry.XMLName.Local] = mavenResolverStrings.TrimSpace(entry.Value)
+  }
+  var props = map[string]string{"project.version": coord.Version, "pom.version": coord.Version}
+  for (var k, v of raw.props) {
+    props[k] = v
+  }
+  for (var dep of pom.DependencyManagement.Dependencies) {
+    var g = expandPOMProperties(mavenResolverStrings.TrimSpace(dep.GroupID), props)
+    var a = expandPOMProperties(mavenResolverStrings.TrimSpace(dep.ArtifactID), props)
+    var v = expandPOMProperties(mavenResolverStrings.TrimSpace(dep.Version), props)
+    if (v != "") {
+      raw.managed[g+":"+a] = v
+    }
+  }
+  raw.deps = append(raw.deps, pom.Dependencies...)
+  return raw, null
+}
+
+func expandPOMProperties(s: string, props: map[string]string): string {
+  for (var i = 0; i < 8; i++) {
+    var start = mavenResolverStrings.Index(s, "${")
+    if (start < 0) {
+      return s
+    }
+    var end = mavenResolverStrings.Index(s[start:], "}")
+    if (end < 0) {
+      return s
+    }
+    var name = s[start+2 : start+end]
+    var value, ok = props[name]
+    if (!ok) {
+      return s
+    }
+    s = s[:start] + value + s[start+end+1:]
+  }
+  return s
+}
+
+// compareVersions orders Maven versions: numeric segments compare
+// numerically, qualifiers rank alpha < beta < milestone < rc <
+// snapshot < release. Missing trailing segments count as zero/release.
+func compareVersions(a: string, b: string): int {
+  var as, bs = versionSegments(a), versionSegments(b)
+  for (var i = 0; i < len(as) || i < len(bs); i++) {
+    var x, y: VersionSegment
+    if (i < len(as)) {
+      x = as[i]
+    } else {
+      x = VersionSegment{num: 0, numeric: true}
+    }
+    if (i < len(bs)) {
+      y = bs[i]
+    } else {
+      y = VersionSegment{num: 0, numeric: true}
+    }
+    if (x.numeric && y.numeric) {
+      if (x.num != y.num) {
+        if (x.num < y.num) {
+          return -1
+        }
+        return 1
+      }
+      continue
+    }
+    var xr, yr = qualifierRank(x), qualifierRank(y)
+    if (xr != yr) {
+      if (xr < yr) {
+        return -1
+      }
+      return 1
+    }
+    {
+      var c = mavenResolverStrings.Compare(x.text, y.text)
+      if (c != 0) {
+        return c
+      }
+    }
+  }
+  return 0
+}
+
+interface VersionSegment {
+  num: int
+  text: string
+  numeric: bool
+}
+
+func versionSegments(v: string): []VersionSegment {
+  var fields = mavenResolverStrings.FieldsFunc(mavenResolverStrings.ToLower(v), func(r: rune): bool{
+      return r == '.' || r == '-' || r == '_' || r == '+'
+    })
+  var out: []VersionSegment
+  for (var field of fields) {
+    // Split "rc1" / "alpha03" into qualifier + number.
+    var i = 0
+    for (i < len(field) && field[i] >= '0' && field[i] <= '9') {
+      i++
+    }
+    if (i == len(field)) {
+      var n, _ = mavenResolverStrconv.Atoi(field)
+      out = append(out, VersionSegment{num: n, numeric: true})
+      continue
+    }
+    if (i > 0) {
+      var n, _ = mavenResolverStrconv.Atoi(field[:i])
+      out = append(out, VersionSegment{num: n, numeric: true})
+      field = field[i:]
+    }
+    var j = 0
+    for (j < len(field) && (field[j] < '0' || field[j] > '9')) {
+      j++
+    }
+    out = append(out, VersionSegment{text: field[:j]})
+    if (j < len(field)) {
+      var n, _ = mavenResolverStrconv.Atoi(field[j:])
+      out = append(out, VersionSegment{num: n, numeric: true})
+    }
+  }
+  return out
+}
+
+func qualifierRank(seg: VersionSegment): int {
+  if (seg.numeric) {
+    // A bare number where the other side has a qualifier means the
+    // release line (1.0 > 1.0-rc1, 1.0.1 > 1.0-alpha).
+    return 5
+  }
+  switch (seg.text) {
+    case "alpha", "a": {
+      return 0
+    }
+    case "beta", "b": {
+      return 1
+    }
+    case "milestone", "m": {
+      return 2
+    }
+    case "rc", "cr": {
+      return 3
+    }
+    case "snapshot": {
+      return 4
+    }
+    case "", "release", "final", "ga": {
+      return 5
+    }
+    default {
+      return 6
+    }
+  }
+}
+
+export { String }

@@ -1,0 +1,464 @@
+package usecase
+
+
+
+
+import webappRuntimeTestOs from "os"
+import webappRuntimeTestFilepath from "path/filepath"
+import webappRuntimeTestStrings from "strings"
+import webappRuntimeTestEntity from "tamk/entity"
+
+// AnonShapeF767e2 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeF767e2 {
+  url: string
+  want: bool
+
+}
+
+// AnonShape26bc1e is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape26bc1e {
+  nameValue: string
+  theme: *uint32
+  background: *uint32
+  want: *uint32
+  darkIcons: bool
+
+}
+
+func TestOpenInCustomTabDecision() {
+  var t = newTestT()
+  defer t.finish()
+  var cases = []AnonShapeF767e2{
+    {"https://accounts.google.com/o/oauth2/v2/auth?client_id=x", true},
+    {"https://accounts.google.com/signin/v2/identifier", true},
+    {"https://accounts.google.com/ServiceLogin", true},
+    {"https://accounts.google.com.br/signin", true},
+    {"https://accounts.google.co.uk/signin", true},
+    {"https://accounts.youtube.com/accounts/SetSID", true},
+    {"https://www.google.com/o/oauth2/v2/auth", true},
+    {"https://example.com/login", false},
+    {"https://example.com/o/oauth2/v2/auth", false},
+    {"https://accounts.google.com.evil.example/signin", false},
+    {"https://notaccounts.google.com/signin", false},
+    {"https://www.google.com/search?q=x", false},
+    {"https://appassets.invalid/index.html", false},
+    {"file:///android_asset/index.html", false},
+    {"intent://scan/#Intent;scheme=zxing;end", false},
+    {"not a url", false},
+  }
+  for (var tc of cases) {
+    {
+      var got = openInCustomTab(tc.url)
+      if (got != tc.want) {
+        t.Errorf("openInCustomTab(%q) = %v, want %v", tc.url, got, tc.want)
+      }
+    }
+  }
+}
+
+func TestConfigFingerprintCoversPackageFields() {
+  var t = newTestT()
+  defer t.finish()
+  var base = &webappRuntimeTestEntity.Project{
+    Name: "MyApp", Type: webappRuntimeTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+    Company: "acme", PackageName: "com.acme.myapp",
+    WebURL: "https://old.example.com", WebMode: webappRuntimeTestEntity.WebContentExternal,
+    MinSDK: 24, TargetSDK: 36,
+  }
+  var baseHash = configFingerprint(base)
+  var mutations = map[string]func(p: *webappRuntimeTestEntity.Project){
+    "web_url":   func(p: *webappRuntimeTestEntity.Project) { p.WebURL = "https://new.example.com" },
+    "web_mode":  func(p: *webappRuntimeTestEntity.Project) { p.WebMode = webappRuntimeTestEntity.WebContentInternal },
+    "name":      func(p: *webappRuntimeTestEntity.Project) { p.Name = "OtherApp" },
+    "version":   func(p: *webappRuntimeTestEntity.Project) { p.Version = "1.0.1" },
+    "company":   func(p: *webappRuntimeTestEntity.Project) { p.Company = "other" },
+    "package":   func(p: *webappRuntimeTestEntity.Project) { p.PackageName = "com.other.myapp" },
+    "framework": func(p: *webappRuntimeTestEntity.Project) { p.UIFramework = webappRuntimeTestEntity.UIFrameworkCompose },
+    "min_sdk":   func(p: *webappRuntimeTestEntity.Project) { p.MinSDK = 26 },
+    "target":    func(p: *webappRuntimeTestEntity.Project) { p.TargetSDK = 35 },
+    "type":      func(p: *webappRuntimeTestEntity.Project) { p.Type = webappRuntimeTestEntity.ProjectTypeUIAPK },
+  }
+  for (var field, mutate of mutations) {
+    var clone = *base
+    mutate(&clone)
+    if (configFingerprint(&clone) == baseHash) {
+      t.Errorf("changing %s did not change the config fingerprint", field)
+    }
+  }
+}
+
+func TestEffectiveWebURL() {
+  var t = newTestT()
+  defer t.finish()
+  var external = &webappRuntimeTestEntity.Project{WebMode: webappRuntimeTestEntity.WebContentExternal, WebURL: "https://example.com/app"}
+  {
+    var got, err = effectiveWebURL(external)
+    if (err != null || got != "https://example.com/app") {
+      t.Fatalf("external = %q, %v", got, err)
+    }
+  }
+  external.WebURL = ""
+  {
+    var _, err = effectiveWebURL(external)
+    if (err == null) {
+      t.Fatal("empty external web_url must fail the build")
+    }
+  }
+  var internal = &webappRuntimeTestEntity.Project{WebMode: webappRuntimeTestEntity.WebContentInternal, WebURL: "file:///android_asset/pages/home.html"}
+  {
+    var got, err = effectiveWebURL(internal)
+    if (err != null || got != "https://appassets.invalid/pages/home.html") {
+      t.Fatalf("internal = %q, %v", got, err)
+    }
+  }
+  internal.WebURL = "file:///android_asset/../secret.html"
+  {
+    var _, err = effectiveWebURL(internal)
+    if (err == null) {
+      t.Fatal("entry page escaping assets must fail")
+    }
+  }
+}
+
+const legacyMainActivity = `package com.acme.myapp
+
+import android.webkit.WebView
+import android.webkit.WebViewClient
+
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        webView = WebView(this).apply {
+            settings.apply {
+                allowFileAccess = true
+            }
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    injectDevBridge()
+                }
+            }
+        }
+        setContentView(webView)
+        val webUrl = "https://old.example.com"
+        webView.loadUrl(webUrl)
+    }
+    private fun injectDevBridge() {}
+    private fun refreshAsset(path: String) {
+        val assetPath = "/android_asset/$path"
+    }
+}
+`
+
+func TestWireMainActivityLegacyTemplate() {
+  var t = newTestT()
+  defer t.finish()
+  var patched, ok = wireMainActivity(legacyMainActivity, "https://new.example.com")
+  if (!ok) {
+    t.Fatal("legacy template activity was not wired")
+  }
+  for (var want of []string{
+    `val webUrl = "https://new.example.com"`,
+    "allowFileAccess = false",
+    "setContentView(TamkWebRuntime.wrapWithInsets(this, webView))",
+    "TamkWebRuntime.handleNavigation(this@MainActivity, view, url)",
+    "TamkWebRuntime.intercept(this@MainActivity, request)",
+    "TamkWebRuntime.applyPageTheme(webView)",
+    `val assetPath = "/$path"`,
+  }) {
+    if (!webappRuntimeTestStrings.Contains(patched, want)) {
+      t.Errorf("patched activity missing %q", want)
+    }
+  }
+  if (webappRuntimeTestStrings.Contains(patched, "old.example.com")) {
+    t.Error("old web_url survived the wiring")
+  }
+}
+
+func TestWireMainActivityCustomizedLeftAlone() {
+  var t = newTestT()
+  defer t.finish()
+  var custom = "package com.acme.myapp\nclass MainActivity : Activity() { /* mine */ }\n"
+  {
+    var _, ok = wireMainActivity(custom, "https://new.example.com")
+    if (ok) {
+      t.Fatal("customized activity must not be patched")
+    }
+  }
+  var current = "package com.acme.myapp\nclass MainActivity { val v = TamkWebRuntime.WEB_URL; val w: WebView? = null }\n"
+  {
+    var _, ok = wireMainActivity(current, "https://new.example.com")
+    if (!ok) {
+      t.Fatal("current template activity must count as wired")
+    }
+  }
+}
+
+func TestEncryptWebAssetsRoundTripAndOpacity() {
+  var t = newTestT()
+  defer t.finish()
+  var src = t.TempDir()
+  var files = map[string]string{
+    "index.html":             "<html><head><title>SecretTitle</title></head><body>hello</body></html>",
+    "css/site.css":           "body { color: rebeccapurple; }",
+    "js/app.js":              "console.log('secret-marker');",
+    "img/logo.svg":           "<svg><text>logo</text></svg>",
+    ".gitignore":             "*\n",
+    "index.html.tamk_backup": "<html>backup</html>",
+  }
+  for (var rel, content of files) {
+    var path = webappRuntimeTestFilepath.Join(src, webappRuntimeTestFilepath.FromSlash(rel))
+    {
+      var err = webappRuntimeTestOs.MkdirAll(webappRuntimeTestFilepath.Dir(path), 0o755)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+    {
+      var err = webappRuntimeTestOs.WriteFile(path, []byte(content), 0o644)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+  }
+  var key = make([]byte, 32)
+  for (var i in key) {
+    key[i] = byte(i + 1)
+  }
+  var dest = webappRuntimeTestFilepath.Join(t.TempDir(), "staged")
+  {
+    var err = encryptWebAssets(src, dest, key)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    // No readable web content and no original names in the output.
+  }
+  var packaged: []string
+  var err = webappRuntimeTestFilepath.Walk(dest, func(path: string, info: webappRuntimeTestOs.FileInfo, err: error): error{
+      if (err != null || info.IsDir()) {
+        return err
+      }
+      var rel, _ = webappRuntimeTestFilepath.Rel(dest, path)
+      packaged = append(packaged, webappRuntimeTestFilepath.ToSlash(rel))
+      var data, readErr = webappRuntimeTestOs.ReadFile(path)
+      if (readErr != null) {
+        return readErr
+      }
+      for (var marker of []string{"SecretTitle", "rebeccapurple", "secret-marker", "<html", "index.html", "site.css", "app.js"}) {
+        if (webappRuntimeTestStrings.Contains(string(data), marker) || webappRuntimeTestStrings.Contains(rel, marker)) {
+          t.Errorf("packaged asset %s leaks %q", rel, marker)
+        }
+      }
+      return null
+    })
+  if (err != null) {
+    t.Fatal(err)
+  }
+  // 4 assets + manifest; dotfile and backup excluded.
+  if (len(packaged) != 5) {
+    t.Fatalf("packaged = %v, want 4 blobs + manifest", packaged)
+  }
+  // The manifest decrypts with the key and every blob round-trips.
+  var manifestSealed, errNext1 = webappRuntimeTestOs.ReadFile(webappRuntimeTestFilepath.Join(dest, encryptedAssetDir, "manifest.bin"))
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var manifestPlain, errNext2 = openWebAsset(key, manifestSealed)
+  err = errNext2
+  if (err != null) {
+    t.Fatal(err)
+  }
+  for (var rel, content of files) {
+    if (webappRuntimeTestStrings.HasPrefix(rel, ".") || webappRuntimeTestStrings.HasSuffix(rel, ".tamk_backup")) {
+      continue
+    }
+    var blob = webAssetBlobName(key, rel)
+    var sealed, err = webappRuntimeTestOs.ReadFile(webappRuntimeTestFilepath.Join(dest, encryptedAssetDir, blob))
+    if (err != null) {
+      t.Fatalf("%s: %v", rel, err)
+    }
+    var plain, errNext3 = openWebAsset(key, sealed)
+    err = errNext3
+    if (err != null) {
+      t.Fatalf("%s: %v", rel, err)
+    }
+    if (string(plain) != content) {
+      t.Errorf("%s round-trip = %q", rel, plain)
+    }
+    if (!webappRuntimeTestStrings.Contains(string(manifestPlain), rel)) {
+      t.Errorf("manifest missing %s", rel)
+    }
+  }
+  // A wrong key must not decrypt.
+  var wrong = make([]byte, 32)
+  {
+    var _, err = openWebAsset(wrong, manifestSealed)
+    if (err == null) {
+      t.Fatal("manifest decrypted with the wrong key")
+    }
+  }
+}
+
+func TestSyncManifestConfig() {
+  var t = newTestT()
+  defer t.finish()
+  var manifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.acme.myapp" android:versionCode="1" android:versionName="1.0.0">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
+    <application android:label="OldName" android:theme="@style/AppTheme" />
+</manifest>`
+  var root, err = parseManifest([]byte(manifest))
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var project = &webappRuntimeTestEntity.Project{
+    Name: "NewName", Type: webappRuntimeTestEntity.ProjectTypeWebApp, Version: "2.3.4",
+    PackageName: "com.acme.myapp", MinSDK: 26, TargetSDK: 35,
+  }
+  {
+    var err = syncManifestConfig(root, project)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var got = root.attr("android:versionName")
+    if (got != "2.3.4") {
+      t.Errorf("versionName = %q", got)
+    }
+  }
+  var sdk = root.child("uses-sdk")
+  if (sdk!.attr("android:minSdkVersion") != "26" || sdk!.attr("android:targetSdkVersion") != "35") {
+    t.Errorf("uses-sdk not synced: %+v", sdk!.Attrs)
+  }
+  {
+    var got = root.child("application")!.attr("android:label")
+    if (got != "NewName") {
+      t.Errorf("label = %q", got)
+    }
+    // Custom Tab queries added once, even when synced twice.
+  }
+  {
+    var err = syncManifestConfig(root, project)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var queries = 0
+  for (var child of root.Children) {
+    if (child.Name == "queries") {
+      queries++
+    }
+  }
+  if (queries != 1) {
+    t.Errorf("queries blocks = %d, want 1", queries)
+  }
+  // Package mismatch is a clear error, not a silent rename.
+  project.PackageName = "com.other.myapp"
+  {
+    var err = syncManifestConfig(root, project)
+    if (err == null) {
+      t.Fatal("package mismatch must fail")
+    }
+  }
+}
+
+func TestWebRuntimeSourceCarriesConfigAndKeyShares() {
+  var t = newTestT()
+  defer t.finish()
+  var key = make([]byte, 32)
+  for (var i in key) {
+    key[i] = byte(200 - i)
+  }
+  var src = webRuntimeSource("com.acme.myapp", "https://example.com/?a=$b", "myapp://auth/callback", true, true, key)
+  for (var want of []string{
+    "package com.acme.myapp",
+    `const val WEB_URL: String = "https://example.com/?a=\$b"`,
+    "accounts.google.com",
+    "CustomTabsIntent",
+    "wrapWithInsets",
+    "fun intercept",
+    `const val AUTH_RETURN_URL: String = "myapp://auth/callback"`,
+    "fun handleReturnIntent",
+  }) {
+    if (!webappRuntimeTestStrings.Contains(src, want)) {
+      t.Errorf("runtime source missing %q", want)
+    }
+  }
+  if (webappRuntimeTestStrings.Contains(src, "__WEB_URL__") || webappRuntimeTestStrings.Contains(src, "__KEY_A__")) {
+    t.Error("unreplaced placeholder in runtime source")
+  }
+}
+
+// The bars must follow the surface they sit on. A vivid accent
+// theme-color over a near-black page used to paint bright green bars
+// over a dark site; a dark brand theme-color over a white page did
+// the reverse. The real background wins when the two diverge in
+// luminance; a theme-color close to the background still wins, as
+// the site intended, and icon contrast follows the chosen color.
+func TestChooseBarColor() {
+  var t = newTestT()
+  defer t.finish()
+  var rgb = func(v: uint32): *uint32{ return &v }
+  var cases = []AnonShape26bc1e{
+    // Dark site, vivid green accent theme-color: dark bars,
+    // light icons.
+    {"dark page vivid theme", rgb(0x00e676), rgb(0x0a0f0a), rgb(0x0a0f0a), false},
+    {"black page green theme", rgb(0x2eff8f), rgb(0x000000), rgb(0x000000), false},
+    // Light site: light bars, dark icons, whether the
+    // theme-color is light or a dark brand color.
+    {"light page light theme", rgb(0xffffff), rgb(0xfafafa), rgb(0xffffff), true},
+    {"light page dark brand theme", rgb(0x6200ee), rgb(0xffffff), rgb(0xffffff), true},
+    // Theme-color describing the same surface wins.
+    {"dark page dark theme", rgb(0x121212), rgb(0x000000), rgb(0x121212), false},
+    {"green page green theme", rgb(0x14532d), rgb(0x0f3d22), rgb(0x14532d), false},
+    // Only one signal present.
+    {"theme only", rgb(0x1565c0), null, rgb(0x1565c0), false},
+    {"background only", null, rgb(0xf5f5f5), rgb(0xf5f5f5), true},
+    {"neither", null, null, null, false},
+  }
+  for (var tc of cases) {
+    var got = chooseBarColor(tc.theme, tc.background)
+    switch () {
+      case tc.want == null && got != null: {
+        t.Errorf("%s: chooseBarColor = %#06x, want nil", tc.nameValue, *got)
+      }
+      case tc.want != null && got == null: {
+        t.Errorf("%s: chooseBarColor = nil, want %#06x", tc.nameValue, *tc.want)
+      }
+      case tc.want != null && *got != *tc.want: {
+        t.Errorf("%s: chooseBarColor = %#06x, want %#06x", tc.nameValue, *got, *tc.want)
+      }
+      case tc.want != null && barIconsDark(*got) != tc.darkIcons: {
+        t.Errorf("%s: darkIcons = %v, want %v", tc.nameValue, barIconsDark(*got), tc.darkIcons)
+      }
+    }
+  }
+}
+
+// The generated runtime must report both signals and apply the same
+// choice: sampling the real background (not just theme-color) is the
+// behavior, and the luminance gap must match the Go mirror.
+func TestWebRuntimeSamplesPageBackground() {
+  var t = newTestT()
+  defer t.finish()
+  var src = webRuntimeSource("com.acme.myapp", "https://example.com", "", true, false, null)
+  for (var want of []string{
+    "document.elementFromPoint(",
+    "getComputedStyle(chain[j]).backgroundColor",
+    "JSON.stringify(",
+    "{ theme: theme, background: background }",
+    "chooseBarColor(",
+    "colorOf(\"theme\"), colorOf(\"background\")",
+    "if (gap > 0.18) pageBackground else themeColor",
+  }) {
+    if (!webappRuntimeTestStrings.Contains(src, want)) {
+      t.Errorf("generated runtime missing %q", want)
+    }
+  }
+  if (barColorLuminanceGap != 0.18) {
+    t.Errorf("barColorLuminanceGap = %v, want 0.18 to match the runtime", barColorLuminanceGap)
+  }
+}

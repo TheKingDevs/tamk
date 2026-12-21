@@ -1,0 +1,116 @@
+package usecase
+
+
+
+
+import cleanLogTestAst from "go/ast"
+import cleanLogTestParser from "go/parser"
+import cleanLogTestToken from "go/token"
+import cleanLogTestOs from "os"
+import cleanLogTestFilepath from "path/filepath"
+import cleanLogTestRegexp from "regexp"
+import cleanLogTestStrconv from "strconv"
+import cleanLogTestStrings from "strings"
+
+// The normal log shows only the clean process: preparing,
+// compiling code, optimizing, packaging, signing, ready. Internal
+// tool names and jargon belong behind -V/--verbose (logger.Debug).
+// This scan fails if a tool name leaks back into a normal-level log
+// line, a progress label or a direct print. It deliberately does
+// not scan error values or the missing-tools guidance: there the
+// package names are the exact install command the user must run,
+// which is the actionable cause, not backstage detail.
+var bannedLogTerms = cleanLogTestRegexp.MustCompile(`(?i)\b(aapt2|apksigner|zipalign|kotlinc|bundletool|keytool|javac|r8|d8|dex|hmr|sdk)\b|android\.jar|r8\.json|aes-256`)
+
+func TestNormalLogHasNoToolNames() {
+  var t = newTestT()
+  defer t.finish()
+  // Roots are relative to this package (gecko/src/usecase),
+  // so they reach the Go tree at the repository root. The scan
+  // parses Go sources; the Gecko log lines are the same strings
+  // transcribed, and this case keeps guarding the originals.
+  var roots = []string{"../../../cmd", "../../../internal", "../../../pkg"}
+  var fset = cleanLogTestToken.NewFileSet()
+  for (var root of roots) {
+    var err = cleanLogTestFilepath.Walk(root, func(path: string, info: cleanLogTestOs.FileInfo, err: error): error{
+        if (err != null || info.IsDir() || !cleanLogTestStrings.HasSuffix(path, ".go") ||
+          cleanLogTestStrings.HasSuffix(path, "_test.go")) {
+          return err
+        }
+        var file, parseErr = cleanLogTestParser.ParseFile(fset, path, null, 0)
+        if (parseErr != null) {
+          return parseErr
+        }
+        cleanLogTestAst.Inspect(file, func(node: cleanLogTestAst.Node): bool{
+            var call, ok = node.(*cleanLogTestAst.CallExpr)
+            if (!ok) {
+              return true
+            }
+            var sel, okNext1 = call.Fun.(*cleanLogTestAst.SelectorExpr)
+            ok = okNext1
+            if (!ok) {
+              return true
+            }
+            var pkg, _ = sel.X.(*cleanLogTestAst.Ident)
+            if (pkg == null) {
+              // Method calls on a spinner or the build use
+              // case: their label is the first argument.
+              switch (sel.Sel.Name) {
+                case "DoneMsg", "FailMsg", "executeWithLoading": {
+                  checkLogLiteral(t, fset, path, call, 0)
+                }
+              }
+              return true
+            }
+            switch () {
+              case pkg.Name == "logger" && sel.Sel.Name != "Debug": {
+                // Info, Step, Success, Warn, Error: the
+                // message is the first argument. Debug is
+                // the verbose-only detail and may name tools.
+                checkLogLiteral(t, fset, path, call, 0)
+              }
+              case pkg.Name == "progress" &&
+              (sel.Sel.Name == "Run" || sel.Sel.Name == "RunBytes" || sel.Sel.Name == "Start"): {
+                checkLogLiteral(t, fset, path, call, 1)
+              }
+              case pkg.Name == "fmt" && cleanLogTestStrings.HasPrefix(sel.Sel.Name, "Print"): {
+                checkLogLiteral(t, fset, path, call, 0)
+              }
+            }
+            return true
+          })
+        return null
+      })
+    if (err != null) {
+      t.Fatalf("scan %s: %v", root, err)
+    }
+  }
+}
+
+// checkLogLiteral reports any banned term in the string literals of
+// the call argument at index arg (concatenations included).
+func checkLogLiteral(t: *TestT, fset: *cleanLogTestToken.FileSet, path: string, call: *cleanLogTestAst.CallExpr, arg: int) {
+  t.Helper()
+  if (arg >= len(call.Args)) {
+    return
+  }
+  cleanLogTestAst.Inspect(call.Args[arg], func(node: cleanLogTestAst.Node): bool{
+      var lit, ok = node.(*cleanLogTestAst.BasicLit)
+      if (!ok || lit.Kind != cleanLogTestToken.STRING) {
+        return true
+      }
+      var value, err = cleanLogTestStrconv.Unquote(lit.Value)
+      if (err != null) {
+        return true
+      }
+      {
+        var term = bannedLogTerms.FindString(value)
+        if (term != "") {
+          var pos = fset.Position(lit.Pos())
+          t.Errorf("%s:%d: normal log mentions %q: %q (tool detail belongs in logger.Debug, behind -V/--verbose)",
+            path, pos.Line, term, value)
+        }
+      }
+      return true
+    })
+}

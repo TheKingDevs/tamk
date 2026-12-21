@@ -1,0 +1,1094 @@
+package usecase
+
+
+
+
+import deviceAdbContext from "context"
+import deviceAdbIo from "io"
+import deviceAdbOs from "os"
+import deviceAdbExec from "os/exec"
+import deviceAdbFilepath from "path/filepath"
+import deviceAdbRuntime from "runtime"
+import deviceAdbStrings from "strings"
+import deviceAdbTime from "time"
+import deviceAdbConfig from "tamk/config"
+import deviceAdbLogger from "tamk/logger"
+
+// The adb side of device connection: finding adb, listing,
+// pairing, connecting with bounded retries, disconnecting, the
+// remembered selection, and installing an APK to the resolved
+// device. Every adb invocation goes through one runner so tests
+// drive a fake adb and the pairing code can be proven to travel on
+// stdin only.
+
+// adbRunFunc runs adb once. stdin carries the pairing code for
+// `adb pair` and is empty otherwise; it is never part of argv.
+type adbRunFunc func(ctx: deviceAdbContext.Context, adb: string, stdin: string, args: ...string): (string, error)
+
+func execADB(ctx: deviceAdbContext.Context, adb: string, stdin: string, args: ...string): (string, error) {
+  var cmd = deviceAdbExec.CommandContext(ctx, adb, args...) // #nosec G204 -- adb resolved by findADBPath, fixed argv shapes
+  if (stdin != "") {
+    cmd.Stdin = deviceAdbStrings.NewReader(stdin)
+  }
+  var out, err = cmd.CombinedOutput()
+  return string(out), err
+}
+
+// DeviceUseCase owns device connection for one tamk invocation.
+interface DeviceUseCase {
+  cfg: *deviceAdbConfig.Config
+  platformValue: DevicePlatform
+
+  // Seams for tests; production values come from NewDeviceUseCase.
+  findADB: func(): string
+  runADB: adbRunFunc
+  sleep: func(ctx: deviceAdbContext.Context, d: deviceAdbTime.Duration): error
+  // backoff is the wait before the second connect attempt; it
+  // doubles per attempt, capped, so retries stay bounded.
+  backoff: deviceAdbTime.Duration
+  // mdnsProbeTimeout and enableCodeTimeout bound the optional
+  // pairing-code shortcut (device_enable_code.go): the raw
+  // command waits for a device forever, so it never runs
+  // unbounded.
+  mdnsProbeTimeout: deviceAdbTime.Duration
+  enableCodeTimeout: deviceAdbTime.Duration
+}
+
+func NewDeviceUseCase(cfg: *deviceAdbConfig.Config): *DeviceUseCase {
+  var uc = &DeviceUseCase{
+    cfg:               cfg,
+    platformValue:          DetectDevicePlatform(cfg),
+    runADB:            execADB,
+    backoff:           deviceAdbTime.Second,
+    mdnsProbeTimeout:  defaultMDNSProbeTimeout,
+    enableCodeTimeout: defaultEnableCodeTimeout,
+    sleep: func(ctx: deviceAdbContext.Context, d: deviceAdbTime.Duration): error{
+      var timer = deviceAdbTime.NewTimer(d)
+      defer timer.Stop()
+      select {
+        case <-ctx.Done(): {
+          return ctx.Err()
+        }
+        case <-timer.C: {
+          return null
+        }
+      }
+    },
+  }
+  uc.findADB = func(): string{ return findADBPath(cfg, uc.platformValue) }
+  return uc
+}
+
+// Platform is where tamk is running.
+func (uc: *DeviceUseCase) Platform(): DevicePlatform {
+  return uc.platformValue
+}
+
+// CheckMethod reports the unsupported-method error for this
+// system, or nil when the method exists here.
+func (uc: *DeviceUseCase) CheckMethod(method: DeviceMethod, purpose: DevicePurpose): error {
+  return checkMethodForPlatform(uc.platformValue, method, purpose)
+}
+
+// findADBPath locates adb: $TAMK_ADB first (an explicit user
+// choice), then PATH, then the Termux prefix, then the usual SDK
+// locations, then the tamk tools directory.
+func findADBPath(cfg: *deviceAdbConfig.Config, platform: DevicePlatform): string {
+  {
+    var override = deviceAdbOs.Getenv("TAMK_ADB")
+    if (override != "") {
+      if (isExecutableFile(override)) {
+        return override
+      }
+      return ""
+    }
+  }
+  var name = "adb"
+  if (platform == PlatformWindows || deviceAdbRuntime.GOOS == "windows") {
+    name = "adb.exe"
+  }
+  {
+    var path, err = deviceAdbExec.LookPath(name)
+    if (err == null) {
+      return path
+    }
+  }
+  var candidates: []string
+  {
+    var prefix = deviceAdbConfig.TermuxPrefix()
+    if (prefix != "") {
+      candidates = append(candidates, deviceAdbFilepath.Join(prefix, "bin", name))
+    }
+  }
+  var roots: []string
+  for (var env of []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"}) {
+    {
+      var v = deviceAdbOs.Getenv(env)
+      if (v != "") {
+        roots = append(roots, v)
+      }
+    }
+  }
+  {
+    var home, err = deviceAdbOs.UserHomeDir()
+    if (err == null) {
+      roots = append(roots,
+        deviceAdbFilepath.Join(home, "Android", "Sdk"),
+        deviceAdbFilepath.Join(home, "Library", "Android", "sdk"),
+        deviceAdbFilepath.Join(home, "AppData", "Local", "Android", "Sdk"),
+      )
+    }
+  }
+  if (cfg != null && cfg.ToolsDir != "") {
+    roots = append(roots, cfg.ToolsDir)
+  }
+  for (var root of roots) {
+    candidates = append(candidates,
+      deviceAdbFilepath.Join(root, "platform-tools", name),
+      deviceAdbFilepath.Join(root, name),
+    )
+  }
+  for (var candidate of candidates) {
+    if (isExecutableFile(candidate)) {
+      return candidate
+    }
+  }
+  return ""
+}
+
+func isExecutableFile(path: string): bool {
+  var info, err = deviceAdbOs.Stat(path) // #nosec G703 -- candidate paths from the user environment, stat only
+  if (err != null || info.IsDir()) {
+    return false
+  }
+  if (deviceAdbRuntime.GOOS == "windows") {
+    return true
+  }
+  return info.Mode()&0o111 != 0
+}
+
+// ADBPath is the resolved adb, or "" when it is not installed.
+func (uc: *DeviceUseCase) ADBPath(): string {
+  return uc.findADB()
+}
+
+// ADBInstallGuidance names the exact install step for this
+// system. tamk never downloads adb in silence.
+func (uc: *DeviceUseCase) ADBInstallGuidance(): string {
+  var install: string
+  switch (uc.platformValue) {
+    case PlatformTermux: {
+      install = "install it with 'pkg install android-tools', then retry"
+    }
+    case PlatformMacOS: {
+      install = "install the Android platform-tools (for example 'brew install android-platform-tools'), or set ANDROID_HOME to an SDK that has them, then retry"
+    }
+    case PlatformWindows: {
+      install = "install the Android platform-tools (Android Studio's SDK Manager, or the platform-tools download), put adb on the PATH or set ANDROID_HOME, then retry"
+    }
+    case PlatformLinux: {
+      switch () {
+        case uc.cfg != null && (uc.cfg.Env == deviceAdbConfig.EnvDebian || uc.cfg.Env == deviceAdbConfig.EnvUbuntu): {
+          install = "install it with 'sudo apt install adb', or set ANDROID_HOME to an SDK that has the platform-tools, then retry"
+        }
+        case uc.cfg != null && uc.cfg.Env == deviceAdbConfig.EnvArch: {
+          install = "install it with 'sudo pacman -S android-tools', or set ANDROID_HOME to an SDK that has the platform-tools, then retry"
+        }
+        case uc.cfg != null && uc.cfg.Env == deviceAdbConfig.EnvFedora: {
+          install = "install it with 'sudo dnf install android-tools', or set ANDROID_HOME to an SDK that has the platform-tools, then retry"
+        }
+        default {
+          install = "install your distribution's adb package (Debian/Ubuntu: 'sudo apt install adb'; Arch: 'sudo pacman -S android-tools'; Fedora: 'sudo dnf install android-tools'), or set ANDROID_HOME to an SDK that has the platform-tools, then retry"
+        }
+      }
+    }
+    default {
+      install = "install the Android platform-tools and put adb on the PATH, then retry"
+    }
+  }
+  return install
+}
+
+// adbMissingError is the device-command form of the guidance.
+func (uc: *DeviceUseCase) adbMissingError(): error {
+  var recommended = RecommendedDeviceMethod(uc.platformValue, PurposeConnect)
+  return error(`adb was not found on ${uc.platformValue.Label()}, so no device can be reached over USB, Wi-Fi or emulator: ${uc.ADBInstallGuidance()}.
+Without adb, installing still works over the local network: 'tamk install' serves the APK page with a QR code.
+Recommended on ${uc.platformValue.Label()} once adb exists: ${recommended.Label()}`)
+}
+
+// requireADB resolves adb or returns the install guidance.
+func (uc: *DeviceUseCase) requireADB(): (string, error) {
+  {
+    var adb = uc.findADB()
+    if (adb != "") {
+      return adb, null
+    }
+  }
+  return "", uc.adbMissingError()
+}
+
+// adbOutput runs adb and keeps the raw output behind verbose: the
+// normal log stays clean, -V/--verbose shows what adb said.
+func (uc: *DeviceUseCase) adbOutput(ctx: deviceAdbContext.Context, adb: string, stdin: string, args: ...string): (string, error) {
+  var out, err = uc.runADB(ctx, adb, stdin, args...)
+  if (deviceAdbLogger.Verbose()) {
+    deviceAdbLogger.Debug(`adb ${deviceAdbStrings.Join(args, " ")} -> ${deviceAdbStrings.TrimSpace(scrubSecret(out, stdin))}`)
+  }
+  return out, err
+}
+
+// scrubSecret removes a secret (the pairing code on stdin) from
+// any text before it can be logged or shown, in case a tool ever
+// echoes its input.
+func scrubSecret(text: string, secret: string): string {
+  secret = deviceAdbStrings.TrimSpace(secret)
+  if (secret == "") {
+    return text
+  }
+  return deviceAdbStrings.ReplaceAll(text, secret, "***")
+}
+
+// List returns every known device with its registry id and the
+// state adb reports right now; live devices become known, known
+// devices adb does not see are disconnected. This is the
+// `tamk device --list` view.
+func (uc: *DeviceUseCase) List(ctx: deviceAdbContext.Context): ([]DeviceInfo, error) {
+  return uc.KnownDevices(ctx)
+}
+
+func (uc: *DeviceUseCase) listWithADB(ctx: deviceAdbContext.Context, adb: string): ([]DeviceInfo, error) {
+  var ctxTimeout, cancel = deviceAdbContext.WithTimeout(ctx, 15*deviceAdbTime.Second)
+  defer cancel()
+  var out, err = uc.adbOutput(ctxTimeout, adb, "", "devices", "-l")
+  if (err != null) {
+    return null, error(`could not list devices: adb did not answer. Check that no other adb version is fighting over the connection, then run 'tamk device --list' again${verboseDetail(out)}`)
+  }
+  var devices = ParseADBDevices(out)
+  {
+    var selected, ok = uc.Selected()
+    if (ok) {
+      for (var i in devices) {
+        if (devices[i].Serial == selected) {
+          devices[i].Selected = true
+        }
+      }
+    }
+  }
+  return devices, null
+}
+
+// verboseDetail appends raw tool output only in verbose mode.
+func verboseDetail(out: string): string {
+  if (!deviceAdbLogger.Verbose()) {
+    return " (run with -V/--verbose for the detail)"
+  }
+  var trimmed = deviceAdbStrings.TrimSpace(out)
+  if (trimmed == "") {
+    return ""
+  }
+  return ": " + trimmed
+}
+
+// validSerial is the shape a serial or endpoint may have before it
+// is stored or handed back to adb: no spaces, no shell or control
+// characters, bounded length.
+func validSerial(serial: string): bool {
+  if (serial == "" || len(serial) > 255) {
+    return false
+  }
+  for (var r of serial) {
+    if (r <= ' ' || r == 0x7f) {
+      return false
+    }
+  }
+  return !deviceAdbStrings.ContainsAny(serial, ";|&$`\"'\\<>(){}")
+}
+
+// --- pairing ---------------------------------------------------------
+
+// Pair pairs with the wireless-debugging pairing address using the
+// code the phone shows. The code travels on adb's stdin only.
+func (uc: *DeviceUseCase) Pair(ctx: deviceAdbContext.Context, endpoint: string, code: string): error {
+  {
+    var err = uc.CheckMethod(MethodWiFi, PurposeConnect)
+    if (err != null) {
+      return err
+    }
+  }
+  var normalized, err = ParseDeviceEndpoint(endpoint)
+  if (err != null) {
+    return err
+  }
+  var cleaned, errNext1 = ValidatePairingCode(code)
+  err = errNext1
+  if (err != null) {
+    return err
+  }
+  var adb, errNext2 = uc.requireADB()
+  err = errNext2
+  if (err != null) {
+    return err
+  }
+  var pairCtx, cancel = deviceAdbContext.WithTimeout(ctx, 30*deviceAdbTime.Second)
+  defer cancel()
+  var out, runErr = uc.adbOutput(pairCtx, adb, cleaned+"\n", "pair", normalized)
+  if (deviceAdbStrings.Contains(out, "Successfully paired")) {
+    // Remember the pairing endpoint (never the code) so a
+    // connect to that same address is caught and explained:
+    // the pairing port refuses connections by design.
+    uc.recordPairing(normalized)
+    return null
+  }
+  return error(`pairing with ${normalized} did not complete: ${pairFailureReason(out, runErr)}.
+On the phone open Settings > Developer options > Wireless debugging > Pair device with pairing code, and use the address and code on that screen (the pairing port differs from the connect port, and the code changes every time the screen opens). Both devices must be on the same Wi-Fi network. Then run 'tamk device pair ${normalized}' again${verboseDetail(scrubSecret(out, cleaned))}`)
+}
+
+func pairFailureReason(out: string, runErr: error): string {
+  var lower = deviceAdbStrings.ToLower(out)
+  switch () {
+    case deviceAdbStrings.Contains(lower, "protocol fault"): {
+      return "the phone answered but not as a pairing endpoint, so that address is probably the connect address (or another service), not the pairing address"
+    }
+    case deviceAdbStrings.Contains(lower, "connection refused"): {
+      return "the phone refused the connection, so wireless debugging is off, the pairing screen closed, or that is not the pairing address"
+    }
+    case deviceAdbStrings.Contains(lower, "timed out") || deviceAdbStrings.Contains(lower, "timeout"): {
+      return "the phone did not answer in time"
+    }
+    case deviceAdbStrings.Contains(lower, "failed to authenticate") || deviceAdbStrings.Contains(lower, "authentication"): {
+      return "the phone rejected the pairing, so the code was wrong or had already changed"
+    }
+    case runErr != null && deviceAdbStrings.TrimSpace(out) == "": {
+      return "adb could not reach the phone"
+    }
+    default {
+      return "the phone did not accept the pairing"
+    }
+  }
+}
+
+// --- connecting ------------------------------------------------------
+
+// ConnectOptions is one `tamk device --connect` invocation.
+interface ConnectOptions {
+  // Method may be empty: it is inferred from the target
+  // (host:port is wifi, emulator-* is emulator, a serial is usb).
+  Method: DeviceMethod
+  // Target is a host:port (wifi) or a serial (usb/emulator).
+  // Empty with usb/emulator means "the one connected device of
+  // that kind".
+  Target: string
+  // PairEndpoint, when set, pairs first (with PairCode) before
+  // connecting: the one-command wireless-debugging flow.
+  PairEndpoint: string
+  PairCode: string
+  // Attempts bounds Wi-Fi connect retries (1-5, default 3).
+  Attempts: int
+  // NoSelect skips remembering the device as the default.
+  NoSelect: bool
+  // Out receives the clean attempt/retry lines.
+  Out: deviceAdbIo.Writer
+}
+
+const (
+  defaultConnectAttempts = 3
+  maxConnectAttempts     = 5
+)
+
+// Connect reaches a device by the chosen method and, on success,
+// remembers it as the default for `tamk logs` and
+// `tamk install --adb`.
+func (uc: *DeviceUseCase) Connect(ctx: deviceAdbContext.Context, opts: ConnectOptions): (DeviceInfo, error) {
+  if (opts.Out == null) {
+    opts.Out = deviceAdbIo.Discard
+  }
+  // A registry id resolves to its serial first, so --connect 1,
+  // --device 1 and connect 1 all reach the same known device.
+  // An unknown id fails here listing the known devices.
+  var fromID = false
+  if (opts.Target != "") {
+    var serial, isID, err = uc.resolveTarget(opts.Target)
+    if (err != null) {
+      return DeviceInfo{}, err
+    }
+    opts.Target, fromID = serial, isID
+  }
+  var method = opts.Method
+  if (method == "") {
+    method = inferMethod(opts.Target)
+  }
+  if (method == "") {
+    return DeviceInfo{}, error(`which device? Run 'tamk device --connect' for the guided Wi-Fi flow, pass a Wi-Fi address ('tamk device --connect 192.168.0.10:37123'), a known id from 'tamk device --list', or a method ('tamk device --connect --method usb'). Recommended on ${uc.platformValue.Label()}: ${RecommendedDeviceMethod(uc.platformValue, PurposeConnect).Label()}. Run 'tamk device methods' for every method on this system`)
+  }
+  {
+    var err = uc.CheckMethod(method, PurposeConnect)
+    if (err != null) {
+      return DeviceInfo{}, err
+    }
+  }
+  if (opts.PairEndpoint != "" && method != MethodWiFi) {
+    return DeviceInfo{}, error(`pairing belongs to the wifi method; drop --pair or use --method wifi`)
+  }
+  // Address shape is validated before adb is even looked for: a
+  // mistyped address is the user's to fix, whatever adb's state,
+  // and it must never reach adb as a protocol fault.
+  if (method == MethodWiFi) {
+    {
+      var _, err = ParseDeviceEndpoint(opts.Target)
+      if (err != null) {
+        return DeviceInfo{}, err
+      }
+    }
+  }
+  if (opts.PairEndpoint != "") {
+    var pairEndpoint, err = ParseDeviceEndpoint(opts.PairEndpoint)
+    if (err != null) {
+      return DeviceInfo{}, err
+    }
+    // Connecting to the pairing address itself is the classic
+    // wireless-debugging mistake: refuse it before pairing,
+    // while the pairing screen (and its code) is still open.
+    {
+      var connectEndpoint, err = ParseDeviceEndpoint(opts.Target)
+      if (err == null && connectEndpoint == pairEndpoint) {
+        return DeviceInfo{}, pairingPortError(pairEndpoint)
+      }
+    }
+  }
+  var adb, err = uc.requireADB()
+  if (err != null) {
+    return DeviceInfo{}, err
+  }
+  var dev: DeviceInfo
+  switch (method) {
+    case MethodWiFi: {
+      if (opts.PairEndpoint != "") {
+        {
+          var err = uc.Pair(ctx, opts.PairEndpoint, opts.PairCode)
+          if (err != null) {
+            return DeviceInfo{}, err
+          }
+        }
+        print(opts.Out, `Paired. Connecting to ${opts.Target}...
+`)
+      }
+      dev, err = uc.connectWiFi(ctx, adb, opts)
+    }
+    case MethodUSB, MethodEmulator: {
+      dev, err = uc.connectAttached(ctx, adb, method, opts.Target)
+    }
+    default {
+      // lan/local already failed the support check for connect.
+      return DeviceInfo{}, unsupportedMethodError(uc.platformValue, method, PurposeConnect)
+    }
+  }
+  if (err != null) {
+    if (fromID && method == MethodWiFi) {
+      return DeviceInfo{}, error(`
+That was the remembered address of a known device: Wi-Fi ports change when wireless debugging restarts, so the address may simply be stale. Open the phone's Wireless debugging screen and reconnect with the address shown there ('tamk device --connect' walks through it); the device keeps its id`, err)
+    }
+    return DeviceInfo{}, err
+  }
+  // A connected device becomes known (it gets an id) whether or
+  // not it also becomes the remembered default.
+  var reg = uc.loadRegistry()
+  var entry = reg.upsert(dev.Serial, dev.Model)
+  dev.ID = entry.ID
+  dev.Known = true
+  if (!opts.NoSelect) {
+    reg.Selected = dev.Serial
+    dev.Selected = true
+  }
+  {
+    var err = uc.saveRegistry(reg)
+    if (err != null) {
+      return dev, err
+    }
+  }
+  return dev, null
+}
+
+func inferMethod(target: string): DeviceMethod {
+  target = deviceAdbStrings.TrimSpace(target)
+  if (target == "") {
+    return ""
+  }
+  if (looksLikeEndpoint(target)) {
+    // Valid or mistyped, an address-shaped target is Wi-Fi:
+    // validation then names the exact problem instead of the
+    // target being mistaken for a USB serial.
+    return MethodWiFi
+  }
+  return classifySerial(target)
+}
+
+// connectWiFi connects to a host:port with bounded retries. adb
+// reports most connect failures in its output with exit code 0, so
+// success is decided by the output and then verified against
+// `adb devices`: the state shown to the user is the real one.
+func (uc: *DeviceUseCase) connectWiFi(ctx: deviceAdbContext.Context, adb: string, opts: ConnectOptions): (DeviceInfo, error) {
+  var endpoint, err = ParseDeviceEndpoint(opts.Target)
+  if (err != null) {
+    return DeviceInfo{}, err
+  }
+  var attempts = opts.Attempts
+  if (attempts <= 0) {
+    attempts = defaultConnectAttempts
+  }
+  if (attempts > maxConnectAttempts) {
+    attempts = maxConnectAttempts
+  }
+  // Already connected and ready: say so instead of reconnecting.
+  {
+    var devices, listErr = uc.listWithADB(ctx, adb)
+    if (listErr == null) {
+      for (var d of devices) {
+        if (d.Serial == endpoint && d.Ready()) {
+          print(opts.Out, `${endpoint} is already connected and ready.
+`)
+          return d, null
+        }
+      }
+    }
+    // The pairing port refuses connections by design. When this
+    // endpoint is the one that just paired, say so now instead of
+    // retrying against a port that will never accept.
+  }
+  if (opts.PairEndpoint == "" && uc.isRecentPairingEndpoint(endpoint)) {
+    return DeviceInfo{}, pairingPortError(endpoint)
+  }
+  // The full reason prints once, on the first failure. Later
+  // attempts are one short line each (a changed reason prints
+  // in full again), and the final error carries the checklist
+  // without repeating a reason already shown: three copies of
+  // the same long explanation help nobody.
+  var lastReason, shownReason: string
+  var wait = uc.backoff
+  for (var attempt = 1; attempt <= attempts; attempt++) {
+    if (attempt > 1) {
+      print(opts.Out, `Retrying in ${wait.Round(deviceAdbTime.Second)} (attempt ${attempt:d} of ${attempts:d})...
+`)
+      {
+        var err = uc.sleep(ctx, wait)
+        if (err != null) {
+          return DeviceInfo{}, error(`connecting to ${endpoint} was canceled`)
+        }
+      }
+      wait *= 2
+      if (wait > 8*deviceAdbTime.Second) {
+        wait = 8 * deviceAdbTime.Second
+      }
+    }
+    var attemptCtx, cancel = deviceAdbContext.WithTimeout(ctx, 15*deviceAdbTime.Second)
+    var out, runErr = uc.adbOutput(attemptCtx, adb, "", "connect", endpoint)
+    cancel()
+    if (connectSucceeded(out)) {
+      var dev, stateErr = uc.verifyConnected(ctx, adb, endpoint)
+      if (stateErr == null) {
+        return dev, null
+      }
+      lastReason = stateErr.Error()
+    } else {
+      lastReason = connectFailureReason(endpoint, out, runErr)
+    }
+    if (attempt < attempts) {
+      if (lastReason != shownReason) {
+        print(opts.Out, `Attempt ${attempt:d} of ${attempts:d} could not connect to ${endpoint}: ${lastReason}.
+`)
+        shownReason = lastReason
+      } else {
+        print(opts.Out, `Attempt ${attempt:d} of ${attempts:d} failed too.
+`)
+      }
+    }
+  }
+  var reason = ""
+  if (lastReason != shownReason) {
+    reason = ": " + lastReason
+  }
+  return DeviceInfo{}, error(`could not connect to ${endpoint} after ${attempts:d} attempt(s)${reason}.
+Check, in order: the phone is on a Wi-Fi network reachable from here (the same network, or this same phone in Termux); wireless debugging is on (Settings > Developer options > Wireless debugging); the address is the connect address on that screen, not the pairing address (the ports differ); and this device was paired once ('tamk device pair <pairing-host:port>'). Android older than 11 has no pairing: its adb-over-TCP endpoint connects directly once enabled over USB`)
+}
+
+func connectSucceeded(out: string): bool {
+  return deviceAdbStrings.Contains(out, "connected to") || deviceAdbStrings.Contains(out, "already connected")
+}
+
+// verifyConnected confirms the endpoint is present and ready after
+// a connect adb called successful.
+func (uc: *DeviceUseCase) verifyConnected(ctx: deviceAdbContext.Context, adb: string, endpoint: string): (DeviceInfo, error) {
+  var devices, err = uc.listWithADB(ctx, adb)
+  if (err != null) {
+    return DeviceInfo{}, err
+  }
+  for (var d of devices) {
+    if (d.Serial != endpoint) {
+      continue
+    }
+    if (d.Ready()) {
+      return d, null
+    }
+    return DeviceInfo{}, error(`the device answered but is ${d.State}: ${d.StateHint()}`)
+  }
+  return DeviceInfo{}, error(`adb reported a connection but ${endpoint} does not appear in the device list`)
+}
+
+func connectFailureReason(endpoint: string, out: string, runErr: error): string {
+  var lower = deviceAdbStrings.ToLower(out)
+  switch () {
+    case deviceAdbStrings.Contains(lower, "protocol fault"): {
+      return "the phone answered but not as a connect endpoint, so that is probably the pairing port (which only accepts the pairing code) or the address changed; use the connect address on the main Wireless debugging screen"
+    }
+    case deviceAdbStrings.Contains(lower, "connection refused"): {
+      return "the phone refused the connection, so wireless debugging is off, the port is the pairing port instead of the connect port, or the address changed"
+    }
+    case deviceAdbStrings.Contains(lower, "timed out") || deviceAdbStrings.Contains(lower, "timeout"): {
+      return "the phone did not answer in time, so the address is probably wrong or the devices are on different networks"
+    }
+    case deviceAdbStrings.Contains(lower, "no route to host") || deviceAdbStrings.Contains(lower, "network is unreachable"): {
+      return "there is no network route to the phone; both devices must be on the same Wi-Fi network"
+    }
+    case deviceAdbStrings.Contains(lower, "unknown host") || deviceAdbStrings.Contains(lower, "name or service not known") || deviceAdbStrings.Contains(lower, "cannot resolve"): {
+      return "the host name could not be resolved; use the phone's IP address as shown on its wireless debugging screen"
+    }
+    case deviceAdbStrings.Contains(lower, "failed to authenticate") || deviceAdbStrings.Contains(lower, "authentication"): {
+      return "the phone does not trust this device yet; pair first with 'tamk device pair <pairing-host:port>'"
+    }
+    case runErr != null && deviceAdbStrings.TrimSpace(out) == "": {
+      return "adb could not reach the phone"
+    }
+    default {
+      return "the phone did not accept the connection (check the connect address on its wireless debugging screen, and pair first if this device never paired)"
+    }
+  }
+}
+
+// connectAttached selects an already-attached USB or emulator
+// device, explaining the real state when it is not ready.
+func (uc: *DeviceUseCase) connectAttached(ctx: deviceAdbContext.Context, adb: string, method: DeviceMethod, target: string): (DeviceInfo, error) {
+  var devices, err = uc.listWithADB(ctx, adb)
+  if (err != null) {
+    return DeviceInfo{}, err
+  }
+  var matches: []DeviceInfo
+  for (var d of devices) {
+    if (d.Kind != method) {
+      continue
+    }
+    if (target == "" || d.Serial == target) {
+      matches = append(matches, d)
+    }
+  }
+  if (target != "" && len(matches) == 0) {
+    // The serial exists but under another method: name it
+    // instead of pretending it is absent.
+    for (var d of devices) {
+      if (d.Serial == target) {
+        return DeviceInfo{}, error(`${target} is a ${d.Kind} device, not ${method}; connect it with 'tamk device --connect ${target}'${stateSuffix(d)}`)
+      }
+    }
+  }
+  switch () {
+    case len(matches) == 1 && matches[0].Ready(): {
+      return matches[0], null
+    }
+    case len(matches) == 1: {
+      var d = matches[0]
+      return DeviceInfo{}, error(`${d.Serial} is connected but ${d.State}: ${d.StateHint()}`)
+    }
+    case len(matches) > 1: {
+      var ready = filterReady(matches)
+      if (len(ready) == 1) {
+        return ready[0], null
+      }
+      return DeviceInfo{}, error(`more than one ${method} device is connected (${deviceListText(matches)}); pick one: 'tamk device --connect <serial>', or remember it with 'tamk device use <serial>'`)
+    }
+    default {
+      return DeviceInfo{}, uc.noAttachedError(method)
+    }
+  }
+}
+
+func stateSuffix(d: DeviceInfo): string {
+  if (d.Ready()) {
+    return ""
+  }
+  return " (currently " + d.State + ": " + d.StateHint() + ")"
+}
+
+func filterReady(devices: []DeviceInfo): []DeviceInfo {
+  var ready: []DeviceInfo
+  for (var d of devices) {
+    if (d.Ready()) {
+      ready = append(ready, d)
+    }
+  }
+  return ready
+}
+
+func (uc: *DeviceUseCase) noAttachedError(method: DeviceMethod): error {
+  if (method == MethodEmulator) {
+    return error(`no emulator is running: start one, wait for Android to boot, then 'tamk device --connect --method emulator'. Without an emulator, connect a phone instead: ${methodCommand(MethodWiFi, PurposeConnect)}. Recommended on ${uc.platformValue.Label()}: ${RecommendedDeviceMethod(uc.platformValue, PurposeConnect).Label()}`)
+  }
+  return error(`no USB device is connected: plug the phone in, turn on USB debugging (Settings > Developer options), unlock it and accept the prompt, then 'tamk device --connect --method usb'. Check the cable and port if it still does not appear in 'tamk device --list'. Without a cable, use Wi-Fi: ${methodCommand(MethodWiFi, PurposeConnect)}`)
+}
+
+// --- disconnecting ---------------------------------------------------
+
+// Disconnect drops a Wi-Fi connection. USB and emulator devices
+// cannot be disconnected through adb; the command says what to do
+// instead of pretending.
+func (uc: *DeviceUseCase) Disconnect(ctx: deviceAdbContext.Context, target: string, all: bool): error {
+  if (target != "") {
+    var serial, _, err = uc.resolveTarget(target)
+    if (err != null) {
+      return err
+    }
+    target = serial
+  }
+  var adb, err = uc.requireADB()
+  if (err != null) {
+    return err
+  }
+  if (all) {
+    var out, runErr = uc.adbOutput(ctx, adb, "", "disconnect")
+    if (runErr != null && !deviceAdbStrings.Contains(out, "disconnected")) {
+      return error(`could not disconnect the Wi-Fi devices${verboseDetail(out)}`)
+    }
+    {
+      var selected, ok = uc.Selected()
+      if (ok && classifySerial(selected) == MethodWiFi) {
+        _ = uc.ClearSelection()
+      }
+    }
+    return null
+  }
+  if (deviceAdbStrings.TrimSpace(target) == "") {
+    return error(`which device? Pass its id or address ('tamk device disconnect 1', 'tamk device disconnect 192.168.0.10:37123'), or --all for every Wi-Fi connection`)
+  }
+  // A host:port is a Wi-Fi endpoint; validate it before adb.
+  if (deviceAdbStrings.Contains(target, ":")) {
+    var endpoint, err = ParseDeviceEndpoint(target)
+    if (err != null) {
+      return err
+    }
+    target = endpoint
+  }
+  if (classifySerial(target) != MethodWiFi) {
+    var kind = classifySerial(target)
+    {
+      var err = uc.CheckMethod(kind, PurposeConnect)
+      if (err != null) {
+        return err
+      }
+    }
+    var what = "unplug the cable"
+    if (kind == MethodEmulator) {
+      what = "stop the emulator"
+    }
+    return error(`${target} is a ${kind} device: adb cannot disconnect it from here. To stop using it, ${what}, or forget it as the default with 'tamk device use --clear'`)
+  }
+  var out, runErr = uc.adbOutput(ctx, adb, "", "disconnect", target)
+  if (runErr != null && !deviceAdbStrings.Contains(out, "disconnected")) {
+    return error(`could not disconnect ${target}: it may already be disconnected (check 'tamk device --list')${verboseDetail(out)}`)
+  }
+  {
+    var selected, ok = uc.Selected()
+    if (ok && selected == target) {
+      _ = uc.ClearSelection()
+    }
+  }
+  return null
+}
+
+// Use validates and remembers a device as the default, connecting
+// first when it is a Wi-Fi address that is not connected yet.
+func (uc: *DeviceUseCase) Use(ctx: deviceAdbContext.Context, target: string, out: deviceAdbIo.Writer): (DeviceInfo, error) {
+  return uc.Connect(ctx, ConnectOptions{Target: target, Out: out})
+}
+
+// --- resolving for install/logs --------------------------------------
+
+// Resolve returns the ready device serial for install or logs:
+// the explicit target when given (connecting a Wi-Fi address
+// first), else the remembered selection, else the only ready
+// device. A remembered device that is gone is reported with the
+// ready alternatives named, never silently swapped for another
+// phone.
+func (uc: *DeviceUseCase) Resolve(ctx: deviceAdbContext.Context, target: string, method: DeviceMethod, purpose: DevicePurpose, out: deviceAdbIo.Writer): (string, error) {
+  if (out == null) {
+    out = deviceAdbIo.Discard
+  }
+  if (method != "") {
+    {
+      var err = uc.CheckMethod(method, purpose)
+      if (err != null) {
+        return "", err
+      }
+    }
+  }
+  var adb, err = uc.requireADB()
+  if (err != null) {
+    return "", err
+  }
+  if (target != "") {
+    var serial, _, err = uc.resolveTarget(target)
+    if (err != null) {
+      return "", err
+    }
+    target = serial
+    if (!validSerial(target)) {
+      return "", error(`invalid device ${quote(target)}: use an id or serial from 'tamk device --list', or a Wi-Fi host:port`)
+    }
+    if (method != "" && inferMethod(target) != method) {
+      return "", error(`device ${quote(target)} is reached by ${inferMethod(target)}, not ${method}; drop --method or pass a ${method} device`)
+    }
+    var dev, errNext3 = uc.Connect(ctx, ConnectOptions{Method: method, Target: target, Out: out})
+    err = errNext3
+    if (err != null) {
+      return "", err
+    }
+    return dev.Serial, null
+  }
+  if (method == MethodUSB || method == MethodEmulator) {
+    var dev, err = uc.connectAttached(ctx, adb, method, "")
+    if (err != null) {
+      return "", err
+    }
+    // An explicit method is a connection choice, like an
+    // explicit --device: remember it. The implicit
+    // only-ready-device path below does not.
+    {
+      var err = uc.Select(dev.Serial)
+      if (err != null) {
+        return "", err
+      }
+    }
+    return dev.Serial, null
+  }
+  if (method == MethodWiFi) {
+    // Wi-Fi without an address means the remembered Wi-Fi
+    // device; there is nothing else to connect to.
+    {
+      var selected, ok = uc.Selected()
+      if (ok && classifySerial(selected) == MethodWiFi) {
+        var dev, err = uc.Connect(ctx, ConnectOptions{Method: MethodWiFi, Target: selected, Out: out})
+        if (err != null) {
+          return "", err
+        }
+        return dev.Serial, null
+      }
+    }
+    return "", error(`no Wi-Fi device address given and none remembered: connect once with 'tamk device --connect <host:port>' (pairing first if needed), then this command reuses it`)
+  }
+  {
+    var selected, ok = uc.Selected()
+    if (ok) {
+      var dev, err = uc.Connect(ctx, ConnectOptions{Target: selected, Out: out, NoSelect: true})
+      if (err == null) {
+        return dev.Serial, null
+      }
+      // Name the ready alternatives so the next command is
+      // obvious; do not silently log/install to another phone.
+      var alternatives = ""
+      {
+        var devices, listErr = uc.listWithADB(ctx, adb)
+        if (listErr == null) {
+          {
+            var ready = filterReady(devices)
+            if (len(ready) > 0) {
+              alternatives = `
+Ready now: ${deviceListText(ready)}. Use one with --device <serial>, remember it with 'tamk device use <serial>', or forget the old one with 'tamk device use --clear'`
+            }
+          }
+        }
+      }
+      return "", error(`the remembered device ${selected} could not be reached${alternatives}`, err)
+    }
+  }
+  var devices, errNext4 = uc.listWithADB(ctx, adb)
+  err = errNext4
+  if (err != null) {
+    return "", err
+  }
+  var ready = filterReady(devices)
+  switch (len(ready)) {
+    case 1: {
+      return ready[0].Serial, null
+    }
+    case 0: {
+      return "", &NoDeviceError{Platform: uc.platformValue, Devices: devices, ADBFound: true}
+    }
+    default {
+      return "", error(`more than one device is connected (${deviceListText(ready)}); pick one with --device <serial>, or remember one with 'tamk device use <serial>'`)
+    }
+  }
+}
+
+// NoDeviceError is the "nothing connected" failure, worded per
+// system with the recommended way in.
+interface NoDeviceError {
+  Platform: DevicePlatform
+  Devices: []DeviceInfo
+  ADBFound: bool
+  // Package names the app logs were asked for, when known.
+  Package: string
+}
+
+func (e: *NoDeviceError) Error(): string {
+  var target = "the app"
+  if (e.Package != "") {
+    target = e.Package
+  }
+  if (e.Platform == PlatformTermux) {
+    var adbHint = ""
+    if (!e.ADBFound) {
+      adbHint = " (needs the android-tools package for adb in Termux: 'pkg install android-tools')"
+    }
+    return `no device is connected to show logs for ${target}, and Android does not let this process read another app's logs directly: logcat is isolated by uid, so Termux only sees its own logs, and scoped storage blocks the app's log file too.
+` +
+    "The path that works on this same phone is wireless debugging: Settings > Developer options > Wireless debugging, pair once with 'tamk device pair <host:port>', then 'tamk device --connect <host:port>' with the connect address shown there" + adbHint + ". After that, 'tamk logs' reuses the connection.\n" +
+    "From a computer or emulator, connect USB or start the emulator and retry"
+  }
+  var seen = ""
+  if (len(e.Devices) > 0) {
+    seen = ` adb sees ${deviceListText(e.Devices)}, none ready.`
+  }
+  return `no device or emulator is connected and ready to show logs for ${target}.${seen} Connect the phone by USB with USB debugging on ('tamk device --connect --method usb'), start an emulator, or use Wi-Fi ('tamk device --connect <host:port>' after pairing wireless debugging on the phone). 'tamk device --list' shows the real state of each device`
+}
+
+// InstallAPK installs an APK to the resolved device and explains
+// the common failures in plain language.
+func (uc: *DeviceUseCase) InstallAPK(ctx: deviceAdbContext.Context, apkPath: string, target: string, method: DeviceMethod, out: deviceAdbIo.Writer): (string, error) {
+  if (out == null) {
+    out = deviceAdbIo.Discard
+  }
+  var serial, err = uc.Resolve(ctx, target, method, PurposeInstall, out)
+  if (err != null) {
+    return "", err
+  }
+  var adb, errNext5 = uc.requireADB()
+  err = errNext5
+  if (err != null) {
+    return "", err
+  }
+  print(out, `Installing ${deviceAdbFilepath.Base(apkPath)} on ${serial}...
+`)
+  // No short timeout: a large APK over Wi-Fi legitimately takes
+  // minutes. Ctrl+C (the caller's context) stops it.
+  var result, runErr = uc.adbOutput(ctx, adb, "", "-s", serial, "install", "-r", apkPath)
+  if (deviceAdbStrings.Contains(result, "Success")) {
+    return serial, null
+  }
+  return "", error(`installing on ${serial} failed: ${installFailureReason(result, runErr)}${verboseDetail(result)}`)
+}
+
+func installFailureReason(out: string, runErr: error): string {
+  switch () {
+    case deviceAdbStrings.Contains(out, "INSTALL_FAILED_VERSION_DOWNGRADE"): {
+      return "the phone already has a newer version of the app; raise the project version or uninstall the app first"
+    }
+    case deviceAdbStrings.Contains(out, "INSTALL_FAILED_UPDATE_INCOMPATIBLE") || deviceAdbStrings.Contains(out, "signatures do not match"): {
+      return "the installed app was signed with a different key; uninstall it on the phone first, then install again"
+    }
+    case deviceAdbStrings.Contains(out, "INSTALL_FAILED_INSUFFICIENT_STORAGE"): {
+      return "the phone does not have enough free storage"
+    }
+    case deviceAdbStrings.Contains(out, "INSTALL_FAILED_OLDER_SDK"): {
+      return "the app needs a newer Android version than this device runs"
+    }
+    case deviceAdbStrings.Contains(out, "INSTALL_FAILED_NO_MATCHING_ABIS"): {
+      return "the app has no native code for this device's processor"
+    }
+    case deviceAdbStrings.Contains(out, "INSTALL_PARSE_FAILED"): {
+      return "Android could not parse the APK; rebuild it with 'tamk build' and retry"
+    }
+    case deviceAdbStrings.Contains(out, "Can't find service: package") || deviceAdbStrings.Contains(out, "Failure calling service package"): {
+      return "the device is still booting (its package service is not up yet); wait for Android to finish starting, then retry"
+    }
+    case deviceAdbStrings.Contains(out, "device offline") || deviceAdbStrings.Contains(out, "device not found"): {
+      return "the device disconnected during the install; reconnect it ('tamk device --list' shows the state) and retry"
+    }
+    case runErr != null && deviceAdbStrings.TrimSpace(out) == "": {
+      return "adb could not complete the install"
+    }
+    default {
+      {
+        var failure = installFailureCode(out)
+        if (failure != "") {
+          return "Android refused the install (" + failure + ")"
+        }
+      }
+      return "Android refused the install"
+    }
+  }
+}
+
+func installFailureCode(out: string): string {
+  var start = deviceAdbStrings.Index(out, "Failure [")
+  if (start < 0) {
+    return ""
+  }
+  var rest = out[start+len("Failure ["):]
+  var end = deviceAdbStrings.IndexAny(rest, "] ")
+  if (end < 0) {
+    return ""
+  }
+  return rest[:end]
+}
+
+// DeviceStatus is everything plain `tamk device` reports.
+interface DeviceStatus {
+  Platform: DevicePlatform
+  ADBFound: bool
+  ADBPath: string
+  ADBVersion: string
+  Devices: []DeviceInfo
+  Selected: string
+  Recommended: DeviceMethod
+  // ListError is set when adb exists but listing failed; status
+  // still reports the rest instead of failing whole.
+  ListError: error
+}
+
+// Status collects the status without failing on a missing adb: the
+// report itself (platform, recommended method, install guidance)
+// is the useful output then.
+func (uc: *DeviceUseCase) Status(ctx: deviceAdbContext.Context): DeviceStatus {
+  var status = DeviceStatus{
+    Platform:    uc.platformValue,
+    Recommended: RecommendedDeviceMethod(uc.platformValue, PurposeConnect),
+  }
+  {
+    var selected, ok = uc.Selected()
+    if (ok) {
+      status.Selected = selected
+    }
+  }
+  var adb = uc.findADB()
+  if (adb == "") {
+    status.Devices = uc.mergeKnown(null)
+    return status
+  }
+  status.ADBFound = true
+  status.ADBPath = adb
+  if (deviceAdbLogger.Verbose()) {
+    {
+      var out, err = uc.adbOutput(ctx, adb, "", "version")
+      if (err == null) {
+        status.ADBVersion = deviceAdbStrings.TrimSpace(deviceAdbStrings.Split(out, "\n")[0])
+      }
+    }
+  }
+  var devices, err = uc.listWithADB(ctx, adb)
+  if (err != null) {
+    status.ListError = err
+    status.Devices = uc.mergeKnown(null)
+    return status
+  }
+  status.Devices = uc.mergeKnown(devices)
+  return status
+}
+
+export { NewDeviceUseCase, Platform, CheckMethod, ADBPath, ADBInstallGuidance, List, Pair, Connect, Disconnect, Use, Resolve, Error, InstallAPK, Status, DeviceUseCase, ConnectOptions, NoDeviceError, DeviceStatus }

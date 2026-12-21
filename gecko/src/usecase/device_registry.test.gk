@@ -1,0 +1,404 @@
+package usecase
+
+
+
+
+import deviceRegistryTestContext from "context"
+import deviceRegistryTestOs from "os"
+import deviceRegistryTestFilepath from "path/filepath"
+import deviceRegistryTestStrings from "strings"
+
+// AnonShapeEec7f5 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeEec7f5 {
+  in: string
+  wants: []string
+
+}
+
+// The exact mistyped shapes from real use are refused with the
+// problem named, before adb: an extra digit in the IP, a user@
+// prefix, and the address without its port.
+func TestParseDeviceEndpointExplainsMistakes() {
+  var t = newTestT()
+  defer t.finish()
+  var cases = []AnonShapeEec7f5{
+    {"192.1682.1.154:42169", []string{"1682", "0 and 255", "extra digit"}},
+    {"192.168.1.999:43017", []string{"999", "0 and 255"}},
+    {"192.168.1:43017", []string{"four numbers", "3 part"}},
+    {"192.168.1.154.7:43017", []string{"four numbers", "5 part"}},
+    {"u0_a248@localhost", []string{"no user name", "host:port"}},
+    {"user@192.168.1.154:43017", []string{"no user name"}},
+    {"192.168.1.154", []string{"port is missing", "pairing port and the connect port are different"}},
+    {"192.168.01.154:43017", []string{"leading zero"}},
+  }
+  for (var c of cases) {
+    var _, err = ParseDeviceEndpoint(c.in)
+    if (err == null) {
+      t.Errorf("ParseDeviceEndpoint(%q) succeeded, want refusal", c.in)
+      continue
+    }
+    for (var want of c.wants) {
+      if (!deviceRegistryTestStrings.Contains(err.Error(), want)) {
+        t.Errorf("ParseDeviceEndpoint(%q) error %q missing %q", c.in, err, want)
+      }
+    }
+  }
+  // And through Connect: a mistyped address never reaches adb,
+  // not even a device listing.
+  var fake = &FakeADB{}
+  var uc = testDeviceUC(t, PlatformTermux, fake)
+  for (var target of []string{"192.1682.1.154:42169", "u0_a248@localhost", "192.168.1.154"}) {
+    {
+      var _, err = uc.Connect(deviceRegistryTestContext.Background(), ConnectOptions{Target: target})
+      if (err == null) {
+        t.Errorf("connect %q succeeded", target)
+      }
+    }
+  }
+  if (len(fake.calls) != 0) {
+    t.Errorf("mistyped addresses reached adb: %v", fake.calls)
+  }
+}
+
+// Known devices get short stable ids, live states merge with the
+// registry, and a known device adb no longer sees is disconnected,
+// not gone.
+func TestRegistryIDsAndStates() {
+  var t = newTestT()
+  defer t.finish()
+  var live = "List of devices attached\n" +
+  "emulator-5554\tdevice model:sdk_gphone64\n" +
+  "192.168.1.154:43017\tdevice model:realme\n" +
+  "R58M123\tunauthorized\n"
+  var fake = &FakeADB{handler: devicesHandler(live)}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  var devices, err = uc.List(deviceRegistryTestContext.Background())
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (len(devices) != 3) {
+    t.Fatalf("devices = %+v, want 3", devices)
+  }
+  var wantIDs = []string{"1", "2", "3"}
+  for (var i, d of devices) {
+    if (d.ID != wantIDs[i] || !d.Known) {
+      t.Errorf("device %d id/known = %q/%v, want %s/true", i, d.ID, d.Known, wantIDs[i])
+    }
+  }
+  if (!devices[0].Ready() || devices[2].State != "unauthorized") {
+    t.Errorf("states = %+v", devices)
+  }
+  // The Wi-Fi device vanishes from adb: still known, same id,
+  // state disconnected. The others keep their ids too.
+  fake.handler = devicesHandler("List of devices attached\nemulator-5554\tdevice model:sdk_gphone64\n")
+  devices, err = uc.List(deviceRegistryTestContext.Background())
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (len(devices) != 3) {
+    t.Fatalf("devices after vanish = %+v, want 3 known", devices)
+  }
+  if (devices[1].ID != "2" || devices[1].State != "disconnected" || devices[1].Ready()) {
+    t.Errorf("vanished device = %+v, want id 2 disconnected", devices[1])
+  }
+  if (!deviceRegistryTestStrings.Contains(devices[1].StateHint(), "--remove")) {
+    t.Errorf("disconnected hint = %q", devices[1].StateHint())
+  }
+  // The same phone returns on a new Wi-Fi port: same id, new
+  // address, ready again.
+  fake.handler = devicesHandler("List of devices attached\n192.168.1.154:45555\tdevice model:realme\n")
+  devices, err = uc.List(deviceRegistryTestContext.Background())
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var phone: *DeviceInfo
+  for (var i in devices) {
+    if (devices[i].Serial == "192.168.1.154:45555") {
+      phone = &devices[i]
+    }
+  }
+  if (phone == null || phone.ID != "2" || !phone.Ready()) {
+    t.Errorf("phone on new port = %+v, want id 2 ready", phone)
+  }
+}
+
+// --remove by id: disconnects a connected Wi-Fi device, clears
+// the default, and an unknown id lists the known devices.
+func TestRemoveByID() {
+  var t = newTestT()
+  defer t.finish()
+  var endpoint = "192.168.1.154:43017"
+  var fake = &FakeADB{handler: func(args: []string, _: string): (string, error) {
+      switch (args[0]) {
+        case "devices": {
+          return "List of devices attached\n" + endpoint + "\tdevice model:realme\nemulator-5554\tdevice\n", null
+        }
+        case "disconnect": {
+          return "disconnected " + args[1], null
+        }
+      }
+      return "", null
+    }}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  {
+    var _, err = uc.List(deviceRegistryTestContext.Background())
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = uc.Select(endpoint)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    // Unknown id: the error names the valid ones.
+  }
+  {
+    var _, err = uc.Remove(deviceRegistryTestContext.Background(), "9")
+    if (err == null ||
+    !deviceRegistryTestStrings.Contains(err.Error(), "1 = "+endpoint) ||
+    !deviceRegistryTestStrings.Contains(err.Error(), "2 = emulator-5554")) {
+      t.Errorf("remove unknown id error = %v", err)
+    }
+  }
+  var result, err = uc.Remove(deviceRegistryTestContext.Background(), "1")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!result.Disconnected || result.Device.Serial != endpoint || !result.Device.Selected) {
+    t.Errorf("remove result = %+v, want disconnected selected wifi device", result)
+  }
+  if (fake.count("disconnect") != 1) {
+    t.Errorf("disconnect calls = %d, want 1", fake.count("disconnect"))
+  }
+  {
+    var _, ok = uc.Selected()
+    if (ok) {
+      t.Error("removing the default must clear the selection")
+    }
+    // The id is not reused for the next device.
+  }
+  var reg = uc.loadRegistry()
+  if (reg.byID("1") != null) {
+    t.Error("removed id still in registry")
+  }
+  var entry = reg.upsert("R58M999", "")
+  if (entry.ID == "1") {
+    t.Error("removed id was reused for a different device")
+  }
+  // Removing a disconnected known device needs no adb call.
+  var uc2 = testDeviceUC(t, PlatformLinux, &FakeADB{handler: devicesHandler("List of devices attached\n\n")})
+  {
+    var err = uc2.Select("192.168.0.10:37123")
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  result, err = uc2.Remove(deviceRegistryTestContext.Background(), "1")
+  if (err != null || result.Disconnected) {
+    t.Errorf("remove disconnected = %+v, %v", result, err)
+  }
+}
+
+// Connecting to the pairing address is caught and explained: in
+// the same command (--pair equal to the target, before pairing),
+// and after a pairing, when the target is the address that just
+// paired. Neither reaches an adb connect.
+func TestConnectToPairingPortRefused() {
+  var t = newTestT()
+  defer t.finish()
+  var pairing = "192.168.1.154:42169"
+  var connect = "192.168.1.154:43017"
+  var fake = &FakeADB{handler: func(args: []string, _: string): (string, error) {
+      switch (args[0]) {
+        case "devices": {
+          return "List of devices attached\n\n", null
+        }
+        case "pair": {
+          return "Successfully paired to " + pairing + " [guid=adb-XYZ]", null
+        }
+        case "connect": {
+          return "connected to " + args[1], null
+        }
+      }
+      return "", null
+    }}
+  var uc = testDeviceUC(t, PlatformTermux, fake)
+  // Same address for pairing and connecting: refused before
+  // the code is spent.
+  var _, err = uc.Connect(deviceRegistryTestContext.Background(), ConnectOptions{
+      Target: pairing, PairEndpoint: pairing, PairCode: "123456",
+    })
+  if (err == null || !deviceRegistryTestStrings.Contains(err.Error(), "pairing address, not the connect address")) {
+    t.Errorf("connect==pair error = %v", err)
+  }
+  if (len(fake.calls) != 0) {
+    t.Errorf("pairing-port connect reached adb: %v", fake.calls)
+  }
+  // Pair for real, then try to connect to the pairing address:
+  // explained on the spot, no adb connect attempted.
+  {
+    var err = uc.Pair(deviceRegistryTestContext.Background(), pairing, "123456")
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  _, err = uc.Connect(deviceRegistryTestContext.Background(), ConnectOptions{Target: pairing, Attempts: 1})
+  if (err == null || !deviceRegistryTestStrings.Contains(err.Error(), "pairing address") ||
+  !deviceRegistryTestStrings.Contains(err.Error(), "main Wireless debugging screen")) {
+    t.Errorf("connect to pairing port error = %v", err)
+  }
+  if (fake.count("connect") != 0) {
+    t.Errorf("adb connect attempted to the pairing port: %v", fake.calls)
+  }
+  // The pairing code is nowhere in the persisted registry.
+  var data, errNext1 = deviceRegistryTestOs.ReadFile(deviceRegistryTestFilepath.Join(uc.cfg.TAMKHome, "devices.json"))
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (deviceRegistryTestStrings.Contains(string(data), "123456")) {
+    t.Errorf("registry contains the pairing code: %s", data)
+  }
+  if (!deviceRegistryTestStrings.Contains(string(data), pairing)) {
+    t.Errorf("registry should remember the pairing endpoint: %s", data)
+  }
+  // The real connect address still connects.
+  fake.handler = func(args: []string, _: string): (string, error) {
+    if (args[0] == "devices") {
+      return "List of devices attached\n" + connect + "\tdevice\n", null
+    }
+    return "connected to " + connect, null
+  }
+  var dev, errNext2 = uc.Connect(deviceRegistryTestContext.Background(), ConnectOptions{Target: connect})
+  err = errNext2
+  if (err != null || dev.Serial != connect || dev.ID != "1") {
+    t.Errorf("connect after pairing = %+v, %v", dev, err)
+  }
+}
+
+// Install and resolve by registry id, with the real state verified
+// first; an unknown id lists the known devices.
+func TestInstallByID() {
+  var t = newTestT()
+  defer t.finish()
+  var fake = &FakeADB{handler: func(args: []string, _: string): (string, error) {
+      if (args[0] == "devices") {
+        return "List of devices attached\nemulator-5554\tdevice\n192.168.1.154:43017\tdevice\n", null
+      }
+      return "Performing Streamed Install\nSuccess\n", null
+    }}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  {
+    var _, err = uc.List(deviceRegistryTestContext.Background())
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var serial, err = uc.InstallAPK(deviceRegistryTestContext.Background(), "/tmp/app.apk", "2", "", null)
+  if (err != null || serial != "192.168.1.154:43017") {
+    t.Errorf("install --device 2 = %q, %v", serial, err)
+  }
+  var found = false
+  for (var c of fake.calls) {
+    if (deviceRegistryTestStrings.Join(c.args, " ") == "-s 192.168.1.154:43017 install -r /tmp/app.apk") {
+      found = true
+    }
+  }
+  if (!found) {
+    t.Errorf("install argv for id 2 not found in %v", fake.calls)
+  }
+  {
+    var _, err = uc.InstallAPK(deviceRegistryTestContext.Background(), "/tmp/app.apk", "7", "", null)
+    if (err == null ||
+    !deviceRegistryTestStrings.Contains(err.Error(), "no known device with id 7") ||
+    !deviceRegistryTestStrings.Contains(err.Error(), "1 = emulator-5554")) {
+      t.Errorf("install unknown id error = %v", err)
+    }
+    // A known but unauthorized device is refused with its state,
+    // not installed to.
+  }
+  fake.handler = func(args: []string, _: string): (string, error) {
+    if (args[0] == "devices") {
+      return "List of devices attached\nemulator-5554\tunauthorized\n", null
+    }
+    return "Success\n", null
+  }
+  {
+    var _, err = uc.InstallAPK(deviceRegistryTestContext.Background(), "/tmp/app.apk", "1", "", null)
+    if (err == null ||
+    !deviceRegistryTestStrings.Contains(err.Error(), "unauthorized")) {
+      t.Errorf("install to unauthorized id error = %v", err)
+    }
+  }
+}
+
+// The legacy device.json selection migrates into the registry as
+// known device 1 and the default, and is removed on save.
+func TestLegacySelectionMigration() {
+  var t = newTestT()
+  defer t.finish()
+  var uc = testDeviceUC(t, PlatformLinux, &FakeADB{})
+  var legacy = deviceRegistryTestFilepath.Join(uc.cfg.TAMKHome, "device.json")
+  {
+    var err = deviceRegistryTestOs.MkdirAll(uc.cfg.TAMKHome, 0o700)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = deviceRegistryTestOs.WriteFile(legacy, []byte(`{"serial":"192.168.1.154:43017","kind":"wifi","updated_at":"2026-12-20T00:00:00Z"}`+"\n"), 0o600)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var selected, ok = uc.Selected()
+    if (!ok || selected != "192.168.1.154:43017") {
+      t.Fatalf("migrated selection = %q, %v", selected, ok)
+    }
+  }
+  var devices = uc.mergeKnown(null)
+  if (len(devices) != 1 || devices[0].ID != "1" || !devices[0].Selected ||
+  devices[0].State != "disconnected") {
+    t.Errorf("migrated devices = %+v", devices)
+  }
+  {
+    var err = uc.Select("192.168.1.154:43017")
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var _, err = deviceRegistryTestOs.Stat(legacy)
+    if (!deviceRegistryTestOs.IsNotExist(err)) {
+      t.Error("legacy device.json should be removed after migration save")
+    }
+  }
+  {
+    var _, err = deviceRegistryTestOs.Stat(deviceRegistryTestFilepath.Join(uc.cfg.TAMKHome, "devices.json"))
+    if (err != null) {
+      t.Errorf("devices.json missing after save: %v", err)
+    }
+  }
+}
+
+// Shown log lines are sanitized in either mode: bearer tokens,
+// secret assignments and URL queries never reach the terminal.
+func TestLogSanitization() {
+  var t = newTestT()
+  defer t.finish()
+  var line = FormatLogEntry(LogEntry{
+      Time: "14:02:11.123", Level: LogInfo, Tag: "tamk",
+      Message: "GET https://example.com/x?token=abc123 Authorization: Bearer secrettoken password=hunter2",
+    }, false)
+  for (var leaked of []string{"abc123", "secrettoken", "hunter2", "?token"}) {
+    if (deviceRegistryTestStrings.Contains(line, leaked)) {
+      t.Errorf("formatted line leaks %q: %s", leaked, line)
+    }
+  }
+  if (!deviceRegistryTestStrings.Contains(line, "***")) {
+    t.Errorf("formatted line has no redaction marker: %s", line)
+  }
+}

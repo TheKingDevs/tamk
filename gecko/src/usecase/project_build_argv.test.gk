@@ -1,0 +1,81 @@
+package usecase
+
+
+
+
+import projectBuildArgvTestReflect from "reflect"
+
+// AnonShape4cb0e8 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape4cb0e8 {
+  in: string
+  want: []string
+
+}
+
+// AnonShapeF44be1 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeF44be1 { total: int
+  want: int
+}
+
+func TestToolArgv() {
+  var t = newTestT()
+  defer t.finish()
+  var cases = []AnonShape4cb0e8{
+    {"/usr/bin/d8", []string{"/usr/bin/d8"}},
+    {"/opt/my tools/d8", []string{"/opt/my tools/d8"}},
+    {"java -jar /opt/sdk/d8.jar", []string{"java", javaHeapArg(), "-jar", "/opt/sdk/d8.jar"}},
+    {"/opt/jdk 21/bin/java -jar C:/Program Files/tamk/d8.jar",
+      []string{"/opt/jdk 21/bin/java", javaHeapArg(), "-jar", "C:/Program Files/tamk/d8.jar"}},
+  }
+  for (var tc of cases) {
+    {
+      var got = toolArgv(tc.in)
+      if (!projectBuildArgvTestReflect.DeepEqual(got, tc.want)) {
+        t.Errorf("toolArgv(%q) = %q, want %q", tc.in, got, tc.want)
+      }
+    }
+  }
+}
+
+func TestToolArgvClasspathForm() {
+  var t = newTestT()
+  defer t.finish()
+  var got = toolArgv("/opt/jdk 21/bin/java -cp /opt/my tools/d8.jar com.android.tools.r8.R8")
+  var want = []string{"/opt/jdk 21/bin/java", javaHeapArg(), "-cp", "/opt/my tools/d8.jar", "com.android.tools.r8.R8"}
+  if (!projectBuildArgvTestReflect.DeepEqual(got, want)) {
+    t.Errorf("toolArgv() = %q, want %q", got, want)
+  }
+  // The SDK cmdline-tools form spells it -classpath; it must get
+  // the same heap cap, not the JVM default.
+  got = toolArgv("/opt/jdk/bin/java -classpath /opt/sdk/lib/r8-classpath.jar com.android.tools.r8.R8")
+  want = []string{"/opt/jdk/bin/java", javaHeapArg(), "-classpath", "/opt/sdk/lib/r8-classpath.jar", "com.android.tools.r8.R8"}
+  if (!projectBuildArgvTestReflect.DeepEqual(got, want)) {
+    t.Errorf("toolArgv() = %q, want %q", got, want)
+  }
+}
+
+// The JVM default heap (25% of RAM) starves R8 on a phone; the heap
+// is half the RAM, capped so a weak device avoids the low-memory
+// killer, floored so tiny devices still get a workable heap.
+func TestJavaHeapMB() {
+  var t = newTestT()
+  defer t.finish()
+  var cases = []AnonShapeF44be1{
+    {0, 2048},     // unknown RAM: cap
+    {1024, 512},   // floor
+    {4096, 2048},  // 4 GB phone: half
+    {6144, 2048},  // cap
+    {16384, 2048}, // desktop: cap
+    {3072, 1536},  // half, under cap
+  }
+  for (var tc of cases) {
+    {
+      var got = javaHeapMB(tc.total)
+      if (got != tc.want) {
+        t.Errorf("javaHeapMB(%d) = %d, want %d", tc.total, got, tc.want)
+      }
+    }
+  }
+}

@@ -1,0 +1,304 @@
+package usecase
+
+
+
+
+import parallelTestContext from "context"
+import parallelTestErrors from "errors"
+import parallelTestOs from "os"
+import parallelTestFilepath from "path/filepath"
+import parallelTestSync from "sync"
+import parallelTestAtomic from "sync/atomic"
+import parallelTestTime from "time"
+
+// AnonShape960ff7 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape960ff7 {
+  cpu: int
+  ramMB: int
+  io: int
+  download: int
+  heavy: int
+  slots: int
+
+}
+
+func TestComputeBuildLimits() {
+  var t = newTestT()
+  defer t.finish()
+  var cases = []AnonShape960ff7{
+    {8, 8192, 8, 8, 3, 1},   // phone: wide pools, one build
+    {4, 4096, 4, 8, 2, 1},   // small phone
+    {8, 2048, 4, 8, 2, 1},   // RAM binds before CPU
+    {8, 1024, 2, 4, 1, 1},   // weak device: everything shrinks
+    {2, 2048, 2, 4, 1, 1},   // few cores
+    {16, 32768, 8, 8, 3, 3}, // desktop
+    {8, 16384, 8, 8, 3, 2},  // big laptop
+    {8, 0, 8, 8, 3, 1},      // unknown RAM: one build, capped pools
+    {1, 512, 2, 4, 1, 1},    // floor values
+  }
+  for (var tc of cases) {
+    var limits = computeBuildLimits(tc.cpu, tc.ramMB)
+    if (limits.io != tc.io || limits.download != tc.download ||
+    limits.heavy != tc.heavy || limits.slots != tc.slots) {
+      t.Errorf("computeBuildLimits(%d, %d) = %+v, want io=%d download=%d heavy=%d slots=%d",
+        tc.cpu, tc.ramMB, limits, tc.io, tc.download, tc.heavy, tc.slots)
+    }
+  }
+}
+
+func TestBuildLimitsEnvOverrides() {
+  var t = newTestT()
+  defer t.finish()
+  t.Setenv("TAMK_JOBS", "1")
+  var limits = computeBuildLimits(8, 8192)
+  if (limits.io != 1 || limits.download != 1 || limits.heavy != 1) {
+    t.Errorf("TAMK_JOBS=1 must serialize pools: %+v", limits)
+  }
+  t.Setenv("TAMK_JOBS", "")
+  t.Setenv("TAMK_BUILD_SLOTS", "4")
+  {
+    var got = computeBuildLimits(4, 4096).slots
+    if (got != 4) {
+      t.Errorf("TAMK_BUILD_SLOTS=4 slots = %d", got)
+    }
+  }
+  t.Setenv("TAMK_BUILD_SLOTS", "99")
+  {
+    var got = computeBuildLimits(4, 4096).slots
+    if (got != 8) {
+      t.Errorf("TAMK_BUILD_SLOTS cap slots = %d, want 8", got)
+    }
+  }
+}
+
+func TestParallelForBoundedAndDeterministic() {
+  var t = newTestT()
+  defer t.finish()
+  var running, peak: parallelTestAtomic.Int32
+  var err = parallelFor(50, 4, func(i: int): error{
+      var cur = running.Add(1)
+      for (true) {
+        var old = peak.Load()
+        if (cur <= old || peak.CompareAndSwap(old, cur)) {
+          break
+        }
+      }
+      parallelTestTime.Sleep(parallelTestTime.Millisecond)
+      running.Add(-1)
+      if (i == 7 || i == 3) {
+        return error(`err-${i:d}`)
+      }
+      return null
+    })
+  if (err == null || err.Error() != "err-3") {
+    t.Errorf("first error by index = %v, want err-3", err)
+  }
+  if (peak.Load() > 4) {
+    t.Errorf("peak concurrency = %d, want <= 4", peak.Load())
+  }
+  if (peak.Load() < 2) {
+    t.Errorf("peak concurrency = %d, work did not parallelize", peak.Load())
+  }
+  // Serial pool runs inline in order.
+  var order: []int
+  _ = parallelFor(5, 1, func(i: int): error{
+      order = append(order, i)
+      return null
+    })
+  if (print(string, order) != "[0 1 2 3 4]") {
+    t.Errorf("serial order = %v", order)
+  }
+  {
+    var err = parallelFor(0, 4, func(i: int): error{ return parallelTestErrors.New("x") })
+    if (err != null) {
+      t.Errorf("empty parallelFor = %v", err)
+    }
+  }
+}
+
+func testGovernor(t: *TestT, slots: int): *BuildGovernor {
+  t.Helper()
+  var g = newBuildGovernor(t.TempDir(), BuildLimits{slots: slots})
+  g.stale = 300 * parallelTestTime.Millisecond
+  g.poll = 10 * parallelTestTime.Millisecond
+  return g
+}
+
+func TestGovernorSecondBuildWaits() {
+  var t = newTestT()
+  defer t.finish()
+  var g = testGovernor(t, 1)
+  var ctx = parallelTestContext.Background()
+  var first, err = g.acquire(ctx, "first")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var acquired = make(chan *GovernorLease, 1)
+  go func() {
+    var lease, err = g.acquire(ctx, "second")
+    if (err != null) {
+      t.Error(err)
+      acquired <- null
+      return
+    }
+    acquired <- lease
+  }()
+  select {
+    case <-acquired: {
+      t.Fatal("second build acquired while the first held the only slot")
+    }
+    case <-parallelTestTime.After(150 * parallelTestTime.Millisecond): {
+    }
+  }
+  first.release()
+  var lease: *GovernorLease
+  select {
+    case lease = <-acquired: {
+      if (lease == null) {
+        t.Fatal("second build failed to acquire after release")
+      }
+      lease.release()
+    }
+    case <-parallelTestTime.After(2 * parallelTestTime.Second): {
+      t.Fatal("second build never acquired after release")
+    }
+  }
+}
+
+func TestGovernorFairQueueOrder() {
+  var t = newTestT()
+  defer t.finish()
+  var g = testGovernor(t, 1)
+  var ctx = parallelTestContext.Background()
+  var first, err = g.acquire(ctx, "first")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var mu: parallelTestSync.Mutex
+  var order: []string
+  var wg: parallelTestSync.WaitGroup
+  for (var name of []string{"second", "third", "fourth"}) {
+    wg.Add(1)
+    go func(name: string) {
+      defer wg.Done()
+      // Stagger arrivals so queue order is defined.
+      parallelTestTime.Sleep(parallelTestTime.Duration(len(name)) * 20 * parallelTestTime.Millisecond)
+      var lease, err = g.acquire(ctx, name)
+      if (err != null) {
+        t.Error(err)
+        return
+      }
+      mu.Lock()
+      order = append(order, name)
+      mu.Unlock()
+      lease.release()
+    }(name)
+  }
+  parallelTestTime.Sleep(250 * parallelTestTime.Millisecond)
+  first.release()
+  wg.Wait()
+  // Arrival stagger: third(5)=100ms, second(6)=120ms, fourth(6)=120ms.
+  // The head of the queue must go first; exact tail order between
+  // simultaneous arrivals is not asserted.
+  if (len(order) != 3 || order[0] != "third") {
+    t.Errorf("acquisition order = %v, want third first (earliest ticket)", order)
+  }
+}
+
+func TestGovernorReclaimsCrashedSlot() {
+  var t = newTestT()
+  defer t.finish()
+  var g = testGovernor(t, 1)
+  {
+    var err = parallelTestOs.MkdirAll(g.dir, 0o700)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    // A crashed build: lock file with a dead heartbeat.
+  }
+  var lock = parallelTestFilepath.Join(g.dir, "slot-0.lock")
+  {
+    var err = parallelTestOs.WriteFile(lock, []byte("dead-token\n999999\n"), 0o600)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var old = parallelTestTime.Now().Add(-parallelTestTime.Hour)
+  {
+    var err = parallelTestOs.Chtimes(lock, old, old)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var ctx, cancel = parallelTestContext.WithTimeout(parallelTestContext.Background(), 2*parallelTestTime.Second)
+  defer cancel()
+  var lease, err = g.acquire(ctx, "after-crash")
+  if (err != null) {
+    t.Fatalf("stale slot not reclaimed: %v", err)
+  }
+  lease.release()
+  {
+    var _, err = parallelTestOs.Stat(lock)
+    if (!parallelTestOs.IsNotExist(err)) {
+      t.Errorf("slot lock remains after release: %v", err)
+    }
+  }
+}
+
+func TestGovernorReleaseKeepsForeignSlot() {
+  var t = newTestT()
+  defer t.finish()
+  var g = testGovernor(t, 1)
+  var lease, err = g.acquire(parallelTestContext.Background(), "mine")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  // Someone else legitimately took over (our heartbeat lapsed):
+  // releasing must not delete their lock.
+  {
+    var err = parallelTestOs.WriteFile(lease.slotPath, []byte("other-token\n1\n"), 0o600)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  lease.release()
+  {
+    var _, err = parallelTestOs.Stat(lease.slotPath)
+    if (err != null) {
+      t.Errorf("foreign slot deleted by release: %v", err)
+    }
+  }
+}
+
+func TestGovernorContextCancelWhileWaiting() {
+  var t = newTestT()
+  defer t.finish()
+  var g = testGovernor(t, 1)
+  var first, err = g.acquire(parallelTestContext.Background(), "first")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  defer first.release()
+  var ctx, cancel = parallelTestContext.WithTimeout(parallelTestContext.Background(), 100*parallelTestTime.Millisecond)
+  defer cancel()
+  {
+    var _, err = g.acquire(ctx, "waiter")
+    if (err == null) {
+      t.Fatal("canceled waiter must not acquire")
+    }
+  }
+}
+
+func TestForceParallelEnv() {
+  var t = newTestT()
+  defer t.finish()
+  t.Setenv("TAMK_FORCE_PARALLEL", "")
+  if (forceParallelBuilds()) {
+    t.Error("empty TAMK_FORCE_PARALLEL must not force")
+  }
+  t.Setenv("TAMK_FORCE_PARALLEL", "1")
+  if (!forceParallelBuilds()) {
+    t.Error("TAMK_FORCE_PARALLEL=1 must force")
+  }
+}

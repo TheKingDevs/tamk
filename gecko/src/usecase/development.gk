@@ -1,0 +1,767 @@
+package usecase
+
+
+
+
+import developmentBytes from "bytes"
+import developmentContext from "context"
+import developmentJson from "encoding/json"
+import developmentHtml from "html"
+import developmentNet from "net"
+import developmentHttp from "net/http"
+import developmentOs from "os"
+import developmentFilepath from "path/filepath"
+import developmentStrings from "strings"
+import developmentSync from "sync"
+import developmentAtomic from "sync/atomic"
+import developmentTime from "time"
+import developmentConfig from "tamk/config"
+import developmentEntity from "tamk/entity"
+import developmentRepository from "tamk/repository"
+import developmentTamkerrors from "tamk/tamkerrors"
+import developmentLogger from "tamk/logger"
+import developmentWatcher from "tamk/watcher"
+import developmentDevserver from "tamk/devserver"
+
+interface DevModeUseCase {
+  cfg: *developmentConfig.Config
+  buildUC: *BuildProjectUseCase
+  projRepo: *developmentRepository.ProjectRepository
+  watcher: *developmentWatcher.Watcher
+  hmr: *developmentDevserver.HMRServer
+  hmrSrv: *developmentHttp.Server
+  hmrPort: int
+
+  devPassword: string
+  // passwordPrompt, when set by the CLI on an interactive
+  // terminal, asks for the keystore password once at session
+  // start. The answer is kept in memory for the session only:
+  // never in argv, never logged, cleared on Stop.
+  passwordPrompt: func(): string
+  devProjectPath: string
+  assetsDir: string
+  currentProject: *developmentEntity.Project
+  mu: developmentSync.Mutex
+  buildCooldown: developmentAtomic.Int64
+
+  devBridgeInjected: bool
+  backupPath: string
+  // injectedIndex is the exact index.html content this session
+  // wrote (bridge included). Stop restores the pre-session
+  // backup only when the file still equals it; edits made
+  // during the session are kept, with just the bridge stripped.
+  injectedIndex: []byte
+  // noWebSocket is the --no-ws mode: plain HTTP preview, no
+  // bridge injection, no reload pushes (refresh by hand).
+  noWebSocket: bool
+}
+
+// SetNoWebSocket selects the --no-ws mode for the next Start.
+func (uc: *DevModeUseCase) SetNoWebSocket(noWS: bool) {
+  uc.mu.Lock()
+  uc.noWebSocket = noWS
+  uc.mu.Unlock()
+}
+
+// SetPasswordPrompt installs the interactive prompt used to ask
+// for the keystore password once when a dev session starts. The
+// CLI sets it only on a real terminal; without it (pipe, CI) the
+// session serves the preview and explains how to enable dev APK
+// rebuilds instead of failing on the first asset edit.
+func (uc: *DevModeUseCase) SetPasswordPrompt(prompt: func(): string) {
+  uc.mu.Lock()
+  uc.passwordPrompt = prompt
+  uc.mu.Unlock()
+}
+
+func NewDevModeUseCase(cfg: *developmentConfig.Config, buildUC: *BuildProjectUseCase, projRepo: *developmentRepository.ProjectRepository): *DevModeUseCase {
+  return &DevModeUseCase{
+    cfg:      cfg,
+    buildUC:  buildUC,
+    projRepo: projRepo,
+  }
+}
+
+// Start runs the dev session for one project.
+//
+// What "dev" means per project kind:
+//   - WebApp internal: serve src/main/assets over loopback HTTP,
+//     inject the HMR bridge into index.html (restored on Stop),
+//     watch the assets and push reloads; HTML changes also rebuild
+//     the dev APK assets when no HMR client is connected.
+//   - WebApp external: there are no local assets to serve or watch
+//     (that used to fail with "assets directory not found"). The
+//     session serves a status page naming the configured web_url,
+//     watches tamk.config and pushes a reload when it changes, so
+//     editing web_url is visible immediately; the app itself picks
+//     the new URL up on the next tamk build.
+//   - UI APK / console: HMR has nothing to reload, so Start fails
+//     with the command that does work instead of a generic error.
+//
+// The dev APK rebuild re-signs with the project keystore: the
+// installed app only accepts updates from its own signer, and a
+// distribution base carries a signature check for that signer, so
+// a throwaway dev key would produce an APK that neither installs
+// over the app nor starts. Instead the password is asked once at
+// session start (interactive terminal) and kept in memory; asset
+// edits then rebuild without prompting again. Without a terminal
+// or a --password, the preview and HMR still work and the rebuild
+// step explains itself instead of failing with a bare
+// "keystore password required".
+func (uc: *DevModeUseCase) Start(ctx: developmentContext.Context, projectPath: string, password: string): error {
+  uc.mu.Lock()
+  uc.devProjectPath = projectPath
+  uc.devPassword = password
+  uc.mu.Unlock()
+  if (!uc.projRepo.Exists(ctx, projectPath)) {
+    return error(`no project found at ${projectPath}: run tamk dev inside a project folder (the one with tamk.config)`, developmentTamkerrors.ErrProjectNotFound)
+  }
+  var project, err = uc.projRepo.Load(ctx, projectPath)
+  if (err != null) {
+    return error(`failed to load project`, err)
+  }
+  switch (project.Type) {
+    case developmentEntity.ProjectTypeConsole: {
+      return error(`tamk dev is the WebApp HMR session; console projects run directly with 'tamk run'`, developmentTamkerrors.ErrNotAWebAppProject)
+    }
+    case developmentEntity.ProjectTypeUIAPK: {
+      return error(`tamk dev is the WebApp HMR session; for a UI APK edit the sources, run 'tamk build' and install the APK ('tamk install' serves it to the phone)`, developmentTamkerrors.ErrNotAWebAppProject)
+    }
+    case developmentEntity.ProjectTypeWebApp: {
+    }
+    default {
+      return error(`tamk dev does not support project type ${quote(project.Type)}`, developmentTamkerrors.ErrNotAWebAppProject)
+    }
+  }
+  var external = project.WebMode == developmentEntity.WebContentExternal
+  var assetsDir = developmentFilepath.Join(projectPath, "src", "main", "assets")
+  if (!external) {
+    {
+      var _, err = developmentOs.Stat(developmentFilepath.Join(assetsDir, "index.html"))
+      if (err != null) {
+        return error(`internal WebApp has no src/main/assets/index.html to serve: create it (or switch web_mode to external in tamk.config and set web_url to your site)`)
+      }
+    }
+  }
+  uc.mu.Lock()
+  uc.currentProject = project
+  uc.assetsDir = assetsDir
+  uc.mu.Unlock()
+  if (!external) {
+    uc.ensureDevPassword(ctx, project)
+  }
+  // Bind before injecting the bridge so the injected script carries
+  // the port that actually listened. Port 8765 is preferred, but a
+  // collision (second dev session, another tool) used to kill HMR
+  // silently; fall back to an ephemeral loopback port instead.
+  // Loopback only: binding every interface would only expose project
+  // paths to the LAN.
+  var listener, errNext1 = developmentNet.Listen("tcp", "127.0.0.1:8765")
+  err = errNext1
+  if (err != null) {
+    listener, err = developmentNet.Listen("tcp", "127.0.0.1:0")
+    if (err == null) {
+      developmentLogger.Warn("The preview port is busy, using another port")
+    }
+  }
+  if (err != null) {
+    return error(`could not start the dev server on loopback`, err)
+  }
+  {
+    var addr, ok = listener.Addr().(*developmentNet.TCPAddr)
+    if (ok) {
+      uc.hmrPort = addr.Port
+    } else {
+      uc.hmrPort = 8765
+    }
+  }
+  if (!external && !uc.noWebSocket) {
+    {
+      var err = uc.injectDevBridge()
+      if (err != null) {
+        _ = listener.Close()
+        return error(`failed to inject dev bridge`, err)
+      }
+    }
+  }
+  var watchPath = assetsDir
+  if (external) {
+    watchPath = projectPath
+  }
+  uc.watcher = developmentWatcher.New(uc.onFileChanged, 500*developmentTime.Millisecond)
+  {
+    var err = uc.watcher.Start(watchPath)
+    if (err != null) {
+      uc.restoreBackup()
+      _ = listener.Close()
+      return error(`failed to start file watcher`, err)
+    }
+  }
+  uc.hmr = developmentDevserver.NewHMRServer(assetsDir)
+  uc.hmrSrv = &developmentHttp.Server{
+    Handler:           uc.devHandler(),
+    ReadHeaderTimeout: 5 * developmentTime.Second,
+    IdleTimeout:       60 * developmentTime.Second,
+    MaxHeaderBytes:    1 << 20,
+  }
+  go func() {
+    defer func() {
+      {
+        var r = recover()
+        if (r != null) {
+          developmentLogger.Error(`The preview server stopped unexpectedly: ${r}`)
+        }
+      }
+    }()
+    {
+      var err = uc.hmrSrv.Serve(listener)
+      if (err != null && err != developmentHttp.ErrServerClosed) {
+        developmentLogger.Debug(`HMR server stopped: ${err}`)
+      }
+    }
+  }()
+  developmentLogger.Success(`Preview: http://127.0.0.1:${uc.hmrPort:d}/`)
+  if (external) {
+    developmentLogger.Info(`Showing the site from tamk.config: ${project.WebURL}`)
+    developmentLogger.Info("Edit web_url in tamk.config and connected pages reload; run 'tamk build' to put the new URL in the app")
+  } else {
+    developmentLogger.Info("Watching your files for changes")
+    developmentLogger.Debug(`Watching for changes in ${assetsDir}`)
+  }
+  developmentLogger.Info("Press Ctrl+C to stop")
+  return null
+}
+
+// devHandler is the dev server's HTTP surface, wrapped in the
+// loopback Host check.
+func (uc: *DevModeUseCase) devHandler(): developmentHttp.Handler {
+  var mux = developmentHttp.NewServeMux()
+  mux.HandleFunc("/__tamk/health", uc.handleDevHealth)
+  mux.HandleFunc("/__tamk/status", uc.handleDevStatus)
+  mux.HandleFunc("/", uc.handleDevRoot)
+  return loopbackHostOnly(mux)
+}
+
+// loopbackHostOnly rejects requests whose Host header is not a
+// loopback name. The server binds 127.0.0.1, but a DNS-rebinding
+// site resolves its own hostname to 127.0.0.1 and the browser then
+// sends that hostname as Host; without this check any website the
+// user visits could read the preview and the status endpoint.
+func loopbackHostOnly(next: developmentHttp.Handler): developmentHttp.Handler {
+  return developmentHttp.HandlerFunc(func(w: developmentHttp.ResponseWriter, r: *developmentHttp.Request) {
+      if (!isLoopbackHost(r.Host)) {
+        developmentHttp.Error(w, "forbidden host", developmentHttp.StatusForbidden)
+        return
+      }
+      next.ServeHTTP(w, r)
+    })
+}
+
+func isLoopbackHost(host: string): bool {
+  var name = host
+  {
+    var h, _, err = developmentNet.SplitHostPort(host)
+    if (err == null) {
+      name = h
+    }
+  }
+  name = developmentStrings.Trim(name, "[]")
+  if (developmentStrings.EqualFold(name, "localhost")) {
+    return true
+  }
+  var ip = developmentNet.ParseIP(name)
+  return ip != null && ip.IsLoopback()
+}
+
+// handleDevRoot serves the WebSocket upgrade for HMR clients and,
+// for plain HTTP, the dev preview: the project's own assets for an
+// internal WebApp, a status page for an external one.
+func (uc: *DevModeUseCase) handleDevRoot(w: developmentHttp.ResponseWriter, r: *developmentHttp.Request) {
+  if (developmentStrings.EqualFold(r.Header.Get("Upgrade"), "websocket")) {
+    if (uc.noWebSocket) {
+      developmentHttp.Error(w, "websocket disabled (--no-ws): refresh the preview by hand", developmentHttp.StatusUpgradeRequired)
+      return
+    }
+    uc.hmr.HandleWebSocket(w, r)
+    return
+  }
+  uc.mu.Lock()
+  var project = uc.currentProject
+  var assetsDir = uc.assetsDir
+  uc.mu.Unlock()
+  if (project == null) {
+    developmentHttp.Error(w, "no dev session", developmentHttp.StatusServiceUnavailable)
+    return
+  }
+  if (project.WebMode == developmentEntity.WebContentExternal) {
+    uc.serveExternalStatusPage(w, project)
+    return
+  }
+  // Static preview of the local assets, confined to assetsDir.
+  var rel = developmentStrings.TrimPrefix(developmentFilepath.Clean("/"+r.URL.Path), "/")
+  if (rel == "" || rel == ".") {
+    rel = "index.html"
+  }
+  var full = developmentFilepath.Join(assetsDir, developmentFilepath.FromSlash(rel))
+  if (full != assetsDir && !developmentStrings.HasPrefix(full, assetsDir+string(developmentOs.PathSeparator))) {
+    developmentHttp.NotFound(w, r)
+    return
+  }
+  // A symlink inside assets must not serve files outside it:
+  // resolve both sides and require containment of the real path.
+  var realAssets, err = developmentFilepath.EvalSymlinks(assetsDir)
+  if (err != null) {
+    developmentHttp.NotFound(w, r)
+    return
+  }
+  var realFull, errNext2 = developmentFilepath.EvalSymlinks(full)
+  err = errNext2
+  if (err != null || (realFull != realAssets && !developmentStrings.HasPrefix(realFull, realAssets+string(developmentOs.PathSeparator)))) {
+    developmentHttp.NotFound(w, r)
+    return
+  }
+  full = realFull
+  var info, errNext3 = developmentOs.Stat(full)
+  err = errNext3
+  if (err != null || info.IsDir()) {
+    developmentHttp.NotFound(w, r)
+    return
+  }
+  var data, errNext4 = developmentOs.ReadFile(full) // #nosec G304 -- path confined to the project assets dir above
+  err = errNext4
+  if (err != null) {
+    developmentHttp.NotFound(w, r)
+    return
+  }
+  w.Header().Set("Cache-Control", "no-store")
+  developmentHttp.ServeContent(w, r, info.Name(), info.ModTime(), developmentBytes.NewReader(data))
+}
+
+func (uc: *DevModeUseCase) serveExternalStatusPage(w: developmentHttp.ResponseWriter, project: *developmentEntity.Project) {
+  w.Header().Set("Content-Type", "text/html; charset=utf-8")
+  w.Header().Set("Cache-Control", "no-store")
+  print(w, `<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#09090b">
+<title>${developmentHtml.EscapeString(project.Name)} — tamk dev</title>
+<style>body{background:#09090b;color:#fafafa;font-family:system-ui,sans-serif;margin:2rem;line-height:1.5}
+a{color:#60a5fa}code{background:#18181b;padding:.1rem .35rem;border-radius:.35rem}</style>
+</head><body>
+<h1>${developmentHtml.EscapeString(project.Name)}</h1>
+<p>WebApp externo em modo dev. O app abre:</p>
+<p><a href="${developmentHtml.EscapeString(project.WebURL)}">${developmentHtml.EscapeString(project.WebURL)}</a></p>
+<p>Edite <code>web_url</code> no <code>tamk.config</code> e esta página
+recarrega sozinha; depois rode <code>tamk build</code> para colocar a
+URL nova no app. Não há assets locais para servir neste modo.</p>
+<p><small>Desenvolvido pela TheKingDevs</small></p>
+${devStatusScript(uc.noWebSocket)}
+</body></html>`)
+}
+
+func devStatusScript(noWebSocket: bool): string {
+  if (noWebSocket) {
+    return ""
+  }
+  return `<script>
+var ws = new WebSocket('ws://' + location.host + '/');
+ws.onmessage = function(e) {
+  var msg = JSON.parse(e.data);
+  if (msg.type === 'reload') location.reload();
+};
+</script>`
+}
+
+func (uc: *DevModeUseCase) handleDevHealth(w: developmentHttp.ResponseWriter, r: *developmentHttp.Request) {
+  w.Header().Set("Content-Type", "application/json")
+  _ = developmentJson.NewEncoder(w).Encode(map[string]any{"ok": true, "service": "tamk-dev"})
+}
+
+func (uc: *DevModeUseCase) handleDevStatus(w: developmentHttp.ResponseWriter, r: *developmentHttp.Request) {
+  uc.mu.Lock()
+  var project = uc.currentProject
+  uc.mu.Unlock()
+  var status = map[string]any{"ok": true}
+  if (project != null) {
+    status["name"] = project.Name
+    status["type"] = string(project.Type)
+    status["web_mode"] = string(project.WebMode)
+    status["web_url"] = project.WebURL
+  }
+  if (uc.hmr != null) {
+    status["hmr_clients"] = uc.hmr.ClientCount()
+  }
+  w.Header().Set("Content-Type", "application/json")
+  _ = developmentJson.NewEncoder(w).Encode(status)
+}
+
+func (uc: *DevModeUseCase) Stop(ctx: developmentContext.Context) {
+  if (uc.watcher != null) {
+    uc.watcher.Stop()
+    uc.watcher = null
+  }
+  if (uc.hmrSrv != null) {
+    _ = uc.hmrSrv.Close()
+    uc.hmrSrv = null
+  }
+  if (uc.hmr != null) {
+    uc.hmr.Close()
+    uc.hmr = null
+  }
+  uc.restoreBackup()
+  uc.mu.Lock()
+  uc.devPassword = ""
+  uc.mu.Unlock()
+  developmentLogger.Info("Dev mode stopped")
+}
+
+func (uc: *DevModeUseCase) onFileChanged(path: string) {
+  if (developmentFilepath.Base(path) == "tamk.config") {
+    // External WebApp: a web_url edit is the change that
+    // matters. Reload the in-memory project and push a reload
+    // so the status page (and any HMR client) shows the new
+    // URL; the app itself gets it on the next tamk build.
+    {
+      var project, err = uc.projRepo.Load(developmentContext.Background(), uc.devProjectPath)
+      if (err == null) {
+        uc.mu.Lock()
+        uc.currentProject = project
+        uc.mu.Unlock()
+        developmentLogger.Info(`tamk.config changed: web_url is now ${project.WebURL} (run 'tamk build' to update the app)`)
+      }
+    }
+    if (!uc.noWebSocket && uc.hmr != null) {
+      uc.hmr.SendReload()
+    }
+    return
+  }
+  // An external WebApp watches the whole project only to catch
+  // tamk.config edits; source/resource changes have no local page
+  // to reload and must not trigger an assets rebuild (there are
+  // no local assets — that rebuild only errors).
+  uc.mu.Lock()
+  var external = uc.currentProject != null && uc.currentProject.WebMode == developmentEntity.WebContentExternal
+  uc.mu.Unlock()
+  if (external) {
+    return
+  }
+  var ext = developmentStrings.ToLower(developmentFilepath.Ext(path))
+  if (!uc.noWebSocket && uc.hmr != null && uc.hmr.ClientCount() > 0) {
+    uc.hmr.OnFileChanged(path)
+    developmentLogger.Info(`${ext} changed, preview updated on ${uc.hmr.ClientCount():d} connected pages`)
+    return
+  }
+  switch (ext) {
+    case ".css", ".js": {
+      developmentLogger.Info(`${ext} changed (no page connected to the preview yet)`)
+    }
+    default {
+      developmentLogger.Info("A file changed, updating the preview app")
+      developmentLogger.Debug(`File changed: ${path}`)
+      var ctx, cancel = developmentContext.WithTimeout(developmentContext.Background(), 5*developmentTime.Minute)
+      defer cancel()
+      uc.quickAssetsBuild(ctx)
+    }
+  }
+}
+
+func (uc: *DevModeUseCase) quickAssetsBuild(ctx: developmentContext.Context) {
+  var now = developmentTime.Now().UnixNano()
+  var cooldown = uc.buildCooldown.Load()
+  if (now < cooldown) {
+    return
+  }
+  if (!uc.buildCooldown.CompareAndSwap(cooldown, now+developmentTime.Second.Nanoseconds())) {
+    return
+  }
+  developmentLogger.Step("Updating the preview app...")
+  uc.mu.Lock()
+  var projPath = uc.devProjectPath
+  var pass = uc.devPassword
+  uc.mu.Unlock()
+  if (pass == "") {
+    // No password this session (non-interactive start, or the
+    // prompt was skipped): the preview above already serves the
+    // edited page; only the dev APK cannot be re-signed.
+    developmentLogger.Error("Dev APK not rebuilt: no keystore password this session. The preview already serves the edited page; restart 'tamk dev' in an interactive terminal to enter the password once, or pass --password")
+    return
+  }
+  var result, err = uc.buildUC.AssetsOnlyBuild(ctx, BuildInput{
+      ProjectPath: projPath,
+      Password:    pass,
+    })
+  if (err != null) {
+    if (err == developmentTamkerrors.ErrKeystoreInvalidPass) {
+      uc.mu.Lock()
+      uc.devPassword = ""
+      uc.mu.Unlock()
+      developmentLogger.Error("Rebuild failed: wrong keystore password. Restart 'tamk dev' and enter the password again")
+      return
+    }
+    developmentLogger.Error(`Rebuild failed: ${err}`)
+    return
+  }
+  if (result.Success) {
+    developmentLogger.Success(`Preview app updated: ${developmentConfig.DisplayPath(result.APKPath)}`)
+  }
+}
+
+// ensureDevPassword settles the session keystore password before
+// the first asset edit can trigger a rebuild: a password given up
+// front (--password) is validated, an interactive session is asked
+// once, and a non-interactive one is told up front that dev APK
+// rebuilds are off while the preview keeps working. It only runs
+// when a base APK exists to rebuild from; without one there is
+// nothing to sign yet and asking would be wasted.
+func (uc: *DevModeUseCase) ensureDevPassword(ctx: developmentContext.Context, project: *developmentEntity.Project) {
+  uc.mu.Lock()
+  var projPath, pass, prompt = uc.devProjectPath, uc.devPassword, uc.passwordPrompt
+  uc.mu.Unlock()
+  if (!devBaseAPKExists(projPath, project)) {
+    return
+  }
+  if (pass != "") {
+    {
+      var err = uc.buildUC.validateProjectPassword(ctx, projPath, pass)
+      if (err != null) {
+        if (err == developmentTamkerrors.ErrKeystoreInvalidPass) {
+          developmentLogger.Warn("The given keystore password is wrong; dev APK rebuilds need the right one")
+          pass = ""
+        } else {
+          // Keytool/keystore trouble is reported by the
+          // rebuild itself; keep the password for it.
+          developmentLogger.Debug(`Dev password validation deferred: ${err}`)
+          return
+        }
+      } else {
+        return
+      }
+    }
+  }
+  if (prompt != null) {
+    for (var attempt = 0; attempt < 3 && pass == ""; attempt++) {
+      var entered = prompt()
+      if (entered == "") {
+        break // skipped: preview-only session
+      }
+      {
+        var err = uc.buildUC.validateProjectPassword(ctx, projPath, entered)
+        if (err != null) {
+          if (err == developmentTamkerrors.ErrKeystoreInvalidPass) {
+            developmentLogger.Warn("Wrong keystore password, try again")
+            continue
+          }
+          developmentLogger.Debug(`Dev password validation deferred: ${err}`)
+          pass = entered
+          break
+        }
+      }
+      pass = entered
+    }
+  }
+  uc.mu.Lock()
+  uc.devPassword = pass
+  uc.mu.Unlock()
+  if (pass == "") {
+    developmentLogger.Warn("No keystore password this session: the preview works, but file edits will not rebuild the dev app. Restart 'tamk dev' in an interactive terminal to enter the password once, or pass --password")
+  }
+}
+
+// devBaseAPKExists reports whether an earlier build left an APK the
+// assets-only dev rebuild can repackage.
+func devBaseAPKExists(projectPath: string, project: *developmentEntity.Project): bool {
+  for (var env of []string{"release", "debug", "dev"}) {
+    {
+      var _, err = developmentOs.Stat(developmentFilepath.Join(projectPath, apkFilename(project, env)))
+      if (err == null) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+//lint:ignore U1000 kept for a future auto-install toggle; removal needs owner approval
+func (uc: *DevModeUseCase) installDevAPK() {
+  uc.mu.Lock()
+  var p = uc.devProjectPath
+  uc.mu.Unlock()
+  var apkPath = uc.findAPK(p)
+  if (apkPath == "") {
+    developmentLogger.Error("No app found to install")
+    return
+  }
+  // Same resolver as `tamk install --adb` and `tamk logs`: the
+  // remembered device, else the only ready one, with the clean
+  // failure reasons instead of raw adb output.
+  var devices = NewDeviceUseCase(uc.cfg)
+  {
+    var serial, err = devices.InstallAPK(developmentContext.Background(), apkPath, "", "", null)
+    if (err != null) {
+      developmentLogger.Error(`Install failed: ${err}`)
+    } else {
+      developmentLogger.Success(`App installed on ${serial}`)
+    }
+  }
+}
+
+func (uc: *DevModeUseCase) findAPK(projectPath: string): string {
+  var path, _ = FindAPKInDir(projectPath)
+  return path
+}
+
+func (uc: *DevModeUseCase) injectDevBridge(): error {
+  uc.mu.Lock()
+  var aDir = uc.assetsDir
+  uc.mu.Unlock()
+  var indexPath = developmentFilepath.Join(aDir, "index.html")
+  {
+    var info, err = developmentOs.Lstat(indexPath)
+    if (err == null && info.Mode()&developmentOs.ModeSymlink != 0) {
+      // Never write through a symlink: the bridge would land
+      // in a file outside the project. The preview serves
+      // index.html as-is (when it resolves inside assets).
+      developmentLogger.Warn("index.html is a symlink; the live-reload bridge was not injected")
+      return null
+    }
+  }
+  var data, err = developmentOs.ReadFile(indexPath)
+  if (err != null) {
+    return error(`index.html not found`, err)
+  }
+  if (developmentStrings.Contains(string(data), "tamk-hmr-bridge") || developmentStrings.Contains(string(data), "ws://localhost:8765")) {
+    // Bridge already injected (previous run died before restoring).
+    // Keep the existing backup untouched; Stop strips the
+    // bridge instead of restoring over session edits.
+    uc.backupPath = indexPath + ".tamk_backup"
+    uc.devBridgeInjected = true
+    uc.injectedIndex = null
+    return null
+  }
+  uc.backupPath = indexPath + ".tamk_backup"
+  {
+    var err = developmentOs.WriteFile(uc.backupPath, data, 0o644)
+    if (err != null) {
+      return error(`failed to back up index.html`, err)
+    }
+  }
+  var port = uc.hmrPort
+  if (port == 0) {
+    port = 8765
+  }
+  var bridgeScript = `<script>
+/* tamk-hmr-bridge */
+(function() {
+    var ws = new WebSocket('ws://localhost:${port:d}');
+    ws.onmessage = function(e) {
+        var msg = JSON.parse(e.data);
+        if (msg.type === 'reload') { location.reload(); }
+        else if (msg.type === 'css-update') {
+            document.querySelectorAll('link[rel="stylesheet"]').forEach(function(link) {
+                link.href = link.href.split('?')[0] + '?t=' + Date.now();
+            });
+        }
+    };
+    ws.onopen = function() {
+        ws.send(JSON.stringify({type: 'hello', url: window.location.href}));
+    };
+})();
+</script>`
+  var content = string(data)
+  if (developmentStrings.Contains(content, "</body>")) {
+    content = developmentStrings.Replace(content, "</body>", bridgeScript+"\n</body>", 1)
+  } else {
+    content += bridgeScript
+  }
+  {
+    var err = developmentOs.WriteFile(indexPath, []byte(content), 0o644)
+    if (err != null) {
+      _ = developmentOs.Remove(uc.backupPath)
+      return error(`failed to write index.html`, err)
+    }
+  }
+  uc.devBridgeInjected = true
+  uc.injectedIndex = []byte(content)
+  return null
+}
+
+// restoreBackup undoes the bridge injection without ever losing
+// work: when index.html still equals exactly what this session
+// injected, the pre-session backup goes back; when the user edited
+// the file during the session, their version stays and only the
+// bridge script is stripped from it.
+func (uc: *DevModeUseCase) restoreBackup() {
+  uc.mu.Lock()
+  var inj = uc.devBridgeInjected
+  var backup = uc.backupPath
+  var assets = uc.assetsDir
+  var injected = uc.injectedIndex
+  uc.mu.Unlock()
+  if (!inj) {
+    return
+  }
+  var indexPath = developmentFilepath.Join(assets, "index.html")
+  var current, err = developmentOs.ReadFile(indexPath)
+  if (err != null) {
+    developmentLogger.Error(`Failed to read index.html, backup kept at ${backup}: ${err}`)
+    return
+  }
+  var edited = injected == null || !developmentBytes.Equal(current, injected)
+  if (!edited) {
+    var data, err = developmentOs.ReadFile(backup)
+    if (err != null) {
+      // Never overwrite index.html with empty data, and keep the
+      // backup so the user can restore it by hand.
+      developmentLogger.Error(`Failed to read index.html backup, keeping it at ${backup}: ${err}`)
+      return
+    }
+    {
+      var err = developmentOs.WriteFile(indexPath, data, 0o644)
+      if (err != null) {
+        developmentLogger.Error(`Failed to restore index.html, backup kept at ${backup}: ${err}`)
+        return
+      }
+    }
+    developmentLogger.Debug("Index.html restored from backup")
+  } else {
+    var stripped = stripDevBridge(string(current))
+    if (stripped != string(current)) {
+      {
+        var err = developmentOs.WriteFile(indexPath, []byte(stripped), 0o644)
+        if (err != null) {
+          developmentLogger.Error(`Failed to remove the dev bridge from index.html, backup kept at ${backup}: ${err}`)
+          return
+        }
+      }
+    }
+    developmentLogger.Debug("Index.html edits from the dev session kept; bridge removed")
+  }
+  _ = developmentOs.Remove(backup)
+  uc.mu.Lock()
+  uc.devBridgeInjected = false
+  uc.injectedIndex = null
+  uc.mu.Unlock()
+}
+
+// stripDevBridge removes the injected bridge script block, leaving
+// everything else byte-identical.
+func stripDevBridge(content: string): string {
+  for (true) {
+    var start = developmentStrings.Index(content, "<script>\n/* tamk-hmr-bridge */")
+    if (start < 0) {
+      return content
+    }
+    var end = developmentStrings.Index(content[start:], "</script>")
+    if (end < 0) {
+      return content
+    }
+    end += start + len("</script>")
+    // Swallow one following newline, the one injection added.
+    if (end < len(content) && content[end] == '\n') {
+      end++
+    }
+    content = content[:start] + content[end:]
+  }
+}
+
+export { SetNoWebSocket, SetPasswordPrompt, NewDevModeUseCase, Start, Stop, DevModeUseCase }

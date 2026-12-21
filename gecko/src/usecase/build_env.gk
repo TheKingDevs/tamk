@@ -1,0 +1,550 @@
+package usecase
+
+
+
+
+import buildEnvZip from "archive/zip"
+import buildEnvBytes from "bytes"
+import buildEnvContext from "context"
+import buildEnvSha256 from "crypto/sha256"
+import buildEnvHex from "encoding/hex"
+import buildEnvIo from "io"
+import buildEnvOs from "os"
+import buildEnvExec from "os/exec"
+import buildEnvFilepath from "path/filepath"
+import buildEnvSort from "sort"
+import buildEnvStrings from "strings"
+import buildEnvEntity from "tamk/entity"
+import buildEnvTools from "tamk/tools"
+import buildEnvLogger from "tamk/logger"
+
+// AnonShapeB089ed is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeB089ed {
+  lib: *AarLibrary
+  compiled: string
+
+}
+
+// buildEnvironment is everything a build needs beyond the project
+// sources: resolved/downloaded artifacts, extracted AAR libraries,
+// plain jars, and the compile SDK level the libraries require.
+//
+// Sources, in priority order:
+//   - Compose projects: the pinned Compose graph (compose.go),
+//     resolved and downloaded on first build, cached afterwards.
+//   - Libraries installed with 'tamk libs install': jars and AARs
+//     under TAMK_HOME/libs, for every project type. An installed AAR
+//     whose file name matches a Compose graph artifact is skipped so
+//     classes never duplicate.
+interface BuildEnvironment {
+  compose: bool
+  webapp: bool
+  artifacts: []ResolvedArtifact
+  aarLibs: []*AarLibrary // shallow (direct) libraries first
+  jarFiles: []string      // plain jars: installed + graph jars
+  allFiles: []string      // every artifact file, for cache fingerprint
+  sdk: CompileSDK    // required compile SDK (major.minor)
+}
+
+func isComposeProject(project: *buildEnvEntity.Project, projectPath: string): bool {
+  return project.UIFramework == buildEnvEntity.UIFrameworkCompose || projectUsesCompose(projectPath)
+}
+
+// requiredCompileSDK is the android.jar level a build must compile
+// against: at least the project's targetSdk (manifest attributes such
+// as dataExtractionRules only exist in platform jars at or above the
+// level that introduced them), and higher when libraries require it.
+func requiredCompileSDK(project: *buildEnvEntity.Project, compose: bool): CompileSDK {
+  var sdk = CompileSDK{Major: project.TargetSDK}
+  if (compose) {
+    sdk = maxCompileSDK(sdk, composeCompileSDK)
+  }
+  return sdk
+}
+
+func (uc: *BuildProjectUseCase) prepareBuildEnvironment(ctx: buildEnvContext.Context, project: *buildEnvEntity.Project, projectPath: string): (*BuildEnvironment, error) {
+  var compose = isComposeProject(project, projectPath)
+  var env = &BuildEnvironment{
+    compose: compose,
+    webapp:  project.Type == buildEnvEntity.ProjectTypeWebApp,
+    sdk:     requiredCompileSDK(project, compose),
+  }
+  var libMgr = NewLibraryManager(uc.cfg)
+  var graphFiles = map[string]bool{}
+  // Pinned graphs, resolved only for the project kinds that need
+  // them: Compose for Compose projects, androidx.browser (Custom
+  // Tabs sign-in) for WebApps. Other kinds download nothing and
+  // keep building fully offline.
+  var roots: []MavenCoordinate
+  var rootsLabel = ""
+  if (env.compose) {
+    roots, rootsLabel = composeRoots(), "Compose"
+  } else if (env.webapp) {
+    roots, rootsLabel = webAppRoots(), "WebApp (Custom Tabs)"
+  }
+  if (len(roots) > 0) {
+    var artifacts, err = ensureArtifacts(ctx, uc.cfg, roots)
+    if (err != null) {
+      return null, error(`prepare ${rootsLabel} libraries (first build of this kind downloads them once, later builds reuse the cache)`, err)
+    }
+    env.artifacts = artifacts
+    // Extraction is independent per artifact (atomic rename
+    // into its cache dir), so it runs on the io pool; assembly
+    // below stays in artifact order.
+    var extracted = make([]*AarLibrary, len(artifacts))
+    {
+      var err = parallelFor(len(artifacts), currentBuildLimits().io, func(i: int): error{
+          var artifact = artifacts[i]
+          if (!artifact.isAAR()) {
+            return null
+          }
+          var lib, err = extractAAR(artifactCachePath(uc.cfg, artifact),
+            aarExtractDir(uc.cfg, artifact), artifact.Coordinate.String())
+          if (err != null) {
+            return err
+          }
+          lib.Depth = artifact.Depth
+          extracted[i] = lib
+          return null
+        })
+      if (err != null) {
+        return null, err
+      }
+    }
+    for (var i, artifact of artifacts) {
+      var path = artifactCachePath(uc.cfg, artifact)
+      env.allFiles = append(env.allFiles, path)
+      graphFiles[artifact.File] = true
+      if (extracted[i] != null) {
+        env.aarLibs = append(env.aarLibs, extracted[i])
+      } else {
+        env.jarFiles = append(env.jarFiles, path)
+      }
+    }
+  }
+  // Installed libraries (tamk libs install).
+  for (var jar of libMgr.JarPaths()) {
+    if (graphFiles[buildEnvFilepath.Base(jar)]) {
+      continue
+    }
+    env.jarFiles = append(env.jarFiles, jar)
+    env.allFiles = append(env.allFiles, jar)
+  }
+  var installedAARs: []string
+  for (var aarPath of libMgr.AARPaths()) {
+    if (!graphFiles[buildEnvFilepath.Base(aarPath)]) {
+      installedAARs = append(installedAARs, aarPath)
+    }
+  }
+  var installedLibs = make([]*AarLibrary, len(installedAARs))
+  {
+    var err = parallelFor(len(installedAARs), currentBuildLimits().io, func(i: int): error{
+        var aarPath = installedAARs[i]
+        // Extraction cache keyed by content so replacing the installed
+        // AAR cannot serve a stale extraction.
+        var sum, err = fileSHA256(aarPath)
+        if (err != null) {
+          return err
+        }
+        var dest = buildEnvFilepath.Join(cacheDir(uc.cfg), "aar-installed", sum[:16])
+        var lib, errNext1 = extractAAR(aarPath, dest, buildEnvFilepath.Base(aarPath))
+        err = errNext1
+        if (err != null) {
+          return err
+        }
+        lib.Depth = 1
+        installedLibs[i] = lib
+        return null
+      })
+    if (err != null) {
+      return null, err
+    }
+  }
+  for (var i, aarPath of installedAARs) {
+    env.aarLibs = append(env.aarLibs, installedLibs[i])
+    env.allFiles = append(env.allFiles, aarPath)
+  }
+  buildEnvSort.SliceStable(env.aarLibs, func(i: int, j: int): bool{
+      return env.aarLibs[i].Depth < env.aarLibs[j].Depth
+    })
+  buildEnvSort.Strings(env.jarFiles)
+  buildEnvSort.Strings(env.allFiles)
+  for (var lib of env.aarLibs) {
+    env.sdk = maxCompileSDK(env.sdk, lib.MinCompileSDK)
+  }
+  return env, null
+}
+
+func fileSHA256(path: string): (string, error) {
+  var data, err = buildEnvOs.ReadFile(path) // #nosec G304 -- installed library path from the libs directory listing
+  if (err != null) {
+    return "", err
+  }
+  var sum = buildEnvSha256.Sum256(data)
+  return buildEnvHex.EncodeToString(sum[:]), null
+}
+
+// fingerprint covers everything outside the project that changes the
+// artifact: library contents, the Compose root set and compile SDK.
+func (env: *BuildEnvironment) fingerprint(): string {
+  var parts = []string{jarsFingerprint(env.allFiles), `sdk=${env.sdk}`}
+  if (env.compose) {
+    parts = append(parts, "compose="+composeBOMVersion)
+  }
+  if (env.webapp) {
+    parts = append(parts, "browser="+browserVersion, "webruntime="+webRuntimeVersion)
+  }
+  return buildEnvStrings.Join(parts, ":")
+}
+
+// classesJars returns every jar that must be on the compile classpath
+// and in the DEX: plain jars plus each AAR's classes.jar/libs.
+func (env: *BuildEnvironment) classesJars(): []string {
+  var jars = append([]string(null), env.jarFiles...)
+  for (var lib of env.aarLibs) {
+    jars = append(jars, lib.ClassesJars...)
+  }
+  return jars
+}
+
+// mergedManifestTree returns the app manifest merged with library
+// manifests as a node tree, ready for the hardening policy in
+// hardening.go. The caller serializes it into the scratch directory.
+func (env: *BuildEnvironment) mergedManifestTree(projectPath: string): (*ManifestNode, error) {
+  var manifestPath = buildEnvFilepath.Join(projectPath, "AndroidManifest.xml")
+  var appData, err = buildEnvOs.ReadFile(manifestPath)
+  if (err != null) {
+    return null, error(`read AndroidManifest.xml`, err)
+  }
+  var merged, errNext1 = mergeManifestTree(appData, env.aarLibs)
+  err = errNext1
+  if (err != null) {
+    return null, error(`merge library manifests`, err)
+  }
+  return merged, null
+}
+
+// compileLibraryResources runs aapt2 compile over each AAR's res/
+// directory. Results are cached inside the extraction directory: AAR
+// contents are immutable per version, so the compiled form is too.
+func (env: *BuildEnvironment) compileLibraryResources(ctx: buildEnvContext.Context, aapt2Path: string, runCmd: func(*buildEnvExec.Cmd): ([]byte, error)): ([]string, error) {
+  // Deepest libraries first: aapt2 overlay semantics give the last
+  // conflicting resource precedence, and the app overlay is appended
+  // after all libraries by the caller, so app > direct > transitive.
+  // The compiles themselves are independent (one aapt2 per library,
+  // cached in its extraction dir), so they run on the bounded
+  // heavy pool; the returned order is the overlay order above,
+  // never completion order.
+  type job AnonShapeB089ed
+  var jobs: []job
+  for (var i = len(env.aarLibs) - 1; i >= 0; i--) {
+    var lib = env.aarLibs[i]
+    if (lib.ResDir == "" || !dirHasFiles(lib.ResDir)) {
+      continue
+    }
+    jobs = append(jobs, job{lib, buildEnvFilepath.Join(lib.Dir, "compiled-res.zip")})
+  }
+  var err = parallelFor(len(jobs), currentBuildLimits().heavy, func(i: int): error{
+      var j = jobs[i]
+      if (fileExists(j.compiled)) {
+        return null
+      }
+      // Unique tmp per process+job: another build compiling the
+      // same cached library must not share the staging file.
+      var tmp = `${j.compiled}.tmp-${buildEnvOs.Getpid():d}-${i:d}`
+      defer buildEnvOs.Remove(tmp)
+      var cmd = buildEnvExec.CommandContext(ctx, aapt2Path, "compile", "--dir", j.lib.ResDir, "-o", tmp)
+      {
+        var out, err = runCmd(cmd)
+        if (err != null) {
+          return error(`compile resources of ${j.lib.Label}: ${stageCause(out, err)}`)
+        }
+      }
+      {
+        var err = buildEnvOs.Rename(tmp, j.compiled)
+        if (err != null && !fileExists(j.compiled)) {
+          return err
+        }
+      }
+      return null
+    })
+  if (err != null) {
+    return null, err
+  }
+  var zips = make([]string, len(jobs))
+  for (var i, j of jobs) {
+    zips[i] = j.compiled
+  }
+  return zips, null
+}
+
+func dirHasFiles(dir: string): bool {
+  var found = false
+  _ = buildEnvFilepath.Walk(dir, func(path: string, info: buildEnvOs.FileInfo, err: error): error{
+      if (err == null && !info.IsDir()) {
+        found = true
+        return buildEnvFilepath.SkipAll
+      }
+      return null
+    })
+  return found
+}
+
+// linkArgs assembles the aapt2 link command shared by APK and AAB.
+// Library resource zips and the app zip are overlays (-R) in
+// increasing priority order so app resources win conflicts.
+func (env: *BuildEnvironment) linkArgs(proto: bool, sdkPath: string, manifestPath: string, outputPath: string, genDir: string, appResZip: string, libResZips: []string, assetsDirs: []string, proguardOut: string, injectedResZip: string, nonFinalIDs: bool): []string {
+  var args = []string{"link"}
+  if (proto) {
+    args = append(args, "--proto-format")
+  }
+  args = append(args,
+    "-I", sdkPath,
+    "--manifest", manifestPath,
+    "-o", outputPath,
+    "--java", genDir,
+  )
+  if (nonFinalIDs) {
+    // Non-final R IDs: with final constants the compiler inlines
+    // resource IDs as literals and the R8 resource shrinker cannot
+    // see that e.g. a layout is referenced, so it removes it.
+    args = append(args, "--non-final-ids")
+  }
+  if (proguardOut != "") {
+    // Keep rules for everything resources reference by name
+    // (manifest components, custom views, layout onClick handlers).
+    args = append(args, "--proguard", proguardOut)
+  }
+  if (injectedResZip != "") {
+    // Hardening resources at the lowest overlay priority: a project
+    // resource with the same name wins.
+    args = append(args, "-R", injectedResZip)
+  }
+  for (var assets of assetsDirs) {
+    args = append(args, "-A", assets)
+  }
+  for (var zipPath of libResZips) {
+    args = append(args, "-R", zipPath)
+  }
+  args = append(args, "-R", appResZip, "--auto-add-overlay")
+  return args
+}
+
+// assetsDirs lists asset directories to package: the app's first, then
+// each library's.
+func (env: *BuildEnvironment) assetsDirs(appAssetsDir: string): []string {
+  var dirs: []string
+  {
+    var info, err = buildEnvOs.Stat(appAssetsDir)
+    if (err == null && info.IsDir()) {
+      dirs = append(dirs, appAssetsDir)
+    }
+  }
+  for (var lib of env.aarLibs) {
+    if (lib.AssetsDir != "" && dirHasFiles(lib.AssetsDir)) {
+      dirs = append(dirs, lib.AssetsDir)
+    }
+  }
+  return dirs
+}
+
+// generateLibraryRClasses writes an R.java per library package into
+// genDir, filtered to the symbols in the library's R.txt with final
+// IDs from the app link. Must run after aapt2 link produced the app
+// R.java.
+func (env: *BuildEnvironment) generateLibraryRClasses(project: *buildEnvEntity.Project, genDir: string): error {
+  if (len(env.aarLibs) == 0) {
+    return null
+  }
+  var appRPath = buildEnvFilepath.Join(genDir, buildEnvFilepath.FromSlash(buildEnvStrings.ReplaceAll(project.PackageName, ".", "/")), "R.java")
+  var appRData, err = buildEnvOs.ReadFile(appRPath)
+  if (err != null) {
+    return error(`read generated app R.java`, err)
+  }
+  var symbols = parseAppRJava(appRData)
+  var generated = map[string]bool{project.PackageName: true}
+  for (var lib of env.aarLibs) {
+    if (lib.Package == "" || len(lib.RTxtData) == 0 || generated[lib.Package]) {
+      continue
+    }
+    generated[lib.Package] = true
+    var source, missing = generateLibraryRJava(lib.Package, lib.RTxtData, symbols)
+    // R.txt includes transitive symbols the library may never
+    // reference (renamed/removed in newer dependencies). Only
+    // warn when the library bytecode actually names the field,
+    // which would crash at runtime with NoSuchFieldError.
+    for (var symbol of missing) {
+      var name = symbol[buildEnvStrings.LastIndex(symbol, "/")+1:]
+      if (libReferencesField(lib, name)) {
+        buildEnvLogger.Warn(`The library ${lib.Label} uses the resource ${symbol}, which is not in the app; it may crash if that code runs`)
+      } else {
+        buildEnvLogger.Debug(`${lib.Label}: R symbol ${symbol} not in final resources (unreferenced)`)
+      }
+    }
+    var dest = buildEnvFilepath.Join(genDir, buildEnvFilepath.FromSlash(buildEnvStrings.ReplaceAll(lib.Package, ".", "/")), "R.java")
+    {
+      var err = buildEnvOs.MkdirAll(buildEnvFilepath.Dir(dest), 0o755)
+      if (err != null) {
+        return err
+      }
+    }
+    {
+      var err = buildEnvOs.WriteFile(dest, []byte(source), 0o644)
+      if (err != null) {
+        return err
+      }
+    }
+  }
+  return null
+}
+
+// jniEntries maps APK entry names (lib/<abi>/<name>.so) to library
+// native libraries. Shallower libraries win name conflicts.
+func (env: *BuildEnvironment) jniEntries(): map[string]string {
+  var entries = map[string]string{}
+  for (var lib of env.aarLibs) {
+    if (lib.JNIDir == "") {
+      continue
+    }
+    _ = buildEnvFilepath.Walk(lib.JNIDir, func(path: string, info: buildEnvOs.FileInfo, err: error): error{
+        if (err != null || info.IsDir() || !buildEnvStrings.HasSuffix(path, ".so")) {
+          return null
+        }
+        var rel, errNext2 = buildEnvFilepath.Rel(lib.JNIDir, path)
+        err = errNext2
+        if (err != null) {
+          return null
+        }
+        var entry = "lib/" + buildEnvFilepath.ToSlash(rel)
+        {
+          var _, exists = entries[entry]
+          if (!exists) {
+            entries[entry] = path
+          }
+        }
+        return null
+      })
+  }
+  return entries
+}
+
+// consumerKeepRules concatenates AAR proguard.txt consumer rules for R8.
+func (env: *BuildEnvironment) consumerKeepRules(): string {
+  var buf: buildEnvStrings.Builder
+  for (var lib of env.aarLibs) {
+    if (len(lib.ProguardData) > 0) {
+      buf.WriteString("\n# consumer rules from " + lib.Label + "\n")
+      buf.Write(lib.ProguardData)
+      buf.WriteString("\n")
+    }
+  }
+  return buf.String()
+}
+
+// withJDKEnv returns cmd with JAVA_HOME set from the resolved JDK
+// when the environment does not already provide one. The kotlinc
+// script locates Java through JAVA_HOME or a bare `java` on the
+// PATH; inside Termux with a scrubbed PATH the JDK only exists in
+// the JVM tree, so without this the compiler dies even though tamk
+// resolved java fine.
+func withJDKEnv(cmd: *buildEnvExec.Cmd, toolsDir: string): *buildEnvExec.Cmd {
+  var env = cmd.Env
+  if (env == null) {
+    env = buildEnvOs.Environ()
+  }
+  if (buildEnvOs.Getenv("JAVA_HOME") == "") {
+    {
+      var home = buildEnvTools.JDKHome(toolsDir)
+      if (home != "") {
+        env = append(env, "JAVA_HOME="+home)
+      }
+    }
+  }
+  // The kotlinc script defaults to a 512 MB heap, which leaves no
+  // headroom for a Compose compile on a phone. Give it the same
+  // RAM-sized heap as the jar tools, capped at 1 GiB, unless the
+  // user already configured JAVA_OPTS.
+  if (buildEnvOs.Getenv("JAVA_OPTS") == "") {
+    var heap = javaHeapMB(totalRAMMB())
+    if (heap > 1024) {
+      heap = 1024
+    }
+    env = append(env, `JAVA_OPTS=-Xmx${heap:d}m`)
+  }
+  cmd.Env = env
+  return cmd
+}
+
+// findJavac locates javac (needed to compile generated R.java files;
+// kotlinc reads Java sources for symbols but emits no bytecode for
+// them, so library R classes would be missing from the DEX). It goes
+// through the same JDK resolver as keytool/java so a JDK that only
+// exists under JAVA_HOME or the Termux JVM directory is still found.
+func findJavac(): string {
+  var path, err = buildEnvTools.ResolveJavac("")
+  if (err != null) {
+    return ""
+  }
+  return path
+}
+
+// compileRClasses compiles every R.java under genDir into objDir.
+// Returns false when there is nothing to compile or no javac is
+// available (the caller decides whether that is fatal).
+func compileRClasses(ctx: buildEnvContext.Context, genDir: string, objDir: string, sdkPath: string, runCmd: func(*buildEnvExec.Cmd): ([]byte, error)): (bool, error) {
+  var sources: []string
+  _ = buildEnvFilepath.Walk(genDir, func(path: string, info: buildEnvOs.FileInfo, err: error): error{
+      if (err == null && !info.IsDir() && buildEnvFilepath.Base(path) == "R.java") {
+        sources = append(sources, path)
+      }
+      return null
+    })
+  if (len(sources) == 0) {
+    return false, null
+  }
+  var javac = findJavac()
+  if (javac == "") {
+    return false, null
+  }
+  buildEnvSort.Strings(sources)
+  var args = []string{"-cp", sdkPath, "-d", objDir, "-source", "17", "-target", "17", "-nowarn"}
+  args = append(args, sources...)
+  {
+    var out, err = runCmd(buildEnvExec.CommandContext(ctx, javac, args...))
+    if (err != null) {
+      return false, error(`compile generated R classes: ${stageCause(out, err)}`)
+    }
+  }
+  return true, null
+}
+
+// libReferencesField reports whether any class in the library's jars
+// names the given field (constant-pool UTF8 entries are plain bytes).
+func libReferencesField(lib: *AarLibrary, field: string): bool {
+  var needle = []byte(field)
+  for (var jar of lib.ClassesJars) {
+    var reader, err = buildEnvZip.OpenReader(jar)
+    if (err != null) {
+      continue
+    }
+    for (var f of reader.File) {
+      if (!buildEnvStrings.HasSuffix(f.Name, ".class")) {
+        continue
+      }
+      var rc, err = f.Open()
+      if (err != null) {
+        continue
+      }
+      var data, errNext3 = buildEnvIo.ReadAll(buildEnvIo.LimitReader(rc, 16<<20))
+      err = errNext3
+      rc.Close()
+      if (err == null && buildEnvBytes.Contains(data, needle)) {
+        reader.Close()
+        return true
+      }
+    }
+    reader.Close()
+  }
+  return false
+}

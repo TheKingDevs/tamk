@@ -1,0 +1,583 @@
+// Package usecase contains the application use cases.
+package usecase
+
+
+
+
+import projectCreateContext from "context"
+import projectCreateImage from "image"
+import projectCreateIo from "io"
+import projectCreateUrl from "net/url"
+import projectCreateOs from "os"
+import projectCreateExec from "os/exec"
+import projectCreateFilepath from "path/filepath"
+import projectCreateStrings from "strings"
+import projectCreateUnicode from "unicode"
+import projectCreateConfig from "tamk/config"
+import projectCreateEntity from "tamk/entity"
+import projectCreateRepository from "tamk/repository"
+import projectCreateValueobject from "tamk/valueobject"
+import projectCreateTools from "tamk/tools"
+import projectCreateLogger from "tamk/logger"
+
+interface CreateProjectUseCase {
+  cfg: *projectCreateConfig.Config
+  projRepo: *projectCreateRepository.ProjectRepository
+  tmplRepo: *projectCreateRepository.TemplateRepository
+}
+
+func NewCreateProjectUseCase(cfg: *projectCreateConfig.Config, projRepo: *projectCreateRepository.ProjectRepository, tmplRepo: *projectCreateRepository.TemplateRepository): *CreateProjectUseCase {
+  return &CreateProjectUseCase{
+    cfg:      cfg,
+    projRepo: projRepo,
+    tmplRepo: tmplRepo,
+  }
+}
+
+interface CreateProjectInput {
+  Name: string
+  // Template is a named template ("simple", "counter", "webLab";
+  // case-insensitive). It implies Type (and UIFramework for
+  // ui_apk) and supplies DefaultName when Name is empty; an
+  // informed Name always wins. Type/UIFramework may be left empty
+  // with a template, but a value that conflicts with the template
+  // is an error, never silently overridden.
+  Template: string
+  Type: projectCreateEntity.ProjectType
+  Version: string
+  Company: string
+  Password: string
+  WebURL: string
+  WebMode: projectCreateEntity.WebContentMode
+  // AuthReturnURL is the sign-in return deep/app link for an
+  // external WebApp (see auth_return.go). Empty means none.
+  AuthReturnURL: string
+  UIFramework: projectCreateEntity.UIFramework
+  // IconImage, when set, replaces the template launcher artwork
+  // with a generated adaptive icon set (local file or site
+  // favicon). Console projects have no launcher and reject it.
+  IconImage: projectCreateImage.Image
+  // IconSource is the recorded launcher icon origin for an
+  // external WebApp: "site", "local" or "default" (see
+  // entity.Project). A "site" choice is recorded even when the
+  // fetch fell back to the default artwork, so the first build
+  // retries once against the configured web_url.
+  IconSource: string
+}
+
+// PreflightKeystore resolves keytool before any question, password
+// prompt or directory creation. Android/WebApp projects generate a
+// keystore, and discovering a missing JDK only after the whole wizard
+// (the Termux failure this fixes) wastes the user's answers and left
+// a partial project behind.
+func (uc: *CreateProjectUseCase) PreflightKeystore(): (string, error) {
+  return projectCreateTools.ResolveKeytool(uc.cfg.ToolsDir)
+}
+
+interface CreateProjectOutput {
+  ProjectPath: string
+  Project: *projectCreateEntity.Project
+}
+
+func (uc: *CreateProjectUseCase) Execute(ctx: projectCreateContext.Context, input: CreateProjectInput): (*CreateProjectOutput, error) {
+  // Resolve the named template first, at this single entry point,
+  // so flags and wizard generate the same project from the same
+  // choice: canonical spelling, implied type/framework and the
+  // default name all come from the catalog here.
+  if (input.Template != "") {
+    var tmpl, ok = projectCreateEntity.LookupNamedTemplate(input.Template)
+    if (!ok) {
+      return null, error(`unknown template ${quote(input.Template)}: use ${projectCreateEntity.NamedTemplateNames()} (see 'tamk templates')`)
+    }
+    if (input.Type != "" && input.Type != tmpl.Type) {
+      return null, error(`template ${tmpl.Name} creates a ${tmpl.Type} project; type ${input.Type} conflicts (drop the type or pick another template)`)
+    }
+    if (input.UIFramework != "" && input.UIFramework != tmpl.Framework) {
+      return null, error(`template ${tmpl.Name} uses the ${tmpl.Framework} framework; framework ${input.UIFramework} conflicts`)
+    }
+    input.Template = tmpl.Name
+    input.Type = tmpl.Type
+    input.UIFramework = tmpl.Framework
+    if (projectCreateStrings.TrimSpace(input.Name) == "") {
+      input.Name = tmpl.DefaultName
+    }
+  }
+  switch (input.UIFramework) {
+    case "", projectCreateEntity.UIFrameworkXML, projectCreateEntity.UIFrameworkCompose: {
+    }
+    default {
+      return null, error(`unsupported UI framework ${quote(input.UIFramework)}: use xml or compose`)
+    }
+  }
+  if (input.UIFramework == projectCreateEntity.UIFrameworkCompose && input.Type != projectCreateEntity.ProjectTypeUIAPK) {
+    return null, error(`the compose framework is only available for ui_apk projects`)
+  }
+  if (input.IconImage != null) {
+    if (input.Type == projectCreateEntity.ProjectTypeConsole) {
+      return null, error(`console projects have no launcher icon`)
+    }
+    {
+      var err = checkIconSize(input.IconImage)
+      if (err != null) {
+        return null, err
+      }
+    }
+  }
+  // Fields from another engine are dropped, not persisted: a
+  // ui_apk/console project never carries web_url/web_mode, and a
+  // webapp/console project never carries ui_framework.
+  switch (input.IconSource) {
+    case "", projectCreateEntity.IconSourceSite, projectCreateEntity.IconSourceLocal, projectCreateEntity.IconSourceDefault: {
+    }
+    default {
+      return null, error(`unsupported icon source ${quote(input.IconSource)}: use site, local or default`)
+    }
+  }
+  if (input.IconSource != "" && (input.Type != projectCreateEntity.ProjectTypeWebApp || input.WebMode != projectCreateEntity.WebContentExternal)) {
+    return null, error(`a recorded icon source is only available for external webapp projects`)
+  }
+  switch (input.Type) {
+    case projectCreateEntity.ProjectTypeWebApp: {
+      input.UIFramework = ""
+      if (input.WebMode == "") {
+        input.WebMode = projectCreateEntity.WebContentInternal
+      }
+    }
+    case projectCreateEntity.ProjectTypeUIAPK, projectCreateEntity.ProjectTypeConsole: {
+      input.WebURL = ""
+      input.WebMode = ""
+      input.AuthReturnURL = ""
+      input.IconSource = ""
+      if (input.Type == projectCreateEntity.ProjectTypeConsole) {
+        input.UIFramework = ""
+      }
+    }
+  }
+  // Validate every free-form input at this single entry point. The name
+  // becomes a directory, name/company/version/URL are embedded in
+  // generated Kotlin/XML/JS, and the company lands in the keystore DN.
+  {
+    var _, err = projectCreateValueobject.NewProjectName(input.Name)
+    if (err != null) {
+      return null, err
+    }
+  }
+  if (input.Version == "") {
+    input.Version = "1.0.0"
+  }
+  {
+    var _, err = projectCreateValueobject.ParseVersion(input.Version)
+    if (err != null) {
+      return null, err
+    }
+  }
+  input.Company = projectCreateStrings.TrimSpace(input.Company)
+  if (input.Company == "") {
+    input.Company = "TAMK"
+  }
+  if (len(input.Company) > 100 || projectCreateStrings.ContainsFunc(input.Company, projectCreateUnicode.IsControl)) {
+    return null, error(`invalid company: at most 100 characters, no control characters`)
+  }
+  if (input.AuthReturnURL != "") {
+    if (input.Type != projectCreateEntity.ProjectTypeWebApp || input.WebMode != projectCreateEntity.WebContentExternal) {
+      return null, error(`auth_return_url is only available for external webapp projects (--type webapp --web-mode external)`)
+    }
+    var normalized, err = ValidateAuthReturnURL(input.AuthReturnURL)
+    if (err != null) {
+      return null, err
+    }
+    input.AuthReturnURL = normalized
+  }
+  if (input.Type == projectCreateEntity.ProjectTypeWebApp && input.WebMode == projectCreateEntity.WebContentExternal && input.WebURL == "") {
+    return null, error(`external webapp projects require a web URL (--url https://example.com, or web_url in tamk.config)`)
+  }
+  if (input.Password != "" && input.Type != projectCreateEntity.ProjectTypeConsole && len(input.Password) < 6) {
+    return null, error(`keystore password too short (minimum 6 characters)`)
+  }
+  if (input.WebURL != "" && !projectCreateStrings.HasPrefix(input.WebURL, "file://")) {
+    var u, err = projectCreateUrl.Parse(input.WebURL)
+    if (err != null || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Host == "") {
+      return null, error(`invalid web URL ${quote(input.WebURL)}: must be an http(s) URL`)
+    }
+  }
+  // Keystore preflight first: no directory, template or password
+  // work happens when the JDK that must sign the project is absent.
+  if (input.Password != "" && input.Type != projectCreateEntity.ProjectTypeConsole) {
+    {
+      var _, err = uc.PreflightKeystore()
+      if (err != null) {
+        return null, err
+      }
+    }
+  }
+  var projectPath = uc.cfg.GetProjectDir(input.Name)
+  if (uc.projRepo.Exists(ctx, projectPath)) {
+    return null, error(`project '${input.Name}' already exists at ${projectPath}`)
+  }
+  {
+    var info, err = projectCreateOs.Lstat(projectPath)
+    if (err == null) {
+      // Refuse to write into a pre-existing non-empty directory or
+      // through a symlink: creation must never overwrite other files.
+      if (info.Mode()&projectCreateOs.ModeSymlink != 0 || !info.IsDir()) {
+        return null, error(`destination ${projectPath} already exists and is not a directory`)
+      }
+      var entries, errNext1 = projectCreateOs.ReadDir(projectPath)
+      err = errNext1
+      if (err != null) {
+        return null, error(`failed to inspect destination ${projectPath}`, err)
+      }
+      if (len(entries) > 0) {
+        return null, error(`destination ${projectPath} already exists and is not empty`)
+      }
+    }
+  }
+  var _, statErr = projectCreateOs.Lstat(projectPath)
+  var createdHere = projectCreateOs.IsNotExist(statErr)
+  // fail removes a project directory this call created so a failed
+  // creation never leaves a partial project behind. A pre-existing
+  // (empty) destination is left untouched.
+  var fail = func(err: error): (*CreateProjectOutput, error) {
+    if (createdHere) {
+      _ = projectCreateOs.RemoveAll(projectPath)
+    }
+    return null, err
+  }
+  var packageName = uc.cfg.DetectPackageName(input.Company, input.Name)
+  {
+    var _, err = projectCreateValueobject.NewPackageName(packageName)
+    if (err != null) {
+      return null, err
+    }
+  }
+  var project = &projectCreateEntity.Project{
+    Name:          input.Name,
+    Type:          input.Type,
+    Template:      input.Template,
+    Version:       input.Version,
+    Company:       input.Company,
+    PackageName:   packageName,
+    WebURL:        input.WebURL,
+    WebMode:       input.WebMode,
+    AuthReturnURL: input.AuthReturnURL,
+    IconSource:    input.IconSource,
+    UIFramework:   input.UIFramework,
+    MinSDK:        projectCreateConfig.DefaultMinSDK,
+    TargetSDK:     projectCreateConfig.DefaultTargetSDK,
+  }
+  // Every Android template starts at the same SDK levels
+  // (minSdk 24 / targetSdk 36): the pinned Compose/AndroidX
+  // libraries declare minSdk 24, and the XML/WebApp manifests
+  // already declare android:exported, as targetSdk 31+ requires.
+  project.NormalizeTypeFields()
+  switch (input.Type) {
+    case projectCreateEntity.ProjectTypeWebApp: {
+      {
+        var err = uc.createWebAppStructure(ctx, project, projectPath, input)
+        if (err != null) {
+          return fail(error(`failed to create webapp`, err))
+        }
+      }
+    }
+    case projectCreateEntity.ProjectTypeUIAPK: {
+      {
+        var err = uc.createUIAPKStructure(ctx, project, projectPath, input)
+        if (err != null) {
+          return fail(error(`failed to create UI APK`, err))
+        }
+      }
+    }
+    case projectCreateEntity.ProjectTypeConsole: {
+      {
+        var err = uc.createConsoleStructure(ctx, project, projectPath, input)
+        if (err != null) {
+          return fail(error(`failed to create console app`, err))
+        }
+      }
+    }
+    default {
+      return null, error(`unsupported project type: ${input.Type}`)
+    }
+  }
+  // Console projects run with 'tamk run' and never sign an APK, so they
+  // must not get a keystore even when -p is passed.
+  if (input.Password != "" && input.Type != projectCreateEntity.ProjectTypeConsole) {
+    {
+      var err = uc.generateKeystore(ctx, project, projectPath, input.Password)
+      if (err != null) {
+        return fail(error(`failed to generate keystore`, err))
+      }
+    }
+    project.KeystorePath = projectCreateFilepath.Join(projectPath, "secret", "project.keystore")
+  }
+  {
+    var err = uc.projRepo.Save(ctx, project, projectPath)
+    if (err != null) {
+      return fail(error(`failed to save project config`, err))
+    }
+  }
+  if (input.IconSource == projectCreateEntity.IconSourceSite && input.IconImage != null) {
+    // The fetched site icon on disk belongs to this web_url;
+    // record that in local state (not tamk.config, where it
+    // would duplicate web_url) so only a later web_url edit
+    // triggers a refetch. When the creation fetch fell back to
+    // the default artwork (no image), no state is recorded and
+    // the first build retries the fetch once. A state write
+    // failure only costs that one refetch, never the project.
+    {
+      var err = writeSiteIconState(projectPath, input.WebURL)
+      if (err != null) {
+        projectCreateLogger.Warn("Could not record the site icon origin; it will be fetched again on the first build")
+        projectCreateLogger.Debug(`Recording the site icon origin failed: ${err}`)
+      }
+    }
+  }
+  // No "project created" log line here: the caller confirms with
+  // the success screen (name, folder, next step), and a second
+  // confirmation carrying the absolute path was the clutter that
+  // wrapped across the phone screen right after the password.
+  return &CreateProjectOutput{
+    ProjectPath: projectPath,
+    Project:     project,
+  }, null
+}
+
+func (uc: *CreateProjectUseCase) createWebAppStructure(ctx: projectCreateContext.Context, project: *projectCreateEntity.Project, projectPath: string, input: CreateProjectInput): error {
+  var isInternal = input.WebMode == projectCreateEntity.WebContentInternal
+  var dirs = []string{
+    "secret",
+    "res/values",
+    "res/drawable",
+    "res/mipmap-anydpi-v26",
+    "res/xml",
+    "src/main/kotlin/" + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/"),
+  }
+  if (isInternal) {
+    dirs = append(dirs, "src/main/assets/css", "src/main/assets/js")
+  }
+  for (var d of dirs) {
+    var path = projectCreateConfig.SecurePath(projectPath, d)
+    {
+      var err = projectCreateOs.MkdirAll(path, 0o755)
+      if (err != null) {
+        return error(`failed to create directory ${d}`, err)
+      }
+    }
+  }
+  var placeholders = uc.makePlaceholders(project, input)
+  var mappings, err = uc.mappingsFor(ctx, input, "webapp", isInternal)
+  if (err != null) {
+    return err
+  }
+  return uc.processMappings(ctx, project, projectPath, mappings, placeholders, input.IconImage)
+}
+
+func (uc: *CreateProjectUseCase) createUIAPKStructure(ctx: projectCreateContext.Context, project: *projectCreateEntity.Project, projectPath: string, input: CreateProjectInput): error {
+  var uf = input.UIFramework
+  if (uf == "") {
+    uf = projectCreateEntity.UIFrameworkXML
+  }
+  var dirs = []string{
+    "secret",
+    "res/layout",
+    "res/values",
+    "res/drawable",
+    "res/mipmap-anydpi-v26",
+    "res/xml",
+    "src/main/kotlin/" + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/"),
+  }
+  for (var d of dirs) {
+    var path = projectCreateConfig.SecurePath(projectPath, d)
+    {
+      var err = projectCreateOs.MkdirAll(path, 0o755)
+      if (err != null) {
+        return err
+      }
+    }
+  }
+  var placeholders = uc.makePlaceholders(project, input)
+  var mappings, err = uc.mappingsFor(ctx, input, "ui_apk", uf == projectCreateEntity.UIFrameworkCompose)
+  if (err != null) {
+    return err
+  }
+  return uc.processMappings(ctx, project, projectPath, mappings, placeholders, input.IconImage)
+}
+
+// mappingsFor picks the file set for a creation: a named template's
+// mappings when one was chosen (simple differs from the plain XML
+// starter; counter/webLab reuse theirs), otherwise the plain
+// starter for the type. isInternal carries the webapp internal flag
+// or, for ui_apk, the compose flag, matching GetMappings.
+func (uc: *CreateProjectUseCase) mappingsFor(ctx: projectCreateContext.Context, input: CreateProjectInput, projectType: string, isInternal: bool): ([]projectCreateEntity.TemplateMapping, error) {
+  if (input.Template != "") {
+    return uc.tmplRepo.GetNamedTemplateMappings(ctx, input.Template, isInternal)
+  }
+  return uc.tmplRepo.GetMappings(ctx, projectType, isInternal)
+}
+
+// processMappings applies template mappings to create project files.
+func (uc: *CreateProjectUseCase) processMappings(ctx: projectCreateContext.Context, project: *projectCreateEntity.Project, projectPath: string, mappings: []projectCreateEntity.TemplateMapping, placeholders: map[string]string, iconImage: projectCreateImage.Image): error {
+  for (var m of mappings) {
+    if (iconImage != null && projectCreateStrings.Contains(m.Dest, "ic_launcher")) {
+      continue // replaced by the generated icon set below
+    }
+    var tmplContent, err = uc.tmplRepo.LoadTemplateForType(ctx, string(project.Type), m.Template)
+    if (err != null) {
+      // Every mapping is required, internal assets included:
+      // templates ship inside the binary, so a missing one is a
+      // broken build or a broken override, and creating a
+      // silently incomplete project would hide it.
+      return error(`required template ${m.Template} not found`, err)
+    }
+    var dest = m.Dest
+    if (projectCreateStrings.HasPrefix(dest, "src/main/kotlin/")) {
+      // Kotlin sources land in the package directory. The
+      // bare prefix means the activity; a mapping may name
+      // an extra file (the notification lab's receiver).
+      var file = projectCreateStrings.TrimPrefix(dest, "src/main/kotlin/")
+      if (file == "") {
+        file = "MainActivity.kt"
+      }
+      dest = "src/main/kotlin/" + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/") + "/" + file
+    }
+    var content = tmplContent
+    if (!m.Binary) {
+      content = uc.tmplRepo.ApplyPlaceholdersFor(dest, tmplContent, placeholders)
+    }
+    {
+      var err = uc.tmplRepo.WriteTemplate(ctx, projectPath, dest, content)
+      if (err != null) {
+        return error(`failed to write ${dest}`, err)
+      }
+    }
+  }
+  if (iconImage != null) {
+    var files, err = GenerateIconFiles(iconImage)
+    if (err != null) {
+      return error(`generate launcher icon`, err)
+    }
+    for (var dest, data of files) {
+      {
+        var err = uc.tmplRepo.WriteTemplate(ctx, projectPath, dest, string(data))
+        if (err != null) {
+          return error(`failed to write ${dest}`, err)
+        }
+      }
+    }
+  }
+  return null
+}
+
+func (uc: *CreateProjectUseCase) createConsoleStructure(ctx: projectCreateContext.Context, project: *projectCreateEntity.Project, projectPath: string, input: CreateProjectInput): error {
+  var dirs = []string{"src", "libs"}
+  for (var d of dirs) {
+    var path = projectCreateConfig.SecurePath(projectPath, d)
+    {
+      var err = projectCreateOs.MkdirAll(path, 0o755)
+      if (err != null) {
+        return err
+      }
+    }
+  }
+  var placeholders = uc.makePlaceholders(project, input)
+  var tmplContent, err = uc.tmplRepo.LoadTemplateForType(ctx, "console", "Main.kt.tmpl")
+  if (err != null) {
+    return error(`required template Main.kt.tmpl not found`, err)
+  }
+  var content = uc.tmplRepo.ApplyPlaceholdersFor("src/Main.kt", tmplContent, placeholders)
+  return uc.tmplRepo.WriteTemplate(ctx, projectPath, "src/Main.kt", content)
+}
+
+func (uc: *CreateProjectUseCase) makePlaceholders(project: *projectCreateEntity.Project, input: CreateProjectInput): map[string]string {
+  var webURL = input.WebURL
+  if (webURL == "") {
+    webURL = "file:///android_asset/index.html"
+  }
+  var devMode = "false"
+  // File access is only for internal WebApps loading their bundled
+  // assets; an external WebApp must never reach the file system.
+  var webFileAccess = attrTrue
+  if (input.WebMode == projectCreateEntity.WebContentExternal) {
+    devMode = "true"
+    webFileAccess = attrFalse
+  }
+  return map[string]string{
+    "NAME":    project.Name,
+    "PACKAGE": project.PackageName,
+    "VERSION": project.Version,
+    "COMPANY": project.Company,
+    // AUTHOR stays as a placeholder alias so user template
+    // overrides written before the rename keep rendering.
+    "AUTHOR":          project.Company,
+    "WEB_URL":         webURL,
+    "DEV_MODE":        devMode,
+    "WEB_FILE_ACCESS": webFileAccess,
+    "MIN_SDK":         `${project.MinSDK:d}`,
+    "TARGET_SDK":      `${project.TargetSDK:d}`,
+    "TAMK_VERSION":    projectCreateConfig.DisplayVersion(),
+    "DEV_PORT":        "8765",
+  }
+}
+
+func (uc: *CreateProjectUseCase) generateKeystore(ctx: projectCreateContext.Context, project: *projectCreateEntity.Project, projectPath: string, password: string): error {
+  var secretDir = projectCreateFilepath.Join(projectPath, "secret")
+  {
+    var err = projectCreateOs.MkdirAll(secretDir, 0o700)
+    if (err != null) {
+      return error(`failed to create secret directory`, err)
+    }
+  }
+  _ = projectCreateOs.Chmod(secretDir, 0o700)
+  var keystorePath = projectCreateFilepath.Join(secretDir, "project.keystore")
+  var args = []string{
+    "-genkey",
+    "-keystore", keystorePath,
+    "-alias", project.Name,
+    "-keyalg", "RSA",
+    "-keysize", "2048",
+    "-validity", "10000",
+    "-storepass:env", "TAMK_KS_PASS",
+    "-keypass:env", "TAMK_KS_PASS",
+    "-dname", `CN=${escapeDNValue(project.Company)}, OU=TAMK, O=TAMK, L=Unknown, ST=Unknown, C=UN`,
+  }
+  var keytoolPath, err = uc.PreflightKeystore()
+  if (err != null) {
+    return err
+  }
+  var cmd = projectCreateExec.CommandContext(ctx, keytoolPath, args...) // #nosec G204 -- keytool resolved by the JDK resolver, fixed argv, password via env
+  cmd.Env = append(projectCreateOs.Environ(), "TAMK_KS_PASS="+password)
+  cmd.Stdout = projectCreateIo.Discard
+  cmd.Stderr = projectCreateIo.Discard
+  {
+    var err = cmd.Run()
+    if (err != null) {
+      // The caller adds the "failed to generate keystore" context;
+      // repeating it here produced the duplicated message users saw.
+      return error(`keytool failed`, err)
+    }
+  }
+  {
+    var err = projectCreateOs.Chmod(keystorePath, 0o600)
+    if (err != null) {
+      return error(`failed to set keystore permissions`, err)
+    }
+    // Confirmation only: the success screen right after names the
+    // keystore path (secret/project.keystore, relative to the
+    // project folder), and even that short path pushed this line
+    // past a 44-column phone terminal.
+  }
+  projectCreateLogger.Success("Signing key created")
+  return null
+}
+
+// escapeDNValue escapes X.500 DN special characters so a company name
+// cannot inject extra DN fields into the keystore certificate.
+func escapeDNValue(v: string): string {
+  var r = projectCreateStrings.NewReplacer(
+    `\`, `\\`, ",", `\,`, "=", `\=`, "+", `\+`,
+    "<", `\<`, ">", `\>`, "#", `\#`, ";", `\;`, `"`, `\"`,
+  )
+  return r.Replace(v)
+}
+
+export { NewCreateProjectUseCase, PreflightKeystore, Execute, CreateProjectUseCase, CreateProjectInput, CreateProjectOutput }

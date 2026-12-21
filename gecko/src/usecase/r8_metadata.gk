@@ -1,0 +1,91 @@
+package usecase
+
+
+
+
+import r8MetadataSha256 from "crypto/sha256"
+import r8MetadataHex from "encoding/hex"
+import r8MetadataJson from "encoding/json"
+import r8MetadataOs from "os"
+import r8MetadataFilepath from "path/filepath"
+
+// r8MetadataEntry is where Play reads the R8 optimization stats
+// inside an app bundle. The file carries percentages and options
+// only — no class or member names — so it is safe to ship, unlike
+// mapping.txt, which stays outside the package (see
+// assertNoMappingInPackage).
+const r8MetadataEntry = "BUNDLE-METADATA/com.android.tools/r8.json"
+
+// finalizeR8Metadata validates the metadata R8 wrote and rewrites
+// the DEX checksums to describe the DEX files that actually ship:
+// tamk strips DEX debug info after R8, so the checksums R8 recorded
+// no longer match the packaged DEX. Stats without the three
+// percentages Play reads are rejected instead of embedded — a
+// bundle must never carry invented or malformed numbers.
+func finalizeR8Metadata(metadataPath: string, dexDir: string): error {
+  var data, err = r8MetadataOs.ReadFile(metadataPath) // #nosec G304 -- scratch file written by this build's R8 run
+  if (err != null) {
+    return err
+  }
+  var metadata: map[string]any
+  {
+    var err = r8MetadataJson.Unmarshal(data, &metadata)
+    if (err != null) {
+      return error(`R8 build metadata is not valid JSON`, err)
+    }
+  }
+  var stats, ok = metadata["stats"].(map[string]any)
+  if (!ok) {
+    return error(`R8 build metadata has no stats block`)
+  }
+  for (var key of []string{"noObfuscationPercentage", "noOptimizationPercentage", "noShrinkingPercentage"}) {
+    var value, ok = stats[key].(float64)
+    if (!ok || value < 0 || value > 100) {
+      return error(`R8 build metadata stats missing a valid ${key}`)
+    }
+  }
+  var dexes = dexFiles(dexDir)
+  var entries = make([]any, 0, len(dexes))
+  {
+    var existing, ok = metadata["dexFiles"].([]any)
+    if (ok) {
+      entries = existing
+    }
+  }
+  for (var i, dex of dexes) {
+    var dexData, err = r8MetadataOs.ReadFile(dex) // #nosec G304 -- DEX produced by this build in the scratch dir
+    if (err != null) {
+      return err
+    }
+    var sum = r8MetadataSha256.Sum256(dexData)
+    var entry = map[string]any{"checksum": r8MetadataHex.EncodeToString(sum[:]), "startup": false}
+    if (i < len(entries)) {
+      {
+        var old, ok = entries[i].(map[string]any)
+        if (ok) {
+          for (var key, value of old) {
+            entry[key] = value
+          }
+          entry["checksum"] = r8MetadataHex.EncodeToString(sum[:])
+        }
+      }
+      entries[i] = entry
+    } else {
+      entries = append(entries, entry)
+    }
+  }
+  metadata["dexFiles"] = entries
+  var out, errNext1 = r8MetadataJson.Marshal(metadata)
+  err = errNext1
+  if (err != null) {
+    return err
+  }
+  var tmp = metadataPath + ".tmp"
+  {
+    var err = r8MetadataOs.WriteFile(tmp, out, 0o600)
+    if (err != null) {
+      return err
+    }
+  }
+  return r8MetadataOs.Rename(tmp, r8MetadataFilepath.Clean(metadataPath))
+}

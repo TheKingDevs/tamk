@@ -1,0 +1,129 @@
+package usecase
+
+
+
+
+import libraryManagerTestOs from "os"
+import libraryManagerTestFilepath from "path/filepath"
+import libraryManagerTestStrings from "strings"
+import libraryManagerTestConfig from "tamk/config"
+
+func libraryManagerWithHome(t: *TestT): (*LibraryManager, string) {
+  t.Helper()
+  var cfg = libraryManagerTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  return NewLibraryManager(cfg), cfg.TAMKHome
+}
+
+// With no override file, the catalog is the one embedded in the
+// binary, and loading it writes nothing to disk. Persisting the
+// default froze the catalog at first run, so a binary-only upgrade
+// could never deliver a newer one.
+func TestLoadRegistry_EmbeddedDefaultNotPersisted() {
+  var t = newTestT()
+  defer t.finish()
+  var m, home = libraryManagerWithHome(t)
+  {
+    var err = m.loadRegistry()
+    if (err != null) {
+      t.Fatalf("loadRegistry: %v", err)
+    }
+  }
+  if (len(m.registry.Libraries) == 0) {
+    t.Fatal("embedded catalog has no libraries")
+  }
+  {
+    var _, ok = m.registry.Libraries["kotlin-stdlib"]
+    if (!ok) {
+      t.Error("embedded catalog missing kotlin-stdlib")
+    }
+  }
+  {
+    var _, err = libraryManagerTestOs.Stat(libraryManagerTestFilepath.Join(home, "libs", "libraries.json"))
+    if (!libraryManagerTestOs.IsNotExist(err)) {
+      t.Errorf("default catalog was persisted to disk (stat err = %v)", err)
+    }
+  }
+}
+
+const overrideCatalog = `{
+  "version": "9.9.9",
+  "categories": {"utils": "Utils"},
+  "libraries": {
+    "only-lib": {
+      "name": "Only Lib",
+      "group": "com.example",
+      "artifact": "only-lib",
+      "version": "1.2.3",
+      "jar": "only-lib-1.2.3.jar",
+      "url": "https://repo1.maven.org/maven2/com/example/only-lib/1.2.3/only-lib-1.2.3.jar",
+      "category": "utils",
+      "description": "override marker",
+      "dependencies": []
+    }
+  }
+}`
+
+// A user catalog override wins over the embedded catalog.
+func TestLoadRegistry_OverrideWins() {
+  var t = newTestT()
+  defer t.finish()
+  var m, home = libraryManagerWithHome(t)
+  var path = libraryManagerTestFilepath.Join(home, "libs", "libraries.json")
+  {
+    var err = libraryManagerTestOs.MkdirAll(libraryManagerTestFilepath.Dir(path), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = libraryManagerTestOs.WriteFile(path, []byte(overrideCatalog), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = m.loadRegistry()
+    if (err != null) {
+      t.Fatalf("loadRegistry: %v", err)
+    }
+  }
+  if (len(m.registry.Libraries) != 1) {
+    t.Fatalf("registry has %d libraries, want the single override entry", len(m.registry.Libraries))
+  }
+  {
+    var _, ok = m.registry.Libraries["only-lib"]
+    if (!ok) {
+      t.Error("override catalog was not used")
+    }
+  }
+}
+
+// A corrupt override is a hard error that names the file and how to
+// get back to the embedded catalog, never a silent fallback to
+// different library versions than the user asked for.
+func TestLoadRegistry_CorruptOverrideFailsLoudly() {
+  var t = newTestT()
+  defer t.finish()
+  var m, home = libraryManagerWithHome(t)
+  var path = libraryManagerTestFilepath.Join(home, "libs", "libraries.json")
+  {
+    var err = libraryManagerTestOs.MkdirAll(libraryManagerTestFilepath.Dir(path), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = libraryManagerTestOs.WriteFile(path, []byte("{not json"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var err = m.loadRegistry()
+  if (err == null) {
+    t.Fatal("corrupt override catalog was accepted")
+  }
+  if (!libraryManagerTestStrings.Contains(err.Error(), path) || !libraryManagerTestStrings.Contains(err.Error(), "delete")) {
+    t.Errorf("error does not name the file and the way back: %v", err)
+  }
+}

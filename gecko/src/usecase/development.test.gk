@@ -1,0 +1,398 @@
+package usecase
+
+
+
+
+import developmentTestContext from "context"
+import developmentTestIo from "io"
+import developmentTestHttp from "net/http"
+import developmentTestOs from "os"
+import developmentTestFilepath from "path/filepath"
+import developmentTestStrings from "strings"
+import developmentTestTime from "time"
+import developmentTestEntity from "tamk/entity"
+import developmentTestFilesystem from "tamk/filesystem"
+
+// AnonShapeBb2669 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeBb2669 {
+  currentProject: *developmentTestEntity.Project
+  want: string
+
+}
+
+// writeDevProject lays down a minimal project of the given kind.
+func writeDevProject(t: *TestT, project: *developmentTestEntity.Project, withAssets: bool): string {
+  t.Helper()
+  var dir = t.TempDir()
+  var repo = developmentTestFilesystem.ProjectRepositoryAsContract()
+  {
+    var err = repo.Save(developmentTestContext.Background(), project, dir)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  if (withAssets) {
+    var assets = developmentTestFilepath.Join(dir, "src", "main", "assets")
+    {
+      var err = developmentTestOs.MkdirAll(developmentTestFilepath.Join(assets, "css"), 0o755)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+    {
+      var err = developmentTestOs.WriteFile(developmentTestFilepath.Join(assets, "index.html"),
+        []byte("<html><body>dev-preview-marker</body></html>"), 0o644)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+    {
+      var err = developmentTestOs.WriteFile(developmentTestFilepath.Join(assets, "css", "site.css"),
+        []byte("body { color: red; }"), 0o644)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+  }
+  return dir
+}
+
+func devUseCase(t: *TestT): *DevModeUseCase {
+  t.Helper()
+  var cfg = testConfig(t)
+  var buildUC = NewBuildProjectUseCase(cfg, developmentTestFilesystem.BuildRepositoryAsContract(), developmentTestFilesystem.ProjectRepositoryAsContract())
+  return NewDevModeUseCase(cfg, buildUC, developmentTestFilesystem.ProjectRepositoryAsContract())
+}
+
+func getDev(t: *TestT, uc: *DevModeUseCase, path: string): (int, string) {
+  t.Helper()
+  var url = `http://127.0.0.1:${uc.hmrPort:d}${path}`
+  var client = &developmentTestHttp.Client{Timeout: 5 * developmentTestTime.Second}
+  var resp, err = client.Get(url)
+  if (err != null) {
+    t.Fatalf("GET %s: %v", url, err)
+  }
+  defer resp.Body.Close()
+  var body, errNext1 = developmentTestIo.ReadAll(resp.Body)
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  return resp.StatusCode, string(body)
+}
+
+// The reported bug: tamk dev in an external WebApp (no local assets)
+// died with "assets directory not found: build failed". It must
+// start, serve a real page naming the configured site, and answer
+// health/status requests.
+func TestDevExternalWebAppServesStatusPage() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeDevProject(t, &developmentTestEntity.Project{
+      Name: "WebExt", Type: developmentTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+      Company: "acme", PackageName: "com.acme.webext",
+      WebMode: developmentTestEntity.WebContentExternal, WebURL: "https://example.com/app",
+      MinSDK: 24, TargetSDK: 36,
+    }, false)
+  var uc = devUseCase(t)
+  {
+    var err = uc.Start(developmentTestContext.Background(), dir, "")
+    if (err != null) {
+      t.Fatalf("external dev start: %v", err)
+    }
+  }
+  defer uc.Stop(developmentTestContext.Background())
+  var code, body = getDev(t, uc, "/")
+  if (code != developmentTestHttp.StatusOK || !developmentTestStrings.Contains(body, "https://example.com/app")) {
+    t.Fatalf("status page = %d %q", code, body)
+  }
+  code, body = getDev(t, uc, "/__tamk/health")
+  if (code != developmentTestHttp.StatusOK || !developmentTestStrings.Contains(body, `"ok":true`)) {
+    t.Fatalf("health = %d %q", code, body)
+  }
+  code, body = getDev(t, uc, "/__tamk/status")
+  if (code != developmentTestHttp.StatusOK || !developmentTestStrings.Contains(body, `"web_mode":"external"`) ||
+  !developmentTestStrings.Contains(body, "https://example.com/app")) {
+    t.Fatalf("status = %d %q", code, body)
+  }
+}
+
+func TestDevInternalWebAppServesAssets() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeDevProject(t, &developmentTestEntity.Project{
+      Name: "WebLocal", Type: developmentTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+      Company: "acme", PackageName: "com.acme.weblocal",
+      WebMode: developmentTestEntity.WebContentInternal, WebURL: "file:///android_asset/index.html",
+      MinSDK: 24, TargetSDK: 36,
+    }, true)
+  var uc = devUseCase(t)
+  {
+    var err = uc.Start(developmentTestContext.Background(), dir, "")
+    if (err != null) {
+      t.Fatalf("internal dev start: %v", err)
+    }
+  }
+  var code, body = getDev(t, uc, "/")
+  if (code != developmentTestHttp.StatusOK || !developmentTestStrings.Contains(body, "dev-preview-marker")) {
+    t.Fatalf("preview = %d %q", code, body)
+  }
+  code, body = getDev(t, uc, "/css/site.css")
+  if (code != developmentTestHttp.StatusOK || !developmentTestStrings.Contains(body, "color: red")) {
+    t.Fatalf("css preview = %d %q", code, body)
+  }
+  code, _ = getDev(t, uc, "/../tamk.config")
+  if (code == developmentTestHttp.StatusOK) {
+    t.Fatal("path traversal out of assets must not be served")
+  }
+  uc.Stop(developmentTestContext.Background())
+  // The bridge injection is restored on stop.
+  var data, err = developmentTestOs.ReadFile(developmentTestFilepath.Join(dir, "src", "main", "assets", "index.html"))
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (developmentTestStrings.Contains(string(data), "tamk-hmr-bridge")) {
+    t.Fatal("index.html still carries the dev bridge after Stop")
+  }
+}
+
+func TestDevInternalWebAppMissingAssetsIsActionable() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeDevProject(t, &developmentTestEntity.Project{
+      Name: "WebLocal", Type: developmentTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+      Company: "acme", PackageName: "com.acme.weblocal",
+      WebMode: developmentTestEntity.WebContentInternal, WebURL: "file:///android_asset/index.html",
+      MinSDK: 24, TargetSDK: 36,
+    }, false)
+  var uc = devUseCase(t)
+  var err = uc.Start(developmentTestContext.Background(), dir, "")
+  if (err == null || !developmentTestStrings.Contains(err.Error(), "src/main/assets/index.html")) {
+    t.Fatalf("missing assets error = %v", err)
+  }
+}
+
+func TestDevOtherKindsFailWithTheRightCommand() {
+  var t = newTestT()
+  defer t.finish()
+  var cases = []AnonShapeBb2669{
+    {&developmentTestEntity.Project{
+        Name: "UiApp", Type: developmentTestEntity.ProjectTypeUIAPK, Version: "1.0.0",
+        Company: "acme", PackageName: "com.acme.uiapp",
+        UIFramework: developmentTestEntity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
+      }, "tamk build"},
+    {&developmentTestEntity.Project{
+        Name: "CliApp", Type: developmentTestEntity.ProjectTypeConsole, Version: "1.0.0",
+        Company: "acme", PackageName: "com.acme.cliapp",
+      }, "tamk run"},
+  }
+  for (var tc of cases) {
+    var dir = writeDevProject(t, tc.currentProject, false)
+    var uc = devUseCase(t)
+    var err = uc.Start(developmentTestContext.Background(), dir, "")
+    if (err == null || !developmentTestStrings.Contains(err.Error(), tc.want)) {
+      t.Errorf("%s dev error = %v, want mention of %q", tc.currentProject.Type, err, tc.want)
+    }
+    if (err != null && developmentTestStrings.Contains(err.Error(), "assets directory not found")) {
+      t.Errorf("%s dev error is the old generic one: %v", tc.currentProject.Type, err)
+    }
+  }
+}
+
+// AssetsOnlyBuild must explain itself per kind instead of the old
+// generic "assets directory not found: build failed".
+func TestAssetsOnlyBuildExplainsPerKind() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = testConfig(t)
+  var buildUC = NewBuildProjectUseCase(cfg, developmentTestFilesystem.BuildRepositoryAsContract(), developmentTestFilesystem.ProjectRepositoryAsContract())
+  var cases = []AnonShapeBb2669{
+    {&developmentTestEntity.Project{
+        Name: "WebExt", Type: developmentTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+        Company: "acme", PackageName: "com.acme.webext",
+        WebMode: developmentTestEntity.WebContentExternal, WebURL: "https://example.com",
+        MinSDK: 24, TargetSDK: 36,
+      }, "no local assets"},
+    {&developmentTestEntity.Project{
+        Name: "UiApp", Type: developmentTestEntity.ProjectTypeUIAPK, Version: "1.0.0",
+        Company: "acme", PackageName: "com.acme.uiapp",
+        UIFramework: developmentTestEntity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
+      }, "tamk build"},
+    {&developmentTestEntity.Project{
+        Name: "WebLocal", Type: developmentTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+        Company: "acme", PackageName: "com.acme.weblocal",
+        WebMode: developmentTestEntity.WebContentInternal, WebURL: "file:///android_asset/index.html",
+        MinSDK: 24, TargetSDK: 36,
+      }, "index.html"},
+  }
+  for (var tc of cases) {
+    var dir = writeDevProject(t, tc.currentProject, false)
+    var _, err = buildUC.AssetsOnlyBuild(developmentTestContext.Background(), BuildInput{ProjectPath: dir})
+    if (err == null || !developmentTestStrings.Contains(err.Error(), tc.want)) {
+      t.Errorf("%s assets-only error = %v, want mention of %q", tc.currentProject.Name, err, tc.want)
+    }
+  }
+}
+
+// A dev rebuild over an encrypted (distribution) base must ship
+// encrypted assets again, never plain ones the runtime cannot read
+// as pages — and never readable ones either.
+func TestStageDevAssetsEncrypted() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeDevProject(t, &developmentTestEntity.Project{
+      Name: "WebLocal", Type: developmentTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+      Company: "acme", PackageName: "com.acme.weblocal",
+      WebMode: developmentTestEntity.WebContentInternal, WebURL: "file:///android_asset/index.html",
+      MinSDK: 24, TargetSDK: 36,
+    }, true)
+  var key, err = loadOrCreateWebAssetKey(dir)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var assetsDir = developmentTestFilepath.Join(dir, "src", "main", "assets")
+  var dest = developmentTestFilepath.Join(t.TempDir(), "assets")
+  {
+    var err = stageDevAssets(dir, assetsDir, dest, true)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var _, err = developmentTestOs.Stat(developmentTestFilepath.Join(dest, encryptedAssetDir, "manifest.bin"))
+    if (err != null) {
+      t.Fatalf("encrypted manifest missing: %v", err)
+    }
+  }
+  {
+    var _, err = developmentTestOs.Stat(developmentTestFilepath.Join(dest, "index.html"))
+    if (!developmentTestOs.IsNotExist(err)) {
+      t.Fatal("plain index.html staged into an encrypted dev APK")
+    }
+  }
+  var blob = webAssetBlobName(key, "index.html")
+  var sealed, errNext2 = developmentTestOs.ReadFile(developmentTestFilepath.Join(dest, encryptedAssetDir, blob))
+  err = errNext2
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var plain, errNext3 = openWebAsset(key, sealed)
+  err = errNext3
+  if (err != null || !developmentTestStrings.Contains(string(plain), "dev-preview-marker")) {
+    t.Fatalf("dev asset round-trip = %q, %v", plain, err)
+  }
+  // Without the key the error must say how to recover.
+  {
+    var err = developmentTestOs.Remove(webAssetKeyPath(dir))
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  err = stageDevAssets(dir, assetsDir, developmentTestFilepath.Join(t.TempDir(), "assets"), true)
+  if (err == null || !developmentTestStrings.Contains(err.Error(), "tamk build")) {
+    t.Fatalf("missing key error = %v", err)
+  }
+}
+
+// The reported bug: an asset edit in tamk dev failed the rebuild
+// with "keystore password required" because the session never asked
+// for it. An interactive session must ask once at start, keep the
+// password in memory for every rebuild, and clear it on Stop.
+func TestDevAsksPasswordOnceAtStart() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeDevProject(t, &developmentTestEntity.Project{
+      Name: "WebLocal", Type: developmentTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+      Company: "acme", PackageName: "com.acme.weblocal",
+      WebMode: developmentTestEntity.WebContentInternal, WebURL: "file:///android_asset/index.html",
+      MinSDK: 24, TargetSDK: 36,
+    }, true)
+  // A base APK from an earlier build is what makes the session
+  // need the password at all.
+  var base = developmentTestFilepath.Join(dir, apkFilename(&developmentTestEntity.Project{Name: "WebLocal", Version: "1.0.0"}, "release"))
+  {
+    var err = developmentTestOs.WriteFile(base, []byte("base"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = developmentTestOs.MkdirAll(developmentTestFilepath.Join(dir, "secret"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = createTestKeystore(developmentTestFilepath.Join(dir, "secret", "project.keystore"), "devpass123")
+    if (err != null) {
+      t.Skipf("keytool not available: %v", err)
+    }
+  }
+  var uc = devUseCase(t)
+  var prompts = 0
+  var answers = []string{"wrongpass", "devpass123"}
+  uc.SetPasswordPrompt(func(): string{
+      prompts++
+      if (prompts <= len(answers)) {
+        return answers[prompts-1]
+      }
+      return ""
+    })
+  {
+    var err = uc.Start(developmentTestContext.Background(), dir, "")
+    if (err != null) {
+      t.Fatalf("dev start: %v", err)
+    }
+    // One wrong try, then the right password: asked at start only,
+    // and the validated password is what the session keeps.
+  }
+  if (prompts != 2) {
+    t.Errorf("prompts at start = %d, want 2 (wrong, then right)", prompts)
+  }
+  uc.mu.Lock()
+  var kept = uc.devPassword
+  uc.mu.Unlock()
+  if (kept != "devpass123") {
+    t.Errorf("session password = %q, want the validated one kept in memory", kept)
+  }
+  uc.Stop(developmentTestContext.Background())
+  uc.mu.Lock()
+  kept = uc.devPassword
+  uc.mu.Unlock()
+  if (kept != "") {
+    t.Error("password must be cleared on Stop")
+  }
+}
+
+// Without a terminal (no prompt) the session still serves the
+// preview; it just has no password for dev APK rebuilds, and the
+// rebuild step says so instead of the bare old failure. A session
+// with no base APK never prompts at all.
+func TestDevWithoutPromptServesPreviewOnly() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeDevProject(t, &developmentTestEntity.Project{
+      Name: "WebLocal", Type: developmentTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+      Company: "acme", PackageName: "com.acme.weblocal",
+      WebMode: developmentTestEntity.WebContentInternal, WebURL: "file:///android_asset/index.html",
+      MinSDK: 24, TargetSDK: 36,
+    }, true)
+  var uc = devUseCase(t)
+  var prompts = 0
+  uc.SetPasswordPrompt(func(): string{ prompts++; return "devpass123" })
+  {
+    var err = uc.Start(developmentTestContext.Background(), dir, "")
+    if (err != null) {
+      t.Fatalf("dev start: %v", err)
+    }
+  }
+  defer uc.Stop(developmentTestContext.Background())
+  if (prompts != 0) {
+    t.Errorf("prompts without a base APK = %d, want 0", prompts)
+  }
+  var code, body = getDev(t, uc, "/")
+  if (code != developmentTestHttp.StatusOK || !developmentTestStrings.Contains(body, "dev-preview-marker")) {
+    t.Fatalf("preview = %d %q", code, body)
+  }
+}

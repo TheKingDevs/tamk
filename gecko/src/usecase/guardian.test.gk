@@ -1,0 +1,44 @@
+package usecase
+
+
+
+
+import guardianTestOs from "os"
+import guardianTestFilepath from "path/filepath"
+import guardianTestEntity from "tamk/entity"
+
+// Guardian must never rewrite the user's asset sources: the old
+// in-place encryption destroyed src/main/assets/** with ciphertext
+// no shipped runtime could decrypt. Applying Guardian now only
+// turns on the security configuration.
+func TestApplyGuardianLeavesAssetSourcesUntouched() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var assets = guardianTestFilepath.Join(dir, "src", "main", "assets", "data")
+  {
+    var err = guardianTestOs.MkdirAll(assets, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var secret = guardianTestFilepath.Join(assets, "config.json")
+  var original = []byte(`{"api":"https://example.com"}`)
+  {
+    var err = guardianTestOs.WriteFile(secret, original, 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  for (var typ of []guardianTestEntity.ProjectType{guardianTestEntity.ProjectTypeUIAPK, guardianTestEntity.ProjectTypeWebApp}) {
+    var project = &guardianTestEntity.Project{Type: typ}
+    applyGuardian(project, dir)
+    var got, err = guardianTestOs.ReadFile(secret)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    if (string(got) != string(original)) {
+      t.Errorf("%s: asset source rewritten by Guardian: %q", typ, got)
+    }
+  }
+}

@@ -1,0 +1,344 @@
+package usecase
+
+
+
+
+import projectCreateTestContext from "context"
+import projectCreateTestOs from "os"
+import projectCreateTestFilepath from "path/filepath"
+import projectCreateTestStrconv from "strconv"
+import projectCreateTestStrings from "strings"
+import projectCreateTestConfig from "tamk/config"
+import projectCreateTestEntity from "tamk/entity"
+import projectCreateTestFilesystem from "tamk/filesystem"
+import projectCreateTestTools from "tamk/tools"
+
+func TestCreateProjectUseCase_ConsoleProject() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var projRepo = projectCreateTestFilesystem.ProjectRepositoryAsContract()
+  var tmplRepo = projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg)
+  var uc = NewCreateProjectUseCase(cfg, projRepo, tmplRepo)
+  var output, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+      Name:    "TestConsole",
+      Type:    projectCreateTestEntity.ProjectTypeConsole,
+      Version: "1.0.0",
+      Company: "TestCompany",
+    })
+  if (err != null) {
+    t.Fatalf("Execute() error = %v", err)
+  }
+  if (output.Project == null) {
+    t.Fatal("expected non-nil project")
+  }
+  if (output.Project.Name != "TestConsole") {
+    t.Errorf("Name = %q, want %q", output.Project.Name, "TestConsole")
+  }
+  if (output.Project.Type != projectCreateTestEntity.ProjectTypeConsole) {
+    t.Errorf("Type = %q, want %q", output.Project.Type, projectCreateTestEntity.ProjectTypeConsole)
+  }
+  var mainKt = projectCreateTestFilepath.Join(output.ProjectPath, "src", "Main.kt")
+  {
+    var _, err = projectCreateTestOs.Stat(mainKt)
+    if (projectCreateTestOs.IsNotExist(err)) {
+      t.Errorf("Main.kt not created at %s", mainKt)
+    }
+  }
+  var tamkConfig = projectCreateTestFilepath.Join(output.ProjectPath, "tamk.config")
+  {
+    var _, err = projectCreateTestOs.Stat(tamkConfig)
+    if (projectCreateTestOs.IsNotExist(err)) {
+      t.Errorf("tamk.config not created at %s", tamkConfig)
+    }
+  }
+}
+
+func TestCreateProjectUseCase_WebAppInternal() {
+  var t = newTestT()
+  defer t.finish()
+  {
+    var _, err = projectCreateTestTools.ResolveKeytool("")
+    if (err != null) {
+      t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
+    }
+  }
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var projRepo = projectCreateTestFilesystem.ProjectRepositoryAsContract()
+  var tmplRepo = projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg)
+  var uc = NewCreateProjectUseCase(cfg, projRepo, tmplRepo)
+  var output, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+      Name:     "TestWebApp",
+      Type:     projectCreateTestEntity.ProjectTypeWebApp,
+      Version:  "0.1.0",
+      Company:  "Dev",
+      Password: "test123",
+      WebMode:  projectCreateTestEntity.WebContentInternal,
+    })
+  if (err != null) {
+    t.Fatalf("Execute() error = %v", err)
+  }
+  if (output.Project.Type != projectCreateTestEntity.ProjectTypeWebApp) {
+    t.Errorf("Type = %q, want %q", output.Project.Type, projectCreateTestEntity.ProjectTypeWebApp)
+  }
+  var androidManifest = projectCreateTestFilepath.Join(output.ProjectPath, "AndroidManifest.xml")
+  {
+    var _, err = projectCreateTestOs.Stat(androidManifest)
+    if (err != null) {
+      t.Fatalf("AndroidManifest.xml not created from embedded templates: %v", err)
+    }
+  }
+}
+
+func TestCreateProjectUseCase_Duplicate() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var projRepo = projectCreateTestFilesystem.ProjectRepositoryAsContract()
+  var tmplRepo = projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg)
+  var uc = NewCreateProjectUseCase(cfg, projRepo, tmplRepo)
+  var _, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+      Name:    "DupTest",
+      Type:    projectCreateTestEntity.ProjectTypeConsole,
+      Version: "1.0.0",
+      Company: "Company",
+    })
+  if (err != null) {
+    t.Fatalf("first create failed: %v", err)
+  }
+  _, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+      Name:    "DupTest",
+      Type:    projectCreateTestEntity.ProjectTypeConsole,
+      Version: "1.0.0",
+      Company: "Company",
+    })
+  if (err == null) {
+    t.Error("expected error for duplicate project")
+  }
+}
+
+func TestCreateProjectUseCase_RejectsTraversalName() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var uc = NewCreateProjectUseCase(cfg, projectCreateTestFilesystem.ProjectRepositoryAsContract(), projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg))
+  for (var name of []string{"../../victim", "..", "a/b", "a b", ".hidden"}) {
+    {
+      var _, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+          Name: name, Type: projectCreateTestEntity.ProjectTypeConsole, Version: "1.0.0", Company: "Test",
+        })
+      if (err == null) {
+        t.Errorf("Execute(%q) succeeded, want validation error", name)
+      }
+    }
+  }
+}
+
+func TestCreateProjectUseCase_RefusesNonEmptyDestination() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var existing = projectCreateTestFilepath.Join(cfg.ProjectDir, "Existing")
+  {
+    var err = projectCreateTestOs.MkdirAll(existing, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = projectCreateTestOs.WriteFile(projectCreateTestFilepath.Join(existing, "keep.txt"), []byte("keep"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var uc = NewCreateProjectUseCase(cfg, projectCreateTestFilesystem.ProjectRepositoryAsContract(), projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg))
+  {
+    var _, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+        Name: "Existing", Type: projectCreateTestEntity.ProjectTypeConsole, Version: "1.0.0", Company: "Test",
+      })
+    if (err == null) {
+      t.Fatal("Execute into non-empty directory succeeded, want error")
+    }
+  }
+  var data, err = projectCreateTestOs.ReadFile(projectCreateTestFilepath.Join(existing, "keep.txt"))
+  if (err != null || string(data) != "keep") {
+    t.Errorf("existing file modified: %q, %v", data, err)
+  }
+}
+
+func TestCreateProjectUseCase_RejectsInvalidVersionAndURL() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var uc = NewCreateProjectUseCase(cfg, projectCreateTestFilesystem.ProjectRepositoryAsContract(), projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg))
+  {
+    var _, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+        Name: "GoodName", Type: projectCreateTestEntity.ProjectTypeConsole, Version: `1" android:debuggable="true`, Company: "Test",
+      })
+    if (err == null) {
+      t.Error("invalid version accepted")
+    }
+  }
+  {
+    var _, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+        Name: "GoodName", Type: projectCreateTestEntity.ProjectTypeWebApp, Version: "1.0.0", Company: "Test",
+        WebURL: "javascript:alert(1)", WebMode: projectCreateTestEntity.WebContentExternal,
+      })
+    if (err == null) {
+      t.Error("javascript: URL accepted")
+    }
+  }
+}
+
+func TestCreateProjectUseCase_ComposeProject() {
+  var t = newTestT()
+  defer t.finish()
+  {
+    var _, err = projectCreateTestTools.ResolveKeytool("")
+    if (err != null) {
+      t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
+    }
+  }
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var uc = NewCreateProjectUseCase(cfg, projectCreateTestFilesystem.ProjectRepositoryAsContract(), projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg))
+  var output, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+      Name: "ComposeApp", Type: projectCreateTestEntity.ProjectTypeUIAPK, Version: "1.0.0",
+      Company: "Dev", Password: "secret123", UIFramework: projectCreateTestEntity.UIFrameworkCompose,
+    })
+  if (err != null) {
+    t.Fatalf("compose create failed: %v", err)
+  }
+  if (output.Project.UIFramework != projectCreateTestEntity.UIFrameworkCompose) {
+    t.Errorf("UIFramework = %q, want compose", output.Project.UIFramework)
+  }
+  if (output.Project.MinSDK != composeMinSDK || output.Project.TargetSDK != composeTargetSDK) {
+    t.Errorf("SDK levels = %d/%d, want %d/%d",
+      output.Project.MinSDK, output.Project.TargetSDK, composeMinSDK, composeTargetSDK)
+  }
+  var mainActivity = projectCreateTestFilepath.Join(output.ProjectPath, "src", "main", "kotlin", "com", "dev", "composeapp", "MainActivity.kt")
+  var data, errNext1 = projectCreateTestOs.ReadFile(mainActivity)
+  err = errNext1
+  if (err != null) {
+    t.Fatalf("MainActivity.kt not created: %v", err)
+  }
+  for (var want of []string{"ComponentActivity", "setContent", "MaterialTheme", "mutableIntStateOf"}) {
+    if (!projectCreateTestStrings.Contains(string(data), want)) {
+      t.Errorf("generated MainActivity.kt missing %q", want)
+    }
+  }
+  var manifest, errNext2 = projectCreateTestOs.ReadFile(projectCreateTestFilepath.Join(output.ProjectPath, "AndroidManifest.xml"))
+  err = errNext2
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!projectCreateTestStrings.Contains(string(manifest), `android:minSdkVersion="24"`) ||
+  !projectCreateTestStrings.Contains(string(manifest), `android:targetSdkVersion="36"`)) {
+    t.Errorf("compose manifest SDK levels wrong:\n%s", manifest)
+  }
+  // No XML layout in a Compose project.
+  {
+    var _, err = projectCreateTestOs.Stat(projectCreateTestFilepath.Join(output.ProjectPath, "res", "layout", "activity_main.xml"))
+    if (!projectCreateTestOs.IsNotExist(err)) {
+      t.Error("compose project got an XML layout it does not use")
+    }
+  }
+}
+
+func TestCreateProjectUseCase_ComposeWrongTypeAndFramework() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var uc = NewCreateProjectUseCase(cfg, projectCreateTestFilesystem.ProjectRepositoryAsContract(), projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg))
+  {
+    var _, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+        Name: "WebCompose", Type: projectCreateTestEntity.ProjectTypeWebApp, Version: "1.0.0",
+        Company: "Dev", UIFramework: projectCreateTestEntity.UIFrameworkCompose,
+      })
+    if (err == null) {
+      t.Error("compose webapp accepted, want clear error")
+    }
+  }
+  {
+    var _, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+        Name: "BadFramework", Type: projectCreateTestEntity.ProjectTypeUIAPK, Version: "1.0.0",
+        Company: "Dev", UIFramework: "flutter",
+      })
+    if (err == null) {
+      t.Error("unknown framework accepted, want clear error")
+    }
+  }
+}
+
+func TestCreateProjectUseCase_ConsoleGetsNoKeystore() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var uc = NewCreateProjectUseCase(cfg, projectCreateTestFilesystem.ProjectRepositoryAsContract(), projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg))
+  var output, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+      Name: "ConsoleNoKey", Type: projectCreateTestEntity.ProjectTypeConsole, Version: "1.0.0",
+      Company: "Dev", Password: "secret123",
+    })
+  if (err != null) {
+    t.Fatalf("Execute() error = %v", err)
+  }
+  {
+    var _, err = projectCreateTestOs.Stat(projectCreateTestFilepath.Join(output.ProjectPath, "secret", "project.keystore"))
+    if (!projectCreateTestOs.IsNotExist(err)) {
+      t.Error("console project got a keystore it can never use")
+    }
+  }
+}
+
+// The generated manifest must carry the project's configured SDK levels,
+// not a hardcoded template value.
+func TestCreateProjectUseCase_UIAPKManifestSDK() {
+  var t = newTestT()
+  defer t.finish()
+  {
+    var _, err = projectCreateTestTools.ResolveKeytool("")
+    if (err != null) {
+      t.Skip("keytool not in PATH: keystore generation cannot run in this environment")
+    }
+  }
+  var cfg = projectCreateTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.ProjectDir = t.TempDir()
+  var uc = NewCreateProjectUseCase(cfg, projectCreateTestFilesystem.ProjectRepositoryAsContract(), projectCreateTestFilesystem.TemplateRepositoryAsContract(cfg))
+  var output, err = uc.Execute(projectCreateTestContext.Background(), CreateProjectInput{
+      Name: "SdkApp", Type: projectCreateTestEntity.ProjectTypeUIAPK, Version: "1.0.0",
+      Company: "Dev", Password: "secret123",
+    })
+  if (err != null) {
+    t.Fatalf("Execute() error = %v", err)
+  }
+  if (output.Project.TargetSDK != projectCreateTestConfig.DefaultTargetSDK) {
+    t.Errorf("TargetSDK = %d, want %d", output.Project.TargetSDK, projectCreateTestConfig.DefaultTargetSDK)
+  }
+  var manifest, errNext3 = projectCreateTestOs.ReadFile(projectCreateTestFilepath.Join(output.ProjectPath, "AndroidManifest.xml"))
+  err = errNext3
+  if (err != null) {
+    t.Fatalf("manifest not created: %v", err)
+  }
+  var want = `android:targetSdkVersion="` + projectCreateTestStrconv.Itoa(projectCreateTestConfig.DefaultTargetSDK) + `"`
+  if (!projectCreateTestStrings.Contains(string(manifest), want)) {
+    t.Errorf("manifest does not contain %s:\n%s", want, manifest)
+  }
+}

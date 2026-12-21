@@ -1,0 +1,150 @@
+package usecase
+
+import harnessContext from "context"
+import harnessOs from "os"
+import harnessStrings from "strings"
+
+// The ported test cases were written against a testing.T-shaped
+// surface: Error/Errorf record a failure and keep going,
+// Fatal/Fatalf/Skip stop the case, TempDir/Setenv/Cleanup undo
+// themselves, Run scopes a sub-case. Gecko test functions take no
+// parameter, so the cases run against this small harness with the
+// same meaning and the same assertions. What it does not provide
+// is the standard runner's reporting, parallelism or filtering;
+// gecko test -name covers selection, and the official line keeps
+// the standard suite until the migration completes.
+interface TestT {
+  failed: bool
+  skipped: bool
+  messages: []string
+  cleanups: []func()
+}
+
+type testStop int
+
+const (
+  testStopFatal: testStop = iota
+  testStopSkip
+)
+
+func newTestT(): *TestT {
+  return &TestT{}
+}
+
+func (t: *TestT) Helper() {
+}
+
+func (t: *TestT) Error(args: ...any) {
+  t.failed = true
+  t.messages = append(t.messages, harnessStrings.TrimSpace(println(string, args...)))
+}
+
+func (t: *TestT) Errorf(format: string, args: ...any) {
+  t.failed = true
+  t.messages = append(t.messages, formatMessage(format, args...))
+}
+
+func (t: *TestT) Fatal(args: ...any) {
+  t.Error(args...)
+  panic(testStopFatal)
+}
+
+func (t: *TestT) Fatalf(format: string, args: ...any) {
+  t.Errorf(format, args...)
+  panic(testStopFatal)
+}
+
+func (t: *TestT) Skip(args: ...any) {
+  t.skipped = true
+  t.messages = append(t.messages, harnessStrings.TrimSpace(println(string, args...)))
+  panic(testStopSkip)
+}
+
+func (t: *TestT) Skipf(format: string, args: ...any) {
+  t.skipped = true
+  t.messages = append(t.messages, formatMessage(format, args...))
+  panic(testStopSkip)
+}
+
+func (t: *TestT) Cleanup(fn: func()) {
+  t.cleanups = append(t.cleanups, fn)
+}
+
+func (t: *TestT) TempDir(): string {
+  var dir, err = harnessOs.MkdirTemp("", "tamk-test-*")
+  if (err != null) {
+    t.Fatalf("TempDir: %v", err)
+  }
+  t.Cleanup(func() { harnessOs.RemoveAll(dir) })
+  return dir
+}
+
+func (t: *TestT) Setenv(key: string, value: string) {
+  var old, had = harnessOs.LookupEnv(key)
+  harnessOs.Setenv(key, value)
+  t.Cleanup(func() {
+      if (had) {
+        harnessOs.Setenv(key, old)
+      } else {
+        harnessOs.Unsetenv(key)
+      }
+    })
+}
+
+func (t: *TestT) Context(): harnessContext.Context {
+  return harnessContext.Background()
+}
+
+// Run executes a sub-case with its own harness; its failures fail
+// the parent, prefixed with the sub-case name, and its cleanups
+// run when the sub-case ends, as the standard runner does.
+func (t: *TestT) Run(name: string, fn: func(t: *TestT)): bool {
+  var child = newTestT()
+  var stopped = runCase(child, fn)
+  for (var i = len(child.cleanups) - 1; i >= 0; i--) {
+    child.cleanups[i]()
+  }
+  if (child.failed) {
+    t.failed = true
+    for (var message of child.messages) {
+      t.messages = append(t.messages, `${name}: ${message}`)
+    }
+  }
+  return !child.failed && stopped != testStopSkip
+}
+
+func runCase(t: *TestT, fn: func(t: *TestT)): testStop {
+  var stopped: testStop = -1
+  try {
+    fn(t)
+  } catch (e) {
+    var stop, isStop = e.(testStop)
+    if (!isStop) {
+      throw e
+    }
+    stopped = stop
+  }
+  return stopped
+}
+
+// finish is deferred by every ported case: it absorbs the
+// Fatal/Skip stop, runs cleanups in reverse order, and turns a
+// recorded failure into the error the runner reports.
+func (t: *TestT) finish() {
+  var recovered = recover()
+  for (var i = len(t.cleanups) - 1; i >= 0; i--) {
+    t.cleanups[i]()
+  }
+  if (recovered != null) {
+    var stop, isStop = recovered.(testStop)
+    if (!isStop) {
+      panic(recovered)
+    }
+    if (stop == testStopSkip) {
+      return
+    }
+  }
+  if (t.failed) {
+    panic(harnessStrings.Join(t.messages, "\n"))
+  }
+}

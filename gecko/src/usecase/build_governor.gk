@@ -1,0 +1,270 @@
+package usecase
+
+
+
+
+import buildGovernorContext from "context"
+import buildGovernorRand from "crypto/rand"
+import buildGovernorHex from "encoding/hex"
+import buildGovernorOs from "os"
+import buildGovernorFilepath from "path/filepath"
+import buildGovernorSort from "sort"
+import buildGovernorStrconv from "strconv"
+import buildGovernorStrings from "strings"
+import buildGovernorTime from "time"
+import buildGovernorLogger from "tamk/logger"
+import buildGovernorProgress from "tamk/progress"
+
+// AnonShapeDa39a3 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeDa39a3 {}
+
+// Build governor: several `tamk build` processes on one device.
+//
+// Each build's heavy tools (kotlinc, R8) already saturate the CPU
+// and take a heap sized from the RAM, so N builds at once do not
+// finish N times faster — they thrash, and on a phone the whole
+// device stutters or the low-memory killer picks a victim. The
+// governor admits only as many simultaneous builds as the device
+// can feed (buildSlots: one on a phone) and queues the rest
+// fairly, with a clear waiting message and real elapsed time. The
+// queue is files under TAMK_HOME/build-locks, so it works across
+// Termux sessions with no daemon:
+//
+//   - a slot is a lock file created with O_EXCL, holding a token;
+//     the holder heartbeats its mtime, so a crashed or killed
+//     build's slot goes stale and is reclaimed instead of wedging
+//     every later build;
+//   - a waiter takes a ticket file named by arrival time and may
+//     only claim a slot when it is at the head of the queue, so
+//     builds start in the order they were launched;
+//   - releasing removes the slot only when the token still matches.
+//
+// Forcing is explicit: --parallel on the build command, or
+// TAMK_FORCE_PARALLEL=1, skips the governor entirely. TAMK_BUILD_SLOTS
+// raises or lowers the admitted count.
+const (
+  governorHeartbeat = 5 * buildGovernorTime.Second
+  governorStale     = 30 * buildGovernorTime.Second
+  governorPoll      = 250 * buildGovernorTime.Millisecond
+)
+
+interface BuildGovernor {
+  dir: string
+  slots: int
+  // Test seams: stale/poll intervals shrink in tests.
+  stale: buildGovernorTime.Duration
+  poll: buildGovernorTime.Duration
+}
+
+interface GovernorLease {
+  slotPath: string
+  token: string
+  stop: chan AnonShapeDa39a3
+  done: chan AnonShapeDa39a3
+}
+
+// forceParallelBuilds reports whether the user explicitly opted
+// out of the governor for this process.
+func forceParallelBuilds(): bool {
+  switch (buildGovernorStrings.ToLower(buildGovernorStrings.TrimSpace(buildGovernorOs.Getenv("TAMK_FORCE_PARALLEL")))) {
+    case "1", "true", "yes": {
+      return true
+    }
+  }
+  return false
+}
+
+func newBuildGovernor(tamkHome: string, limits: BuildLimits): *BuildGovernor {
+  return &BuildGovernor{
+    dir:   buildGovernorFilepath.Join(tamkHome, "build-locks"),
+    slots: max(1, limits.slots),
+    stale: governorStale,
+    poll:  governorPoll,
+  }
+}
+
+// acquire waits for a build slot and returns the lease. Waiting is
+// announced once, behind the honest loading spinner (real elapsed
+// time, queue position, no invented percentage), and only when the
+// build actually has to wait.
+func (g: *BuildGovernor) acquire(ctx: buildGovernorContext.Context, label: string): (*GovernorLease, error) {
+  {
+    var err = buildGovernorOs.MkdirAll(g.dir, 0o700)
+    if (err != null) {
+      return null, error(`build governor`, err)
+    }
+  }
+  var token = governorToken()
+  var ticketName = `ticket-${buildGovernorTime.Now().UnixNano():020d}-${buildGovernorOs.Getpid():d}-${token}`
+  var ticketPath = buildGovernorFilepath.Join(g.dir, ticketName)
+  {
+    var err = buildGovernorOs.WriteFile(ticketPath, []byte(label), 0o600)
+    if (err != null) {
+      return null, error(`build governor`, err)
+    }
+  }
+  defer buildGovernorOs.Remove(ticketPath)
+  var spinner: *buildGovernorProgress.Spinner
+  var waited = false
+  var heartbeat = buildGovernorTime.NewTicker(governorHeartbeat)
+  defer heartbeat.Stop()
+  for (true) {
+    g.reclaimStale()
+    var position = g.queuePosition(ticketName)
+    if (position < g.slots) {
+      {
+        var lease, ok = g.tryClaim(token)
+        if (ok) {
+          if (spinner != null) {
+            spinner.DoneMsg("Starting your build")
+          } else if (waited) {
+            buildGovernorLogger.Info("Starting your build")
+          }
+          lease.startHeartbeat()
+          return lease, null
+        }
+      }
+    }
+    if (spinner == null) {
+      waited = true
+      spinner = buildGovernorProgress.Start(buildGovernorOs.Stderr,
+        "Waiting for another build to finish (this device runs "+
+        buildGovernorStrconv.Itoa(g.slots)+" at a time; --parallel forces)")
+      defer spinner.Stop()
+    }
+    spinner.SetDetail(`queue position ${position+1:d}`)
+    select {
+      case <-ctx.Done(): {
+        spinner.FailMsg("Stopped waiting to build")
+        return null, ctx.Err()
+      }
+      case <-heartbeat.C: {
+        var now = buildGovernorTime.Now()
+        _ = buildGovernorOs.Chtimes(ticketPath, now, now)
+      }
+      case <-buildGovernorTime.After(g.poll): {
+      }
+    }
+  }
+}
+
+// tryClaim takes the first free slot, if any.
+func (g: *BuildGovernor) tryClaim(token: string): (*GovernorLease, bool) {
+  for (var slot = 0; slot < g.slots; slot++) {
+    var path = buildGovernorFilepath.Join(g.dir, `slot-${slot:d}.lock`)
+    var f, err = buildGovernorOs.OpenFile(path, buildGovernorOs.O_CREATE|buildGovernorOs.O_EXCL|buildGovernorOs.O_WRONLY, 0o600)
+    if (err != null) {
+      continue
+    }
+    _, _ = print(f, `${token}
+${buildGovernorOs.Getpid():d}
+`)
+    _ = f.Close()
+    return &GovernorLease{slotPath: path, token: token}, true
+  }
+  return null, false
+}
+
+// queuePosition is the ticket's index among live tickets, in
+// arrival order. Stale tickets (a waiter that died) are reclaimed
+// by reclaimStale before this runs.
+func (g: *BuildGovernor) queuePosition(ticketName: string): int {
+  var entries, err = buildGovernorOs.ReadDir(g.dir)
+  if (err != null) {
+    return 0
+  }
+  var tickets: []string
+  for (var entry of entries) {
+    if (buildGovernorStrings.HasPrefix(entry.Name(), "ticket-")) {
+      tickets = append(tickets, entry.Name())
+    }
+  }
+  buildGovernorSort.Strings(tickets)
+  for (var i, name of tickets) {
+    if (name == ticketName) {
+      return i
+    }
+  }
+  return len(tickets)
+}
+
+// reclaimStale removes slot locks and tickets whose heartbeat
+// stopped: their owner crashed, was killed, or the device
+// rebooted. A lock is renamed aside first so two reclaimers
+// cannot both delete a fresh lock that replaced it.
+func (g: *BuildGovernor) reclaimStale() {
+  var entries, err = buildGovernorOs.ReadDir(g.dir)
+  if (err != null) {
+    return
+  }
+  var cutoff = buildGovernorTime.Now().Add(-g.stale)
+  for (var entry of entries) {
+    var name = entry.Name()
+    if (!buildGovernorStrings.HasPrefix(name, "slot-") && !buildGovernorStrings.HasPrefix(name, "ticket-")) {
+      continue
+    }
+    var info, err = entry.Info()
+    if (err != null || info.ModTime().After(cutoff)) {
+      continue
+    }
+    var path = buildGovernorFilepath.Join(g.dir, name)
+    var aside = path + ".stale-" + governorToken()
+    {
+      var err = buildGovernorOs.Rename(path, aside)
+      if (err == null) {
+        _ = buildGovernorOs.Remove(aside)
+      }
+    }
+  }
+}
+
+func (l: *GovernorLease) startHeartbeat() {
+  l.stop = make(chan AnonShapeDa39a3)
+  l.done = make(chan AnonShapeDa39a3)
+  go func() {
+    defer close(l.done)
+    var ticker = buildGovernorTime.NewTicker(governorHeartbeat)
+    defer ticker.Stop()
+    for (true) {
+      select {
+        case <-l.stop: {
+          return
+        }
+        case <-ticker.C: {
+          var now = buildGovernorTime.Now()
+          _ = buildGovernorOs.Chtimes(l.slotPath, now, now)
+        }
+      }
+    }
+  }()
+}
+
+// release frees the slot. It removes the lock only when the token
+// still matches, so a lease that was reclaimed as stale (a build
+// suspended past the stale window) never deletes the slot of the
+// build that legitimately took over.
+func (l: *GovernorLease) release() {
+  if (l == null) {
+    return
+  }
+  if (l.stop != null) {
+    close(l.stop)
+    <-l.done
+  }
+  var data, err = buildGovernorOs.ReadFile(l.slotPath) // #nosec G304 -- governor lock path under TAMK_HOME
+  if (err == null && buildGovernorStrings.HasPrefix(string(data), l.token)) {
+    _ = buildGovernorOs.Remove(l.slotPath)
+  }
+}
+
+func governorToken(): string {
+  var buf: [8]byte
+  {
+    var _, err = buildGovernorRand.Read(buf[:])
+    if (err != null) {
+      return buildGovernorStrconv.FormatInt(buildGovernorTime.Now().UnixNano(), 36)
+    }
+  }
+  return buildGovernorHex.EncodeToString(buf[:])
+}

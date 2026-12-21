@@ -1,0 +1,84 @@
+package usecase
+
+
+
+
+import dexStripTestSha1 from "crypto/sha1"
+import dexStripTestBinary from "encoding/binary"
+import dexStripTestAdler32 from "hash/adler32"
+
+// minimalDex builds a one-class DEX with a source file index and one
+// method whose code item points at debug info.
+func minimalDex(): []byte {
+  var le = dexStripTestBinary.LittleEndian
+  var data = make([]byte, 256)
+  copy(data, "dex\n035\x00")
+  le.PutUint32(data[32:36], uint32(len(data))) // file_size
+  le.PutUint32(data[36:40], 112)               // header_size
+  le.PutUint32(data[40:44], 0x12345678)        // endian_tag
+  le.PutUint32(data[96:100], 1)                // class_defs_size
+  le.PutUint32(data[100:104], 112)             // class_defs_off
+  // class_def at 112: source_file_idx=7, class_data_off=144
+  le.PutUint32(data[112+16:112+20], 7)
+  le.PutUint32(data[112+24:112+28], 144)
+  // class_data at 144: 0 static, 0 instance, 1 direct, 0 virtual;
+  // method: idx_diff=0, access=0x1, code_off=160
+  copy(data[144:], []byte{0, 0, 1, 0, 0, 1, 160, 1})
+  // code_item at 160: debug_info_off=200
+  le.PutUint32(data[160+8:160+12], 200)
+  var sig = dexStripTestSha1.Sum(data[32:])
+  copy(data[12:32], sig[:])
+  le.PutUint32(data[8:12], dexStripTestAdler32.Checksum(data[12:]))
+  return data
+}
+
+func TestStripDexDebugBytes() {
+  var t = newTestT()
+  defer t.finish()
+  var le = dexStripTestBinary.LittleEndian
+  var out, err = stripDexDebugBytes(minimalDex())
+  if (err != null) {
+    t.Fatal(err)
+  }
+  {
+    var got = le.Uint32(out[112+16 : 112+20])
+    if (got != 0xffffffff) {
+      t.Errorf("source_file_idx = %#x, want NO_INDEX", got)
+    }
+  }
+  {
+    var got = le.Uint32(out[160+8 : 160+12])
+    if (got != 0) {
+      t.Errorf("debug_info_off = %d, want 0", got)
+    }
+    // Header signature and checksum must be valid again.
+  }
+  var sig = dexStripTestSha1.Sum(out[32:])
+  for (var i in sig) {
+    if (out[12+i] != sig[i]) {
+      t.Fatal("header signature not recomputed")
+    }
+  }
+  {
+    var got, want = le.Uint32(out[8:12]), dexStripTestAdler32.Checksum(out[12:])
+    if (got != want) {
+      t.Errorf("header checksum = %#x, want %#x", got, want)
+    }
+  }
+}
+
+func TestStripDexDebugBytesRejectsGarbage() {
+  var t = newTestT()
+  defer t.finish()
+  for (var data of [][]byte{
+    []byte("short"),
+    make([]byte, 256),
+  }) {
+    {
+      var _, err = stripDexDebugBytes(data)
+      if (err == null) {
+        t.Error("garbage DEX must be rejected")
+      }
+    }
+  }
+}

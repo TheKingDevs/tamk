@@ -1,0 +1,374 @@
+// Package repository implements update checking against the release API.
+package updaterepo
+
+
+
+
+import updateRepositoryContext from "context"
+import updateRepositoryJson from "encoding/json"
+import updateRepositoryIo from "io"
+import updateRepositoryHttp from "net/http"
+import updateRepositoryUrl from "net/url"
+import updateRepositoryOs from "os"
+import updateRepositoryFilepath from "path/filepath"
+import updateRepositoryRegexp from "regexp"
+import updateRepositoryRuntime from "runtime"
+import updateRepositoryStrings from "strings"
+import updateRepositoryTime from "time"
+import updateRepositoryConfig from "tamk/config"
+import updateRepositoryEntity from "tamk/entity"
+import updateRepositoryValueobject from "tamk/valueobject"
+import { UpdateRepository as UpdateContract } from "tamk/repository"
+
+// AnonShapeBbc137 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeBbc137 {
+  Name: string `json:"name"`
+  BrowserDownloadURL: string `json:"browser_download_url"`
+
+}
+
+const (
+  githubAPI     = "https://api.github.com/repos/TheKingDevs/tamk/releases"
+  cacheDuration = 6 * updateRepositoryTime.Hour
+)
+
+interface GithubRelease {
+  TagName: string `json:"tag_name"`
+  Name: string `json:"name"`
+  Body: string `json:"body"`
+  PublishedAt: string `json:"published_at"`
+  Prerelease: bool `json:"prerelease"`
+  Draft: bool `json:"draft"`
+  Assets: []AnonShapeBbc137 `json:"assets"`
+}
+
+// UpdateRepository is the release-API implementation of the
+// update contract: it extends the base class, so callers depend
+// on the contract and get this implementation by dispatch.
+export class UpdateRepository extends UpdateContract {
+  client: *updateRepositoryHttp.Client
+  cache: string
+
+  constructor() {
+    super()
+    // Private per-user cache dir. A predictable shared /tmp path would let
+    // another local user plant a fake "critical" update or a symlink that
+    // the cache write then follows.
+    var base, err = updateRepositoryOs.UserCacheDir()
+    if (err != null) {
+      // No HOME/XDG: fall back to the resolved temp root, never to a
+      // bare os.TempDir() that points at a nonexistent /tmp in Termux.
+      base, err = updateRepositoryConfig.TempDir()
+      if (err != null) {
+        base = updateRepositoryConfig.HomeDir()
+      }
+    }
+    var cacheDir = updateRepositoryFilepath.Join(base, "tamk")
+    _ = updateRepositoryOs.MkdirAll(cacheDir, 0o700)
+    _ = updateRepositoryOs.Chmod(cacheDir, 0o700)
+    this.client = &updateRepositoryHttp.Client{Timeout: 30 * updateRepositoryTime.Second}
+    this.cache = updateRepositoryFilepath.Join(cacheDir, "update_cache.json")
+  }
+
+  CheckForUpdates(ctx: updateRepositoryContext.Context, currentVersion: string): (*updateRepositoryEntity.UpdateInfo, error) {
+    {
+      var info, err = this.loadCache()
+      if (err == null && info != null) {
+        if (info.CurrentVersion == currentVersion) {
+          return info, null
+        }
+      }
+    }
+    var req, err = updateRepositoryHttp.NewRequestWithContext(ctx, "GET", githubAPI, null)
+    if (err != null) {
+      return null, error(`failed to create request`, err)
+    }
+    req.Header.Set("User-Agent", "tamk-updater/"+updateRepositoryConfig.DisplayVersion())
+    req.Header.Set("Accept", "application/json")
+    var resp, errNext1 = this.client.Do(req)
+    err = errNext1
+    if (err != null) {
+      return null, error(`failed to check updates`, err)
+    }
+    defer resp.Body.Close()
+    if (resp.StatusCode != updateRepositoryHttp.StatusOK) {
+      return null, error(`update check failed: HTTP ${resp.StatusCode:d}`)
+    }
+    var body, errNext2 = updateRepositoryIo.ReadAll(updateRepositoryIo.LimitReader(resp.Body, 1<<20))
+    err = errNext2
+    if (err != null) {
+      return null, error(`failed to read response`, err)
+    }
+    var releases: []GithubRelease
+    {
+      var err = updateRepositoryJson.Unmarshal(body, &releases)
+      if (err != null) {
+        return null, error(`failed to parse releases`, err)
+      }
+    }
+    var current, errNext3 = updateRepositoryValueobject.ParseVersion(updateRepositoryStrings.TrimPrefix(currentVersion, "v"))
+    err = errNext3
+    if (err != null) {
+      return null, error(`invalid current version`, err)
+    }
+    var best: *GithubRelease
+    var bestVersion: updateRepositoryValueobject.Version
+    for (var i in releases) {
+      var release = &releases[i]
+      if (release.Draft || release.Prerelease || release.TagName == "") {
+        continue
+      }
+      var v, err = updateRepositoryValueobject.ParseVersion(updateRepositoryStrings.TrimPrefix(release.TagName, "v"))
+      if (err != null || !v.GreaterThan(current)) {
+        continue // never offer a downgrade or the same version
+      }
+      if (best == null || v.GreaterThan(bestVersion)) {
+        best, bestVersion = release, v
+      }
+    }
+    if (best == null) {
+      return null, null
+    }
+    var latestTag = updateRepositoryStrings.TrimPrefix(best.TagName, "v")
+    var assetURL, checksumURL = pickAssetURLs(best)
+    var info = &updateRepositoryEntity.UpdateInfo{
+      CurrentVersion: currentVersion,
+      LatestVersion:  latestTag,
+      Level:          this.DetectUpdateLevel(latestTag, currentVersion, best.Body),
+      ReleaseNotes:   best.Body,
+      DownloadURL:    assetURL,
+      ChecksumURL:    checksumURL,
+      ReleaseDate:    best.PublishedAt,
+    }
+    this.saveCache(info)
+    return info, null
+  }
+
+  DetectUpdateLevel(latestVersion: string, currentVersion: string, releaseNotes: string): updateRepositoryEntity.UpdateLevel {
+    if (criticalNotes.MatchString(releaseNotes)) {
+      return updateRepositoryEntity.UpdateLevelCritical
+    }
+    var latest, err1 = updateRepositoryValueobject.ParseVersion(updateRepositoryStrings.TrimPrefix(latestVersion, "v"))
+    var current, err2 = updateRepositoryValueobject.ParseVersion(updateRepositoryStrings.TrimPrefix(currentVersion, "v"))
+    if (err1 != null || err2 != null) {
+      return updateRepositoryEntity.UpdateLevelOptional
+    }
+    switch () {
+      case latest.Major != current.Major: {
+        return updateRepositoryEntity.UpdateLevelMajor
+      }
+      case latest.Minor != current.Minor: {
+        return updateRepositoryEntity.UpdateLevelMinor
+      }
+      case latest.Patch != current.Patch: {
+        return updateRepositoryEntity.UpdateLevelPatch
+      }
+      default {
+        return updateRepositoryEntity.UpdateLevelOptional
+      }
+    }
+  }
+
+  DownloadUpdate(ctx: updateRepositoryContext.Context, rawURL: string, destPath: string, onProgress: func(written: int64, total: int64)): error {
+    {
+      var err = validateReleaseURL(rawURL)
+      if (err != null) {
+        return err
+      }
+    }
+    var req, err = updateRepositoryHttp.NewRequestWithContext(ctx, "GET", rawURL, null)
+    if (err != null) {
+      return err
+    }
+    var resp, errNext4 = this.client.Do(req)
+    err = errNext4
+    if (err != null) {
+      return error(`failed to download update`, err)
+    }
+    defer resp.Body.Close()
+    if (resp.StatusCode != updateRepositoryHttp.StatusOK) {
+      return error(`failed to download update: HTTP ${resp.StatusCode:d}`)
+    }
+    if (resp.ContentLength > maxUpdateBytes) {
+      return error(`update download is ${resp.ContentLength:d} bytes, over the ${maxUpdateBytes:d} byte limit`)
+    }
+    // Download to a temp file in the same directory and rename, so an
+    // interrupted download never leaves a truncated binary in place.
+    var tmp, errNext5 = updateRepositoryOs.CreateTemp(updateRepositoryFilepath.Dir(destPath), ".tamk-update-*")
+    err = errNext5
+    if (err != null) {
+      return error(`failed to create file`, err)
+    }
+    var tmpName = tmp.Name()
+    defer updateRepositoryOs.Remove(tmpName)
+    var sink: updateRepositoryIo.Writer = tmp
+    if (onProgress != null) {
+      sink = &CountingWriter{w: tmp, total: resp.ContentLength, report: onProgress}
+    }
+    var written: int64
+    written, err = updateRepositoryIo.Copy(sink, updateRepositoryIo.LimitReader(resp.Body, maxUpdateBytes+1))
+    if (onProgress != null && err == null) {
+      onProgress(written, resp.ContentLength)
+    }
+    if (err != null) {
+      _ = tmp.Close()
+      return err
+    }
+    if (written > maxUpdateBytes) {
+      _ = tmp.Close()
+      return error(`update download exceeds the ${maxUpdateBytes:d} byte limit`)
+    }
+    {
+      var err = tmp.Chmod(0o755)
+      if (err != null) {
+        _ = tmp.Close()
+        return err
+      }
+    }
+    {
+      var err = tmp.Close()
+      if (err != null) {
+        return err
+      }
+    }
+    return updateRepositoryOs.Rename(tmpName, destPath)
+  }
+
+  FetchText(ctx: updateRepositoryContext.Context, rawURL: string): (string, error) {
+    {
+      var err = validateReleaseURL(rawURL)
+      if (err != null) {
+        return "", err
+      }
+    }
+    var req, err = updateRepositoryHttp.NewRequestWithContext(ctx, "GET", rawURL, null)
+    if (err != null) {
+      return "", err
+    }
+    var resp, errNext6 = this.client.Do(req)
+    err = errNext6
+    if (err != null) {
+      return "", error(`failed to download ${rawURL}`, err)
+    }
+    defer resp.Body.Close()
+    if (resp.StatusCode != updateRepositoryHttp.StatusOK) {
+      return "", error(`failed to download ${rawURL}: HTTP ${resp.StatusCode:d}`)
+    }
+    var data, errNext7 = updateRepositoryIo.ReadAll(updateRepositoryIo.LimitReader(resp.Body, (1<<20)+1))
+    err = errNext7
+    if (err != null) {
+      return "", err
+    }
+    if (len(data) > 1<<20) {
+      return "", error(`download from ${rawURL} exceeds the 1 MiB limit`)
+    }
+    return string(data), null
+  }
+
+  loadCache(): (*updateRepositoryEntity.UpdateInfo, error) {
+    var data, err = updateRepositoryOs.ReadFile(this.cache)
+    if (err != null) {
+      return null, err
+    }
+    var cached: CachedInfo
+    {
+      var err = updateRepositoryJson.Unmarshal(data, &cached)
+      if (err != null) {
+        return null, err
+      }
+    }
+    if (updateRepositoryTime.Since(cached.Timestamp) > cacheDuration) {
+      return null, error(`cache expired`)
+    }
+    return &cached.Info, null
+  }
+
+  saveCache(info: *updateRepositoryEntity.UpdateInfo) {
+    var cached = CachedInfo{
+      Info:      *info,
+      Timestamp: updateRepositoryTime.Now(),
+    }
+    var data, err = updateRepositoryJson.Marshal(cached)
+    if (err != null) {
+      return
+    }
+    _ = updateRepositoryOs.WriteFile(this.cache, data, 0o600) // cache is best effort
+  }
+}
+
+// pickAssetURLs returns the release asset built for this platform and
+// the release checksum file, when published. Asset names are exact
+// (tamk-<goos>-<goarch>[.exe], as the release workflow builds them):
+// falling back to "the first asset" could install a binary for the
+// wrong platform over a working one.
+func pickAssetURLs(release: *GithubRelease): (assetURL: string, checksumURL: string) {
+  var want = "tamk-" + updateRepositoryRuntime.GOOS + "-" + updateRepositoryRuntime.GOARCH
+  if (updateRepositoryRuntime.GOOS == "windows") {
+    want += ".exe"
+  }
+  for (var asset of release.Assets) {
+    switch (asset.Name) {
+      case want: {
+        assetURL = asset.BrowserDownloadURL
+      }
+      case "SHA256SUMS.txt": {
+        checksumURL = asset.BrowserDownloadURL
+      }
+    }
+  }
+  return assetURL, checksumURL
+}
+
+var criticalNotes = updateRepositoryRegexp.MustCompile(`(?i)\b(critical|security|urgent)\b`)
+
+// validateReleaseURL only accepts this project's own release assets
+// over HTTPS. Update metadata comes from the network; a tampered or
+// redirected response must not turn the updater into a downloader for
+// arbitrary executables.
+func validateReleaseURL(rawURL: string): error {
+  var u, err = updateRepositoryUrl.Parse(rawURL)
+  if (err != null || u.Scheme != "https" || u.Host != "github.com" ||
+  !updateRepositoryStrings.HasPrefix(u.Path, "/TheKingDevs/tamk/releases/download/")) {
+    return error(`refusing update URL ${quote(rawURL)}: only this project's GitHub release assets are accepted`)
+  }
+  return null
+}
+
+const maxUpdateBytes = 200 << 20
+
+// FetchText downloads a small text asset (the release checksum file)
+// under the same URL rules as the binary itself.
+interface CachedInfo {
+  Info: updateRepositoryEntity.UpdateInfo `json:"info"`
+  Timestamp: updateRepositoryTime.Time `json:"timestamp"`
+}
+
+// countingWriter reports real bytes through to the destination,
+// throttled so it can drive the loading spinner directly.
+interface CountingWriter {
+  w: updateRepositoryIo.Writer
+  total: int64
+  written: int64
+  report: func(written: int64, total: int64)
+  last: updateRepositoryTime.Time
+}
+
+func (c: *CountingWriter) Write(b: []byte): (int, error) {
+  var n, err = c.w.Write(b)
+  c.written += int64(n)
+  if (updateRepositoryTime.Since(c.last) >= 100*updateRepositoryTime.Millisecond) {
+    c.last = updateRepositoryTime.Now()
+    c.report(c.written, c.total)
+  }
+  return n, err
+}
+
+export { CheckForUpdates, DetectUpdateLevel, DownloadUpdate, FetchText, Write }
+
+// UpdateRepositoryAsContract returns the release-API update
+// repository as the contract callers depend on; see the
+// filesystem factories for why it exists.
+export func UpdateRepositoryAsContract(): *UpdateContract {
+  return new UpdateRepository()
+}

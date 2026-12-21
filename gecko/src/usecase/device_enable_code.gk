@@ -1,0 +1,554 @@
+package usecase
+
+
+
+
+import deviceEnableCodeContext from "context"
+import deviceEnableCodeErrors from "errors"
+import deviceEnableCodeStrings from "strings"
+import deviceEnableCodeTime from "time"
+import deviceEnableCodeLogger from "tamk/logger"
+import deviceEnableCodeReflect from "reflect"
+import deviceEnableCodeStrconv from "strconv"
+
+// Asking an already connected, trusted device to enable its
+// wireless pairing code (`adb mdns enable-code`, platform-tools
+// 37.0.4 and newer; that release was still a canary when this was
+// written, so most adb installs do not have it yet).
+//
+// What it is for: the phone is already reachable over a trusted
+// connection (USB, or Wi-Fi it paired with before) and the user
+// wants a pairing code without opening the pairing screen by hand
+// first — pairing this host over Wi-Fi while the cable is plugged
+// in, letting a second host pair, or re-enabling pairing after
+// wireless debugging restarted.
+//
+// What it is not: a first pairing. A host the phone does not trust
+// yet has no connection to ask through, so the first pairing still
+// starts on the phone's 'Pair device with pairing code' screen.
+// And enabling the code is all it does: the code itself appears on
+// the phone, tamk cannot read it, nothing is paired by this step,
+// and the pairing address and code still have to be typed in. The
+// UX says exactly that and never promises automatic pairing.
+//
+// Safety rules, because the raw command waits for a device
+// forever when none is connected:
+//
+//   - It only ever runs against a serial adb currently lists as
+//     ready. No ready device, no invocation.
+//   - Capability is probed first with `adb mdns check` (quick, no
+//     device needed): an adb built without mDNS answers that mDNS
+//     is not supported, and that is reported cleanly with the
+//     manual pairing screen as the fallback, never as a raw adb
+//     error. An adb with mDNS but without enable-code (older than
+//     37.0.4) is caught from the attempt itself the same way.
+//   - The attempt runs under a short timeout, so a device that
+//     stops answering cannot hang the command.
+//   - The raw output is never shown or logged, not even under
+//     -V/--verbose: if a future adb prints the pairing code, it
+//     must not land in a log. Only the outcome is reported.
+var (
+  // ErrEnablePairingCodeUnsupported marks an adb that cannot do
+  // this at all (no mDNS, or older than the command). Callers
+  // fall back to the manual pairing screen.
+  ErrEnablePairingCodeUnsupported = deviceEnableCodeErrors.New("enable pairing code unsupported")
+  // ErrEnablePairingCodeTimeout marks a device that did not
+  // answer in time. Callers fall back the same way.
+  ErrEnablePairingCodeTimeout = deviceEnableCodeErrors.New("enable pairing code timed out")
+  // ErrNoReadyDeviceForPairingCode marks "nothing trusted is
+  // connected to ask", the first-pairing case.
+  ErrNoReadyDeviceForPairingCode = deviceEnableCodeErrors.New("no ready device for pairing code")
+)
+
+// enablePairingCodeError carries one of the sentinels above for
+// errors.Is without appending the sentinel's own text to the
+// message the user reads.
+interface EnablePairingCodeError {
+  kindValue: error
+  msg: string
+}
+
+func (e: *EnablePairingCodeError) Error(): string {
+  return e.msg
+}
+
+func (e: *EnablePairingCodeError) Is(target: error): bool {
+  return target == e.kindValue
+}
+
+func (e: *EnablePairingCodeError) Unwrap(): error {
+  return e.kindValue
+}
+
+func enableCodeError(kind: error, format: string, args: ...any): error {
+  return &EnablePairingCodeError{kindValue: kind, msg: formatMessage(format, args...)}
+}
+
+// formatMessage renders the small verb set the pairing-code errors
+// and the ported test cases use (%s, %d, %q, %v, %+v, %#v, %x, %T
+// and %%), with width and zero padding. It exists because the
+// format string is a runtime value here, so template strings
+// cannot spell it; every other message in the package is a
+// template.
+func formatMessage(format: string, args: ...any): string {
+  var out: deviceEnableCodeStrings.Builder
+  var argIndex = 0
+  for (var i = 0; i < len(format); i++) {
+    if (format[i] != '%') {
+      out.WriteByte(format[i])
+      continue
+    }
+    if (i + 1 < len(format) && format[i+1] == '%') {
+      out.WriteByte('%')
+      i++
+      continue
+    }
+    var j = i + 1
+    var flags = ""
+    while (j < len(format) && deviceEnableCodeStrings.ContainsRune("#0+- ", rune(format[j]))) {
+      flags += string(format[j])
+      j++
+    }
+    var width = 0
+    while (j < len(format) && format[j] >= '0' && format[j] <= '9') {
+      width = width*10 + int(format[j]-'0')
+      j++
+    }
+    var precision = -1
+    if (j < len(format) && format[j] == '.') {
+      precision = 0
+      j++
+      while (j < len(format) && format[j] >= '0' && format[j] <= '9') {
+        precision = precision*10 + int(format[j]-'0')
+        j++
+      }
+    }
+    if (j >= len(format)) {
+      out.WriteString("%!(NOVERB)")
+      break
+    }
+    var verb = format[j]
+    i = j
+    if (argIndex >= len(args)) {
+      out.WriteString(`%!${string(verb)}(MISSING)`)
+      continue
+    }
+    var arg = args[argIndex]
+    argIndex++
+    var rendered = renderVerb(verb, flags, precision, arg)
+    if (len(rendered) < width) {
+      var padByte = byte(' ')
+      if (deviceEnableCodeStrings.Contains(flags, "0") && !deviceEnableCodeStrings.Contains(flags, "-")) {
+        padByte = '0'
+      }
+      var pad = deviceEnableCodeStrings.Repeat(string(padByte), width-len(rendered))
+      if (deviceEnableCodeStrings.Contains(flags, "-")) {
+        rendered += pad
+      } else if (padByte == '0' && len(rendered) > 0 && (rendered[0] == '-' || rendered[0] == '+')) {
+        rendered = rendered[:1] + pad + rendered[1:]
+      } else {
+        rendered = pad + rendered
+      }
+    }
+    out.WriteString(rendered)
+  }
+  if (argIndex < len(args)) {
+    out.WriteString("%!(EXTRA ")
+    for (var k = argIndex; k < len(args); k++) {
+      if (k > argIndex) {
+        out.WriteString(", ")
+      }
+      out.WriteString(renderVerb('v', "", -1, args[k]))
+    }
+    out.WriteString(")")
+  }
+  return out.String()
+}
+
+func renderVerb(verb: byte, flags: string, precision: int, arg: any): string {
+  switch (verb) {
+    case 's': {
+      var text, isString = arg.(string)
+      if (isString) {
+        if (precision >= 0 && len(text) > precision) {
+          text = text[:precision]
+        }
+        return text
+      }
+      var bytes, isBytes = arg.([]byte)
+      if (isBytes) {
+        return string(bytes)
+      }
+      var err, isError = arg.(error)
+      if (isError && err != null) {
+        return err.Error()
+      }
+      return print(string, arg)
+    }
+    case 'q': {
+      var text, isString = arg.(string)
+      if (isString) {
+        return quote(text)
+      }
+      var bytes, isBytes = arg.([]byte)
+      if (isBytes) {
+        return quote(string(bytes))
+      }
+      return quote(print(string, arg))
+    }
+    case 'd', 'x', 'X', 'o', 'b', 'c': {
+      var n, ok = integerValue(arg)
+      if (!ok) {
+        return print(string, arg)
+      }
+      var base = 10
+      if (verb == 'x' || verb == 'X') {
+        base = 16
+      } else if (verb == 'o') {
+        base = 8
+      } else if (verb == 'b') {
+        base = 2
+      }
+      if (verb == 'c') {
+        return string(rune(n))
+      }
+      var digits = deviceEnableCodeStrconv.FormatInt(n, base)
+      if (verb == 'X') {
+        digits = deviceEnableCodeStrings.ToUpper(digits)
+      }
+      if (deviceEnableCodeStrings.Contains(flags, "#") && base == 16 && n != 0) {
+        if (verb == 'X') {
+          digits = "0X" + digits
+        } else {
+          digits = "0x" + digits
+        }
+      }
+      if (deviceEnableCodeStrings.Contains(flags, "+") && n >= 0 && base == 10) {
+        digits = "+" + digits
+      }
+      return digits
+    }
+    case 'f', 'e', 'E', 'g', 'G': {
+      var f, ok = floatValue(arg)
+      if (!ok) {
+        return print(string, arg)
+      }
+      var prec = precision
+      if (prec < 0) {
+        prec = 6
+        if (verb == 'g' || verb == 'G') {
+          prec = -1
+        }
+      }
+      return deviceEnableCodeStrconv.FormatFloat(f, verb, prec, 64)
+    }
+    case 't': {
+      var b, isBool = arg.(bool)
+      if (isBool) {
+        return print(string, b)
+      }
+      return print(string, arg)
+    }
+    case 'T': {
+      if (arg == null) {
+        return "<nil>"
+      }
+      return deviceEnableCodeReflect.TypeOf(arg).String()
+    }
+    default {
+      // %v, %+v and %#v: the default rendering. Field names in
+      // %+v are a diagnostic nicety the messages here do not
+      // depend on.
+      if (arg == null) {
+        return "<nil>"
+      }
+      var err, isError = arg.(error)
+      if (isError) {
+        return err.Error()
+      }
+      return print(string, arg)
+    }
+  }
+}
+
+func integerValue(arg: any): (int64, bool) {
+  var i, isInt = arg.(int)
+  if (isInt) {
+    return int64(i), true
+  }
+  var i64, isInt64 = arg.(int64)
+  if (isInt64) {
+    return i64, true
+  }
+  var i32, isInt32 = arg.(int32)
+  if (isInt32) {
+    return int64(i32), true
+  }
+  var u, isUint = arg.(uint)
+  if (isUint) {
+    return int64(u), true
+  }
+  var u64, isUint64 = arg.(uint64)
+  if (isUint64) {
+    return int64(u64), true
+  }
+  var u32, isUint32 = arg.(uint32)
+  if (isUint32) {
+    return int64(u32), true
+  }
+  var b, isByte = arg.(byte)
+  if (isByte) {
+    return int64(b), true
+  }
+  var r, isRune = arg.(rune)
+  if (isRune) {
+    return int64(r), true
+  }
+  return 0, false
+}
+
+func floatValue(arg: any): (number, bool) {
+  var f, isFloat = arg.(number)
+  if (isFloat) {
+    return f, true
+  }
+  var f32, isFloat32 = arg.(float32)
+  if (isFloat32) {
+    return number(f32), true
+  }
+  var n, isInt = integerValue(arg)
+  if (isInt) {
+    return number(n), true
+  }
+  return 0, false
+}
+
+const (
+  defaultMDNSProbeTimeout   = 5 * deviceEnableCodeTime.Second
+  defaultEnableCodeTimeout  = 10 * deviceEnableCodeTime.Second
+  enableCodeManualFallback  = "Open 'Pair device with pairing code' on the phone instead (Settings > Developer options > Wireless debugging), or run 'tamk device --connect' for the guided flow"
+  enableCodeVersionHint     = "it needs platform-tools 37.0.4 or newer"
+  enableCodeUnsupportedText = "this adb cannot ask a connected device to enable its wireless pairing code (" + enableCodeVersionHint + "). " + enableCodeManualFallback
+)
+
+// ReadyTrustedDevice returns the one ready USB/Wi-Fi device a
+// pairing code could be asked from, when there is exactly one.
+// Emulators have no wireless pairing screen, so they never count.
+// Any doubt (no adb, listing failed, none or several ready) is
+// "no offer": the guided flow simply proceeds by hand.
+func (uc: *DeviceUseCase) ReadyTrustedDevice(ctx: deviceEnableCodeContext.Context): (DeviceInfo, bool) {
+  var adb = uc.findADB()
+  if (adb == "") {
+    return DeviceInfo{}, false
+  }
+  var devices, err = uc.listWithADB(ctx, adb)
+  if (err != null) {
+    return DeviceInfo{}, false
+  }
+  var ready = trustedReady(devices)
+  if (len(ready) != 1) {
+    return DeviceInfo{}, false
+  }
+  return uc.withRegistryID(ready[0]), true
+}
+
+func trustedReady(devices: []DeviceInfo): []DeviceInfo {
+  var ready: []DeviceInfo
+  for (var d of devices) {
+    if (d.Ready() && d.Kind != MethodEmulator) {
+      ready = append(ready, d)
+    }
+  }
+  return ready
+}
+
+func (uc: *DeviceUseCase) withRegistryID(dev: DeviceInfo): DeviceInfo {
+  {
+    var entry = uc.loadRegistry().bySerial(dev.Serial)
+    if (entry != null) {
+      dev.ID = entry.ID
+      dev.Known = true
+    }
+  }
+  return dev
+}
+
+// EnablePairingCode asks a ready, trusted device to enable its
+// wireless pairing code. Target is a known id, a serial or a
+// connected Wi-Fi address; empty means "the one ready device".
+// It returns the device that was asked. Success means only that
+// the phone was asked to show a code: pairing still needs the
+// pairing address and the code read from the phone.
+func (uc: *DeviceUseCase) EnablePairingCode(ctx: deviceEnableCodeContext.Context, target: string): (DeviceInfo, error) {
+  {
+    var err = uc.CheckMethod(MethodWiFi, PurposeConnect)
+    if (err != null) {
+      return DeviceInfo{}, err
+    }
+  }
+  target = deviceEnableCodeStrings.TrimSpace(target)
+  if (target != "") {
+    var serial, _, err = uc.resolveTarget(target)
+    if (err != null) {
+      return DeviceInfo{}, err
+    }
+    target = serial
+    if (!validSerial(target)) {
+      return DeviceInfo{}, error(`invalid device ${quote(target)}: use an id or serial from 'tamk device --list'`)
+    }
+  }
+  var adb, err = uc.requireADB()
+  if (err != null) {
+    return DeviceInfo{}, err
+  }
+  // Capability first: an adb without mDNS says so immediately,
+  // with no device involved, and the manual screen is the
+  // fallback. Any other probe outcome (including a probe
+  // timeout) proves nothing either way, so the attempt itself
+  // decides below.
+  if (uc.mdnsUnsupported(ctx, adb)) {
+    return DeviceInfo{}, enableCodeError(ErrEnablePairingCodeUnsupported, "%s", enableCodeUnsupportedText)
+  }
+  var devices, errNext1 = uc.listWithADB(ctx, adb)
+  err = errNext1
+  if (err != null) {
+    return DeviceInfo{}, err
+  }
+  var dev, errNext2 = pickTrustedDevice(devices, target)
+  err = errNext2
+  if (err != null) {
+    return DeviceInfo{}, err
+  }
+  dev = uc.withRegistryID(dev)
+  var timeout = uc.enableCodeTimeout
+  if (timeout <= 0) {
+    timeout = defaultEnableCodeTimeout
+  }
+  var attemptCtx, cancel = deviceEnableCodeContext.WithTimeout(ctx, timeout)
+  var out, runErr = uc.runADB(attemptCtx, adb, "", "-s", dev.Serial, "mdns", "enable-code")
+  var attemptErr = attemptCtx.Err()
+  cancel()
+  if (deviceEnableCodeLogger.Verbose()) {
+    // Outcome only, never the raw output: it could carry the
+    // pairing code one day, and codes are never logged.
+    deviceEnableCodeLogger.Debug(`adb -s ${dev.Serial} mdns enable-code -> err=${runErr}`)
+  }
+  switch () {
+    case attemptErr != null && ctx.Err() == null: {
+      return DeviceInfo{}, enableCodeError(ErrEnablePairingCodeTimeout, "asking %s to enable its wireless pairing code did not answer within %s, so nothing was enabled. Check the connection ('tamk device --list' shows the real state), or skip the shortcut: %s",
+        dev.Serial, timeout.Round(deviceEnableCodeTime.Second), enableCodeManualFallback)
+    }
+    case ctx.Err() != null: {
+      return DeviceInfo{}, error(`asking ${dev.Serial} to enable its wireless pairing code was canceled; nothing was enabled`)
+    }
+    case mdnsUnsupportedOutput(out): {
+      return DeviceInfo{}, enableCodeError(ErrEnablePairingCodeUnsupported, "%s", enableCodeUnsupportedText)
+    }
+    case runErr != null || enableCodeFailedOutput(out): {
+      return DeviceInfo{}, error(`could not ask ${dev.Serial} to enable its wireless pairing code: the device may have dropped, or wireless debugging is off on the phone. Check 'tamk device --list' and the phone, or skip the shortcut: ${enableCodeManualFallback}`)
+    }
+    default {
+      return dev, null
+    }
+  }
+}
+
+// mdnsUnsupported probes `adb mdns check` under a short timeout
+// and reports only the explicit "mDNS is not supported" answer.
+// Everything else is inconclusive and returns false.
+func (uc: *DeviceUseCase) mdnsUnsupported(ctx: deviceEnableCodeContext.Context, adb: string): bool {
+  var timeout = uc.mdnsProbeTimeout
+  if (timeout <= 0) {
+    timeout = defaultMDNSProbeTimeout
+  }
+  var probeCtx, cancel = deviceEnableCodeContext.WithTimeout(ctx, timeout)
+  var out, _ = uc.runADB(probeCtx, adb, "", "mdns", "check")
+  cancel()
+  if (deviceEnableCodeLogger.Verbose()) {
+    deviceEnableCodeLogger.Debug(`adb mdns check -> unsupported=${mdnsUnsupportedOutput(out)}`)
+  }
+  return mdnsUnsupportedOutput(out)
+}
+
+// mdnsUnsupportedOutput recognizes an adb that cannot do this:
+// built without mDNS, or with mDNS but older than enable-code
+// (unknown subcommand / usage). The raw text is only matched,
+// never shown to the user.
+func mdnsUnsupportedOutput(out: string): bool {
+  var lower = deviceEnableCodeStrings.ToLower(out)
+  for (var marker of []string{
+    "mdns is not supported",
+    "not supported by this version of adb",
+    "unknown command",
+    "unknown mdns",
+    "unrecognized command",
+    "invalid command",
+  }) {
+    if (deviceEnableCodeStrings.Contains(lower, marker)) {
+      return true
+    }
+  }
+  // An adb that knows mdns but not enable-code prints the mdns
+  // usage. Require both words so an unrelated usage text (or a
+  // success line mentioning the command) is not misread.
+  return deviceEnableCodeStrings.Contains(lower, "usage") && deviceEnableCodeStrings.Contains(lower, "mdns")
+}
+
+// enableCodeFailedOutput catches an adb that reports failure in
+// its output while still exiting zero, the way `adb connect`
+// does. Success output is not assumed to have any particular
+// shape; only failure words are matched.
+func enableCodeFailedOutput(out: string): bool {
+  var lower = deviceEnableCodeStrings.ToLower(out)
+  for (var marker of []string{
+    "error", "failed", "failure", "waiting for device",
+    "device offline", "device not found", "unauthorized",
+  }) {
+    if (deviceEnableCodeStrings.Contains(lower, marker)) {
+      return true
+    }
+  }
+  return false
+}
+
+// pickTrustedDevice selects the ready device to ask, refusing —
+// before adb is ever invoked with enable-code — when there is
+// none, when the named one is not ready, or when several are
+// ready and none was named.
+func pickTrustedDevice(devices: []DeviceInfo, target: string): (DeviceInfo, error) {
+  if (target != "") {
+    for (var d of devices) {
+      if (d.Serial != target) {
+        continue
+      }
+      if (d.Kind == MethodEmulator) {
+        return DeviceInfo{}, error(`${target} is an emulator: it has no wireless pairing screen to enable a code on. Ask a connected phone instead ('tamk device pair --from-connected <id>', ids from 'tamk device --list'), or pair by hand: ${enableCodeManualFallback}`)
+      }
+      if (!d.Ready()) {
+        return DeviceInfo{}, error(`${target} is connected but ${d.State}: ${d.StateHint()}. A pairing code can only be asked from a ready device; fix that first, or pair by hand: ${enableCodeManualFallback}`)
+      }
+      return d, null
+    }
+    return DeviceInfo{}, enableCodeError(ErrNoReadyDeviceForPairingCode, "%s is not connected now, so there is no trusted connection to ask for a pairing code through. Connect it first ('tamk device --connect <host:port>' for Wi-Fi, 'tamk device --connect --method usb' for a cable), or pair by hand: %s",
+      target, enableCodeManualFallback)
+  }
+  var ready = trustedReady(devices)
+  switch (len(ready)) {
+    case 1: {
+      return ready[0], null
+    }
+    case 0: {
+      var seen = ""
+      if (len(devices) > 0) {
+        seen = ` adb sees ${deviceListText(devices)}, none of them a ready phone.`
+      }
+      return DeviceInfo{}, enableCodeError(ErrNoReadyDeviceForPairingCode, "no ready device is connected, so there is no trusted connection to ask for a pairing code through.%s This shortcut cannot do a first pairing: connect the phone by USB or pair it once by hand first. %s",
+        seen, enableCodeManualFallback)
+    }
+    default {
+      return DeviceInfo{}, error(`more than one ready device is connected (${deviceListText(ready)}); name the one to ask: 'tamk device pair --from-connected <id or serial>' (ids from 'tamk device --list')`)
+    }
+  }
+}
+
+export { Error, Is, Unwrap, ReadyTrustedDevice, EnablePairingCode }

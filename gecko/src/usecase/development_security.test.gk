@@ -1,0 +1,157 @@
+package usecase
+
+
+
+
+import developmentSecurityTestHttp from "net/http"
+import developmentSecurityTestHttptest from "net/http/httptest"
+import developmentSecurityTestOs from "os"
+import developmentSecurityTestFilepath from "path/filepath"
+import developmentSecurityTestStrings from "strings"
+import developmentSecurityTestEntity from "tamk/entity"
+import developmentSecurityTestDevserver from "tamk/devserver"
+
+func devUCWithAssets(t: *TestT): (*DevModeUseCase, string) {
+  t.Helper()
+  var assets = t.TempDir()
+  {
+    var err = developmentSecurityTestOs.WriteFile(developmentSecurityTestFilepath.Join(assets, "index.html"), []byte("<html><body>hi</body></html>"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var uc = &DevModeUseCase{
+    currentProject:   &developmentSecurityTestEntity.Project{Type: developmentSecurityTestEntity.ProjectTypeWebApp, WebMode: developmentSecurityTestEntity.WebContentInternal},
+    assetsDir: assets,
+    hmr:       developmentSecurityTestDevserver.NewHMRServer(assets),
+    hmrPort:   8765,
+  }
+  return uc, assets
+}
+
+// DNS rebinding: a site whose hostname resolves to 127.0.0.1 sends
+// that hostname as Host and must be refused; loopback names pass.
+func TestDevServerRejectsNonLoopbackHost() {
+  var t = newTestT()
+  defer t.finish()
+  var uc, _ = devUCWithAssets(t)
+  var handler = uc.devHandler()
+  for (var host, want of map[string]int{
+    "127.0.0.1:8765":  developmentSecurityTestHttp.StatusOK,
+    "localhost:8765":  developmentSecurityTestHttp.StatusOK,
+    "[::1]:8765":      developmentSecurityTestHttp.StatusOK,
+    "evil.example":    developmentSecurityTestHttp.StatusForbidden,
+    "evil.example:80": developmentSecurityTestHttp.StatusForbidden,
+    "192.168.0.10":    developmentSecurityTestHttp.StatusForbidden,
+  }) {
+    var req = developmentSecurityTestHttptest.NewRequest(developmentSecurityTestHttp.MethodGet, "http://"+host+"/", null)
+    req.Host = host
+    var rec = developmentSecurityTestHttptest.NewRecorder()
+    handler.ServeHTTP(rec, req)
+    if (rec.Code != want) {
+      t.Errorf("Host %q = %d, want %d", host, rec.Code, want)
+    }
+  }
+}
+
+// A symlink inside assets pointing outside must not be served.
+func TestDevServerDoesNotServeSymlinkOutsideAssets() {
+  var t = newTestT()
+  defer t.finish()
+  var uc, assets = devUCWithAssets(t)
+  var outside = developmentSecurityTestFilepath.Join(t.TempDir(), "secret.txt")
+  {
+    var err = developmentSecurityTestOs.WriteFile(outside, []byte("secret"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = developmentSecurityTestOs.Symlink(outside, developmentSecurityTestFilepath.Join(assets, "leak.txt"))
+    if (err != null) {
+      t.Skipf("symlinks unavailable: %v", err)
+    }
+  }
+  var req = developmentSecurityTestHttptest.NewRequest(developmentSecurityTestHttp.MethodGet, "http://127.0.0.1/leak.txt", null)
+  var rec = developmentSecurityTestHttptest.NewRecorder()
+  uc.devHandler().ServeHTTP(rec, req)
+  if (rec.Code != developmentSecurityTestHttp.StatusNotFound || developmentSecurityTestStrings.Contains(rec.Body.String(), "secret")) {
+    t.Errorf("symlink escape served: %d %q", rec.Code, rec.Body.String())
+  }
+}
+
+// Edits made to index.html during the session survive Stop: only
+// the bridge is stripped. An untouched file restores the backup.
+func TestDevBridgeRestorePreservesSessionEdits() {
+  var t = newTestT()
+  defer t.finish()
+  var uc, assets = devUCWithAssets(t)
+  var index = developmentSecurityTestFilepath.Join(assets, "index.html")
+  {
+    var err = uc.injectDevBridge()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var injected, _ = developmentSecurityTestOs.ReadFile(index)
+  if (!developmentSecurityTestStrings.Contains(string(injected), "tamk-hmr-bridge")) {
+    t.Fatal("bridge not injected")
+  }
+  var edited = developmentSecurityTestStrings.Replace(string(injected), "hi", "edited during session", 1)
+  {
+    var err = developmentSecurityTestOs.WriteFile(index, []byte(edited), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  uc.restoreBackup()
+  var got, _ = developmentSecurityTestOs.ReadFile(index)
+  if (!developmentSecurityTestStrings.Contains(string(got), "edited during session")) {
+    t.Errorf("session edit lost on restore: %q", got)
+  }
+  if (developmentSecurityTestStrings.Contains(string(got), "tamk-hmr-bridge")) {
+    t.Errorf("bridge left behind: %q", got)
+  }
+  {
+    var _, err = developmentSecurityTestOs.Stat(index + ".tamk_backup")
+    if (!developmentSecurityTestOs.IsNotExist(err)) {
+      t.Errorf("backup left behind: %v", err)
+    }
+    // Untouched: exact pre-session content comes back.
+  }
+  var uc2, assets2 = devUCWithAssets(t)
+  var index2 = developmentSecurityTestFilepath.Join(assets2, "index.html")
+  {
+    var err = uc2.injectDevBridge()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  uc2.restoreBackup()
+  var got2, _ = developmentSecurityTestOs.ReadFile(index2)
+  if (string(got2) != "<html><body>hi</body></html>") {
+    t.Errorf("untouched restore = %q", got2)
+  }
+}
+
+// --no-ws: websocket upgrades are refused with the reason, plain
+// HTTP preview still serves.
+func TestDevNoWebSocketRefusesUpgrade() {
+  var t = newTestT()
+  defer t.finish()
+  var uc, _ = devUCWithAssets(t)
+  uc.SetNoWebSocket(true)
+  var req = developmentSecurityTestHttptest.NewRequest(developmentSecurityTestHttp.MethodGet, "http://127.0.0.1/", null)
+  req.Header.Set("Upgrade", "websocket")
+  var rec = developmentSecurityTestHttptest.NewRecorder()
+  uc.devHandler().ServeHTTP(rec, req)
+  if (rec.Code != developmentSecurityTestHttp.StatusUpgradeRequired || !developmentSecurityTestStrings.Contains(rec.Body.String(), "--no-ws")) {
+    t.Errorf("upgrade in --no-ws = %d %q", rec.Code, rec.Body.String())
+  }
+  req = developmentSecurityTestHttptest.NewRequest(developmentSecurityTestHttp.MethodGet, "http://127.0.0.1/", null)
+  rec = developmentSecurityTestHttptest.NewRecorder()
+  uc.devHandler().ServeHTTP(rec, req)
+  if (rec.Code != developmentSecurityTestHttp.StatusOK) {
+    t.Errorf("plain preview in --no-ws = %d", rec.Code)
+  }
+}

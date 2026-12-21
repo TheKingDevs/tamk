@@ -1,0 +1,275 @@
+package usecase
+
+
+
+
+import installTestContext from "context"
+import installTestIo from "io"
+import installTestHttp from "net/http"
+import installTestUrl from "net/url"
+import installTestOs from "os"
+import installTestFilepath from "path/filepath"
+import installTestStrings from "strings"
+import installTestTime from "time"
+
+func TestInstallServe_RequiresToken() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var apk = installTestFilepath.Join(dir, "app-release.apk")
+  {
+    var err = installTestOs.WriteFile(apk, []byte("fake-apk"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var ctx, cancel = installTestContext.WithCancel(installTestContext.Background())
+  defer cancel()
+  var out, err = NewInstallUseCase(null).Serve(ctx, dir, 0)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var parsed, errNext1 = installTestUrl.Parse(out.URL)
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var token = parsed.Query().Get("t")
+  if (token == "") {
+    t.Fatal("install URL carries no token")
+  }
+  var base = `http://127.0.0.1:${out.Port:d}`
+  var client = &installTestHttp.Client{Timeout: 5 * installTestTime.Second}
+  var resp, errNext2 = client.Get(base + "/")
+  err = errNext2
+  if (err != null) {
+    t.Fatal(err)
+  }
+  resp.Body.Close()
+  if (resp.StatusCode != installTestHttp.StatusForbidden) {
+    t.Errorf("page without token = %d, want 403", resp.StatusCode)
+  }
+  resp, err = client.Get(base + "/app-release.apk")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  resp.Body.Close()
+  if (resp.StatusCode != installTestHttp.StatusForbidden) {
+    t.Errorf("download without token = %d, want 403", resp.StatusCode)
+  }
+  resp, err = client.Get(base + "/app-release.apk?t=" + token)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  defer resp.Body.Close()
+  var body, _ = installTestIo.ReadAll(resp.Body)
+  if (resp.StatusCode != installTestHttp.StatusOK || string(body) != "fake-apk") {
+    t.Errorf("download with token = %d %q, want 200 fake-apk", resp.StatusCode, body)
+  }
+}
+
+// startInstallServer serves dir with a fake APK and returns the base
+// URL and session token.
+func startInstallServer(t: *TestT, dir: string): (string, string) {
+  t.Helper()
+  var ctx, cancel = installTestContext.WithCancel(installTestContext.Background())
+  t.Cleanup(cancel)
+  var out, err = NewInstallUseCase(null).Serve(ctx, dir, 0)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var parsed, errNext3 = installTestUrl.Parse(out.URL)
+  err = errNext3
+  if (err != null) {
+    t.Fatal(err)
+  }
+  return `http://127.0.0.1:${out.Port:d}`, parsed.Query().Get("t")
+}
+
+func getInstall(t: *TestT, url: string): (*installTestHttp.Response, string) {
+  t.Helper()
+  var client = &installTestHttp.Client{Timeout: 5 * installTestTime.Second}
+  var resp, err = client.Get(url)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  defer resp.Body.Close()
+  var body, errNext4 = installTestIo.ReadAll(resp.Body)
+  err = errNext4
+  if (err != null) {
+    t.Fatal(err)
+  }
+  return resp, string(body)
+}
+
+func TestInstallPage_ServedWithHeadersAndData() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var apkBytes = []byte("fake-apk-bytes")
+  {
+    var err = installTestOs.WriteFile(installTestFilepath.Join(dir, "MeuApp-release.apk"), apkBytes, 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var config = `{"name":"MeuApp","version":"1.2.3"}`
+  {
+    var err = installTestOs.WriteFile(installTestFilepath.Join(dir, "tamk.config"), []byte(config), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var base, token = startInstallServer(t, dir)
+  var resp, body = getInstall(t, base+"/?t="+token)
+  if (resp.StatusCode != installTestHttp.StatusOK) {
+    t.Fatalf("page = %d, want 200", resp.StatusCode)
+  }
+  {
+    var ct = resp.Header.Get("Content-Type")
+    if (ct != "text/html; charset=utf-8") {
+      t.Errorf("page Content-Type = %q", ct)
+    }
+  }
+  for (var header, want of map[string]string{
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control":          "no-store",
+    "Referrer-Policy":        "no-referrer",
+    "X-Frame-Options":        "DENY",
+  }) {
+    {
+      var got = resp.Header.Get(header)
+      if (got != want) {
+        t.Errorf("%s = %q, want %q", header, got, want)
+      }
+    }
+  }
+  var csp = resp.Header.Get("Content-Security-Policy")
+  for (var directive of []string{"default-src 'none'", "style-src 'self'", "script-src 'self'", "frame-ancestors 'none'"}) {
+    if (!installTestStrings.Contains(csp, directive)) {
+      t.Errorf("CSP %q missing %q", csp, directive)
+    }
+  }
+  // Placeholders substituted: name, version, size, file, download.
+  for (var want of []string{"MeuApp", "1.2.3", "14 B", "MeuApp-release.apk", "/MeuApp-release.apk?t=" + token, "/assets/install.css?t=" + token, "/assets/install.js?t=" + token}) {
+    if (!installTestStrings.Contains(body, want)) {
+      t.Errorf("page missing %q", want)
+    }
+  }
+  if (installTestStrings.Contains(body, "{{")) {
+    t.Error("page leaks an unsubstituted template placeholder")
+  }
+  // No internal path and no external network reference.
+  if (installTestStrings.Contains(body, dir)) {
+    t.Error("page leaks the project directory path")
+  }
+  // The favicon's SVG xmlns is a namespace name, not a fetch; what
+  // must never appear is an external src/href.
+  for (var external of []string{`src="http`, `href="http`, `src="//`, `href="//`}) {
+    if (installTestStrings.Contains(body, external)) {
+      t.Errorf("page references external network %q", external)
+    }
+  }
+  // Assets are token-gated too, with their own content types.
+  for (var path, wantCT of map[string]string{
+    "/assets/install.css": "text/css; charset=utf-8",
+    "/assets/install.js":  "text/javascript; charset=utf-8",
+  }) {
+    var resp, _ = getInstall(t, base+path)
+    if (resp.StatusCode != installTestHttp.StatusForbidden) {
+      t.Errorf("%s without token = %d, want 403", path, resp.StatusCode)
+    }
+    var respNext5, asset = getInstall(t, base+path+"?t="+token)
+    resp = respNext5
+    if (resp.StatusCode != installTestHttp.StatusOK) {
+      t.Errorf("%s with token = %d, want 200", path, resp.StatusCode)
+    }
+    {
+      var ct = resp.Header.Get("Content-Type")
+      if (ct != wantCT) {
+        t.Errorf("%s Content-Type = %q, want %q", path, ct, wantCT)
+      }
+    }
+    if (resp.Header.Get("X-Content-Type-Options") != "nosniff") {
+      t.Errorf("%s missing nosniff", path)
+    }
+    if (installTestStrings.Contains(asset, "url(") || installTestStrings.Contains(asset, "@import") || installTestStrings.Contains(asset, "fetch(")) {
+      t.Errorf("%s references external network", path)
+    }
+  }
+  // Download is byte-identical and locked down.
+  var respNext6, downloaded = getInstall(t, base+"/MeuApp-release.apk?t="+token)
+  resp = respNext6
+  if (resp.StatusCode != installTestHttp.StatusOK || downloaded != string(apkBytes)) {
+    t.Errorf("download = %d %q, want the exact APK bytes", resp.StatusCode, downloaded)
+  }
+  {
+    var ct = resp.Header.Get("Content-Type")
+    if (ct != "application/vnd.android.package-archive") {
+      t.Errorf("download Content-Type = %q", ct)
+    }
+  }
+  if (resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("X-Content-Type-Options") != "nosniff") {
+    t.Error("download missing no-store/nosniff")
+  }
+  // Unknown paths 404 even with the token; writes are refused.
+  resp, _ = getInstall(t, base+"/tamk.config?t="+token)
+  if (resp.StatusCode != installTestHttp.StatusNotFound) {
+    t.Errorf("config path = %d, want 404", resp.StatusCode)
+  }
+  var client = &installTestHttp.Client{Timeout: 5 * installTestTime.Second}
+  var postResp, err = client.Post(base+"/?t="+token, "text/plain", installTestStrings.NewReader("x"))
+  if (err != null) {
+    t.Fatal(err)
+  }
+  postResp.Body.Close()
+  if (postResp.StatusCode != installTestHttp.StatusMethodNotAllowed) {
+    t.Errorf("POST page = %d, want 405", postResp.StatusCode)
+  }
+}
+
+func TestInstallPageData_FallbackWithoutConfig() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var apk = installTestFilepath.Join(dir, "Notas-dev.apk")
+  {
+    var err = installTestOs.WriteFile(apk, make([]byte, 1536), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var page = installPageData(dir, apk, "Notas-dev.apk", "tok")
+  if (page.AppName != "Notas" || page.Version != "" || page.Size != "1,5 KB") {
+    t.Errorf("fallback page = %+v, want Notas, no version, 1,5 KB", page)
+  }
+  // A hostile config cannot inject markup or a fake version: the
+  // name/version validators reject it and the fallback stands.
+  var hostile = `{"name":"<script>alert(1)</script>","version":"not-a-version"}`
+  {
+    var err = installTestOs.WriteFile(installTestFilepath.Join(dir, "tamk.config"), []byte(hostile), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  page = installPageData(dir, apk, "Notas-dev.apk", "tok")
+  if (page.AppName != "Notas" || page.Version != "") {
+    t.Errorf("hostile config page = %+v, want fallback", page)
+  }
+}
+
+func TestFormatInstallSize() {
+  var t = newTestT()
+  defer t.finish()
+  for (var size, want of map[int64]string{
+    0: "0 B", 812: "812 B", 1024: "1 KB", 962560: "940 KB",
+    13002342: "12,4 MB", 1610612736: "1,5 GB",
+  }) {
+    {
+      var got = formatInstallSize(size)
+      if (got != want) {
+        t.Errorf("formatInstallSize(%d) = %q, want %q", size, got, want)
+      }
+    }
+  }
+}

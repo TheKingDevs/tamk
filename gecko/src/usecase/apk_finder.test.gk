@@ -1,0 +1,64 @@
+package usecase
+
+
+
+
+import apkFinderTestOs from "os"
+import apkFinderTestFilepath from "path/filepath"
+
+func TestFindAPKInDir_ReleaseAPK() {
+  var t = newTestT()
+  defer t.finish()
+  var tmpDir = t.TempDir()
+  var apk = apkFinderTestFilepath.Join(tmpDir, "myapp-1.0.0-release.apk")
+  apkFinderTestOs.WriteFile(apk, []byte("fake"), 0o644)
+  var got, err = FindAPKInDir(tmpDir)
+  if (err != null) {
+    t.Fatalf("FindAPKInDir() error = %v", err)
+  }
+  if (got != apk) {
+    t.Errorf("FindAPKInDir() = %q, want %q", got, apk)
+  }
+}
+
+func TestFindAPKInDir_DevAPK() {
+  var t = newTestT()
+  defer t.finish()
+  var tmpDir = t.TempDir()
+  var apk = apkFinderTestFilepath.Join(tmpDir, "myapp-1.0.0-dev.apk")
+  apkFinderTestOs.WriteFile(apk, []byte("fake"), 0o644)
+  var got, err = FindAPKInDir(tmpDir)
+  if (err != null) {
+    t.Fatalf("FindAPKInDir() error = %v", err)
+  }
+  if (got != apk) {
+    t.Errorf("FindAPKInDir() = %q, want %q", got, apk)
+  }
+}
+
+func TestFindAPKInDir_PrefersRelease() {
+  var t = newTestT()
+  defer t.finish()
+  var tmpDir = t.TempDir()
+  var release = apkFinderTestFilepath.Join(tmpDir, "app-1.0.0-release.apk")
+  var dev = apkFinderTestFilepath.Join(tmpDir, "app-1.0.0-dev.apk")
+  apkFinderTestOs.WriteFile(release, []byte("release"), 0o644)
+  apkFinderTestOs.WriteFile(dev, []byte("dev"), 0o644)
+  var got, err = FindAPKInDir(tmpDir)
+  if (err != null) {
+    t.Fatalf("FindAPKInDir() error = %v", err)
+  }
+  if (got != release) {
+    t.Errorf("FindAPKInDir() = %q, want %q (should prefer release)", got, release)
+  }
+}
+
+func TestFindAPKInDir_NotFound() {
+  var t = newTestT()
+  defer t.finish()
+  var tmpDir = t.TempDir()
+  var _, err = FindAPKInDir(tmpDir)
+  if (err == null) {
+    t.Error("FindAPKInDir() should return error when no APK found")
+  }
+}

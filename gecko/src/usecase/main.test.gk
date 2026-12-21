@@ -1,0 +1,45 @@
+package usecase
+
+
+
+
+import mainTestBytes from "bytes"
+import mainTestSlog from "log/slog"
+import mainTestOs from "os"
+import mainTestLogger from "tamk/logger"
+
+// captureLog redirects the structured log into a buffer at the
+// given verbosity, restoring the normal stream afterwards. The
+// logger package deliberately exports no output setter; tests
+// capture through slog, which is what the logger writes through.
+func captureLog(t: *TestT, verbose: bool): *mainTestBytes.Buffer {
+  t.Helper()
+  var buf: mainTestBytes.Buffer
+  mainTestLogger.Init(verbose)
+  var level = mainTestSlog.LevelInfo
+  if (verbose) {
+    level = mainTestSlog.LevelDebug
+  }
+  mainTestSlog.SetDefault(mainTestSlog.New(mainTestSlog.NewTextHandler(&buf, &mainTestSlog.HandlerOptions{Level: level})))
+  t.Cleanup(func() { mainTestLogger.Init(false) })
+  return &buf
+}
+
+// init points TAMK_HOME at an empty temporary directory for the
+// whole package, the role TestMain plays in the Go suite. It used
+// to point at the repository root, which made every test pass only
+// because templates and the library catalog were read from the
+// checkout; that masked the installed binary failing when it was
+// copied somewhere on its own. Templates and the catalog are
+// embedded now, and the suite must keep proving it from an empty
+// state directory.
+func init() {
+  var home, err = mainTestOs.MkdirTemp("", "tamk-usecase-home-*")
+  if (err != null) {
+    panic(err)
+  }
+  var setErr = mainTestOs.Setenv("TAMK_HOME", home)
+  if (setErr != null) {
+    panic(setErr)
+  }
+}

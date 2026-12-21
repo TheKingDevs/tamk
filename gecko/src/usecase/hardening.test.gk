@@ -1,0 +1,1017 @@
+package usecase
+
+
+
+
+import hardeningTestZip from "archive/zip"
+import hardeningTestOs from "os"
+import hardeningTestFilepath from "path/filepath"
+import hardeningTestStrings from "strings"
+
+func TestReleaseKeepRules() {
+  var t = newTestT()
+  defer t.finish()
+  var rules = releaseKeepRules("com.example.app", "/scratch/dict.txt", "/map/seeds.txt", "/map/usage.txt")
+  for (var want of []string{
+    "-keep,allowobfuscation class * extends android.app.Activity { <init>(); }",
+    "-keep,allowobfuscation class * extends android.content.ContentProvider { <init>(); }",
+    "@android.webkit.JavascriptInterface",
+    "-repackageclasses o",
+    "-allowaccessmodification",
+    "-overloadaggressively",
+    "-obfuscationdictionary /scratch/dict.txt",
+    "-classobfuscationdictionary /scratch/dict.txt",
+    "-printseeds /map/seeds.txt",
+    "-printusage /map/usage.txt",
+    "-keep class " + guardProviderClass("com.example.app") + " { <init>(); public *; protected *; }",
+    "-keep class " + guardApplicationClass("com.example.app") + " { <init>(); public *; protected *; }",
+    "-keep class " + guardFactoryClass("com.example.app") + " { <init>(); public *; protected *; }",
+    "android.util.Log",
+  }) {
+    if (!hardeningTestStrings.Contains(rules, want)) {
+      t.Errorf("release rules missing %q", want)
+    }
+  }
+  // Debug metadata must not be kept, and entry points must not keep
+  // all members (that would leave readable method names everywhere).
+  for (var banned of []string{
+    "SourceFile,LineNumberTable",
+    "-keepattributes SourceFile",
+    "extends android.app.Activity { *; }",
+    "GuardianBridge",
+    "TamkGuard",
+    "tamk.guard",
+  }) {
+    if (hardeningTestStrings.Contains(rules, banned)) {
+      t.Errorf("release rules must not contain %q", banned)
+    }
+  }
+}
+
+func TestObfuscationDictionary() {
+  var t = newTestT()
+  defer t.finish()
+  var dict = obfuscationDictionary()
+  var names = hardeningTestStrings.Fields(dict)
+  if (len(names) < 10000) {
+    t.Fatalf("dictionary too small: %d names", len(names))
+  }
+  var seen = map[string]bool{}
+  for (var name of names) {
+    if (seen[name]) {
+      t.Fatalf("duplicate dictionary name %q", name)
+    }
+    seen[name] = true
+    if (name[0] >= '0' && name[0] <= '9') {
+      t.Fatalf("dictionary name %q starts with a digit", name)
+    }
+    for (var r of name) {
+      if (!hardeningTestStrings.ContainsRune("lI1O0", r)) {
+        t.Fatalf("dictionary name %q has readable character %q", name, r)
+      }
+    }
+  }
+  if (dict != obfuscationDictionary()) {
+    t.Error("dictionary must be deterministic")
+  }
+}
+
+func manifestTree(t: *TestT, xml: string): *ManifestNode {
+  t.Helper()
+  var root, err = parseManifest([]byte(xml))
+  if (err != null) {
+    t.Fatal(err)
+  }
+  return root
+}
+
+const testManifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <application android:label="App" android:debuggable="true" android:allowBackup="true">
+        <activity android:name=".MainActivity" android:exported="true" />
+    </application>
+</manifest>`
+
+func TestHardenManifestRelease() {
+  var t = newTestT()
+  defer t.finish()
+  var root = manifestTree(t, testManifest)
+  var inject, warnings, _ = hardenManifest(root, "com.example.app", false)
+  var app = root.child("application")
+  if (app == null) {
+    t.Fatal("manifest has no application element")
+    return
+  }
+  for (var attr, want of map[string]string{
+    "android:debuggable":            "false",
+    "android:allowBackup":           "false",
+    "android:usesCleartextTraffic":  "false",
+    "android:extractNativeLibs":     "false",
+    "android:networkSecurityConfig": "@xml/" + networkSecurityConfigName,
+    "android:fullBackupContent":     "@xml/" + backupRulesName,
+    "android:dataExtractionRules":   "@xml/" + dataExtractionRulesName,
+  }) {
+    {
+      var got = app.attr(attr)
+      if (got != want) {
+        t.Errorf("%s = %q, want %q", attr, got, want)
+      }
+    }
+  }
+  if (len(inject) != 3) {
+    t.Errorf("injected resources = %v, want network+backup+extraction", inject)
+  }
+  if (len(warnings) != 2) {
+    t.Errorf("warnings = %v, want debuggable+allowBackup overrides", warnings)
+  }
+  // Guard provider declared first, not exported.
+  var provider = app.Children[0]
+  if (provider.Name != "provider" || provider.attr("android:name") != guardProviderClass("com.example.app")) {
+    t.Fatalf("first application child = %s %s, want guard provider", provider.Name, provider.attr("android:name"))
+  }
+  if (provider.attr("android:exported") != "false" || provider.attr("android:authorities") != guardAuthorities("com.example.app")) {
+    t.Errorf("guard provider attrs wrong: %v", provider.Attrs)
+  }
+  if (provider.attr("android:initOrder") != "2147483647" || provider.attr("android:directBootAware") != "true") {
+    t.Errorf("guard provider must run first and in direct boot: %v", provider.Attrs)
+  }
+  // Earliest layers: generated Application and component factory.
+  {
+    var got = app.attr("android:name")
+    if (got != guardApplicationClass("com.example.app")) {
+      t.Errorf("application name = %q, want guard Application", got)
+    }
+  }
+  {
+    var got = app.attr("android:appComponentFactory")
+    if (got != guardFactoryClass("com.example.app")) {
+      t.Errorf("appComponentFactory = %q, want guard factory", got)
+    }
+    // Idempotent: hardening twice must not duplicate the provider.
+  }
+  var _, _, plan = hardenManifest(root, "com.example.app", false)
+  if (plan.customApplication || plan.declaredFactory != "") {
+    t.Errorf("re-harden plan = %+v, want no custom Application/factory", plan)
+  }
+  var count = 0
+  for (var child of app.Children) {
+    if (child.Name == "provider") {
+      count++
+    }
+  }
+  if (count != 1) {
+    t.Errorf("guard provider count after re-harden = %d, want 1", count)
+  }
+}
+
+// Startup order hardening: a provider tying the guard at the
+// maximum initOrder is clamped below it, every process the
+// manifest uses gets its own guard provider, a declared factory is
+// wrapped (not dropped), a custom Application is kept with a
+// warning, and zygote preload is removed.
+func TestHardenManifestStartupLayers() {
+  var t = newTestT()
+  defer t.finish()
+  var root = manifestTree(t, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <application android:label="App" android:name=".MyApp"
+        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+        android:zygotePreloadName=".Preload">
+        <activity android:name=".MainActivity" android:exported="true" />
+        <provider android:name="androidx.startup.InitializationProvider"
+            android:authorities="com.example.app.androidx-startup"
+            android:exported="false" android:initOrder="2147483647" />
+        <service android:name=".SyncService" android:process=":sync" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:process="com.example.app.remote" android:exported="false" />
+        <provider android:name=".DataProvider" android:authorities="com.example.app.data"
+            android:process=":sync" android:exported="false" android:initOrder="100" />
+    </application>
+</manifest>`)
+  var _, warnings, plan = hardenManifest(root, "com.example.app", false)
+  var app = root.child("application")
+  if (app == null) {
+    t.Fatal("manifest has no application element")
+    return
+  }
+  if (!plan.customApplication) {
+    t.Error("custom Application must be reported in the plan")
+  }
+  if (plan.declaredFactory != "androidx.core.app.CoreComponentFactory") {
+    t.Errorf("declaredFactory = %q, want the wrapped library factory", plan.declaredFactory)
+  }
+  // The custom Application class is kept (not replaced by the
+  // guard Application) but declared under its illegible name.
+  {
+    var got = app.attr("android:name")
+    if (got != plan.componentRenames["com.example.app.MyApp"]) {
+      t.Errorf("custom Application name = %q, want its illegible rename %q",
+        got, plan.componentRenames["com.example.app.MyApp"])
+    }
+  }
+  {
+    var got = app.attr("android:appComponentFactory")
+    if (got != guardFactoryClass("com.example.app")) {
+      t.Errorf("appComponentFactory = %q, want guard factory wrapping the declared one", got)
+    }
+  }
+  {
+    var got = app.attr("android:zygotePreloadName")
+    if (got != "") {
+      t.Errorf("zygotePreloadName = %q, want removed", got)
+    }
+  }
+  var joined = hardeningTestStrings.Join(warnings, "\n")
+  for (var want of []string{"custom Application", "zygotePreloadName"}) {
+    if (!hardeningTestStrings.Contains(joined, want)) {
+      t.Errorf("warnings missing %q: %v", want, warnings)
+    }
+  }
+  var guards = map[string]string{} // process -> authorities
+  for (var child of app.Children) {
+    if (child.Name != "provider") {
+      continue
+    }
+    if (child.attr("android:name") == guardProviderClass("com.example.app")) {
+      guards[child.attr("android:process")] = child.attr("android:authorities")
+      if (child.attr("android:initOrder") != "2147483647") {
+        t.Errorf("guard provider in process %q initOrder = %q", child.attr("android:process"), child.attr("android:initOrder"))
+      }
+      continue
+    }
+    if (child.attr("android:name") == "androidx.startup.InitializationProvider" &&
+    child.attr("android:initOrder") != "2147483646") {
+      t.Errorf("tying provider initOrder = %q, want clamped below the guard", child.attr("android:initOrder"))
+    }
+    if (child.attr("android:name") == ".DataProvider" && child.attr("android:initOrder") != "100") {
+      t.Errorf("ordinary provider initOrder changed to %q", child.attr("android:initOrder"))
+    }
+  }
+  var wantGuards = map[string]string{
+    "":                       guardAuthorities("com.example.app"),
+    ":sync":                  guardAuthorities("com.example.app") + "._3async",
+    "com.example.app.remote": guardAuthorities("com.example.app") + ".com_2eexample_2eapp_2eremote",
+  }
+  if (len(guards) != len(wantGuards)) {
+    t.Fatalf("guard providers = %v, want one per process %v", guards, wantGuards)
+  }
+  for (var process, authorities of wantGuards) {
+    if (guards[process] != authorities) {
+      t.Errorf("guard provider process %q authorities = %q, want %q", process, guards[process], authorities)
+    }
+  }
+  // Re-hardening keeps the wrapped factory plan and adds nothing.
+  var _, _, plan2 = hardenManifest(root, "com.example.app", false)
+  if (plan2.declaredFactory != plan.declaredFactory) {
+    t.Errorf("re-harden declaredFactory = %q, want %q", plan2.declaredFactory, plan.declaredFactory)
+  }
+  var count = 0
+  for (var child of app.Children) {
+    if (child.Name == "provider" && child.attr("android:name") == guardProviderClass("com.example.app")) {
+      count++
+    }
+  }
+  if (count != 3) {
+    t.Errorf("guard provider count after re-harden = %d, want 3", count)
+  }
+}
+
+func TestHardenManifestCleartextExceptionAndOldTarget() {
+  var t = newTestT()
+  defer t.finish()
+  var root = manifestTree(t, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30" />
+    <application android:label="App" android:usesCleartextTraffic="true">
+        <activity android:name=".MainActivity" android:exported="true" />
+    </application>
+</manifest>`)
+  var inject, warnings, _ = hardenManifest(root, "com.example.app", false)
+  var app = root.child("application")
+  if (app == null) {
+    t.Fatal("manifest has no application element")
+    return
+  }
+  if (app.attr("android:usesCleartextTraffic") != "true") {
+    t.Error("explicit cleartext exception must be kept")
+  }
+  if (app.attr("android:networkSecurityConfig") != "") {
+    t.Error("network config must not fight an explicit cleartext exception")
+  }
+  if (app.attr("android:dataExtractionRules") != "") {
+    t.Error("dataExtractionRules must not be added below targetSdk 31 (link would fail)")
+  }
+  if (len(warnings) != 1 || !hardeningTestStrings.Contains(warnings[0], "cleartext")) {
+    t.Errorf("warnings = %v, want one cleartext warning", warnings)
+  }
+  {
+    var _, ok = inject["xml/"+networkSecurityConfigName+".xml"]
+    if (ok) {
+      t.Error("network config resource injected despite cleartext exception")
+    }
+  }
+}
+
+func TestHardenManifestDebug() {
+  var t = newTestT()
+  defer t.finish()
+  var root = manifestTree(t, testManifest)
+  var inject, _, _ = hardenManifest(root, "com.example.app", true)
+  var app = root.child("application")
+  if (app == null) {
+    t.Fatal("manifest has no application element")
+    return
+  }
+  if (app.attr("android:debuggable") != "true") {
+    t.Error("debug build must be debuggable")
+  }
+  if (len(inject) != 0) {
+    t.Errorf("debug build injected resources: %v", inject)
+  }
+  for (var child of app.Children) {
+    if (child.Name == "provider") {
+      t.Error("debug build must not declare the signature guard")
+    }
+  }
+  if (app.attr("android:name") != "" || app.attr("android:appComponentFactory") != "") {
+    t.Error("debug build must not declare the guard Application or factory")
+  }
+}
+
+func TestParseCertFingerprints() {
+  var t = newTestT()
+  defer t.finish()
+  var output = `
+Alias name: app
+Certificate fingerprints:
+\t SHA1: AA:BB
+\t SHA256: 92:99:4D:1E:7F:D2:97:5A:41:32:86:A6:75:48:33:81:BB:59:D4:14:56:C3:A6:AB:E9:44:D0:F2:16:2E:FE:7D
+Signer #1 certificate SHA-256 digest: 92994d1e7fd2975a413286a675483381bb59d41456c3a6abe944d0f2162efe7d
+`
+  // Both the keytool colon form and the apksigner plain form parse,
+  // and duplicates collapse to one fingerprint.
+  var prints = parseCertFingerprints(output)
+  if (len(prints) != 1 || prints[0] != "92994d1e7fd2975a413286a675483381bb59d41456c3a6abe944d0f2162efe7d") {
+    t.Fatalf("fingerprints = %v", prints)
+  }
+  {
+    var got = parseCertFingerprints("no certs here")
+    if (len(got) != 0) {
+      t.Errorf("fingerprints from empty output = %v", got)
+    }
+  }
+}
+
+func TestGuardHashRoundTripAndMatch() {
+  var t = newTestT()
+  defer t.finish()
+  var fp = "92994d1e7fd2975a413286a675483381bb59d41456c3a6abe944d0f2162efe7d"
+  var encoded, err = encodeGuardHash(fp)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  {
+    var got = decodeGuardHash(encoded)
+    if (got != fp) {
+      t.Errorf("decode(encode(fp)) = %s, want %s", got, fp)
+    }
+  }
+  var other = hardeningTestStrings.Repeat("00", 32)
+  if (!signatureMatches([]string{fp}, []string{other, fp})) {
+    t.Error("matching signer must pass")
+  }
+  if (signatureMatches([]string{fp}, []string{other})) {
+    t.Error("re-signed with another key must fail")
+  }
+  if (signatureMatches([]string{fp}, null)) {
+    t.Error("no signer must fail")
+  }
+}
+
+func TestGuardSourceEmbedsEncodedHashOnly() {
+  var t = newTestT()
+  defer t.finish()
+  var fp = "92994d1e7fd2975a413286a675483381bb59d41456c3a6abe944d0f2162efe7d"
+  var src, err = guardSource("com.example.app", []string{fp}, GuardPlan{})
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (hardeningTestStrings.Contains(src, fp)) {
+    t.Error("guard source must not contain the plain certificate hash")
+  }
+  if (hardeningTestStrings.Contains(src, "TamkGuard")) {
+    t.Error("guard source must not contain readable guard class names")
+  }
+  var names = guardNamesFor("com.example.app")
+  for (var want of []string{
+    "package o",
+    "import com.example.app.TamkLog",
+    "object " + names.verifier + " {",
+    "class " + hardeningTestStrings.TrimPrefix(names.provider, "o.") + " : ContentProvider()",
+    "class " + hardeningTestStrings.TrimPrefix(names.application, "o.") + " : Application()",
+    "class " + hardeningTestStrings.TrimPrefix(names.factory, "o.") + " : android.app.AppComponentFactory()",
+    `EXPECTED_PACKAGE: String = "com.example.app"`,
+    "override fun instantiateApplication",
+    "override fun instantiateActivity",
+    "override fun instantiateService",
+    "override fun instantiateReceiver",
+    "override fun instantiateProvider",
+    "override fun attachBaseContext",
+    "APK Sig Block 42",
+    "/proc/self/maps",
+    "GET_SIGNING_CERTIFICATES",
+    "FLAG_DEBUGGABLE",
+    "Process.killProcess",
+    "finishAndRemoveTask",
+    "intArrayOf(",
+  }) {
+    if (!hardeningTestStrings.Contains(src, want)) {
+      t.Errorf("guard source missing %q", want)
+    }
+  }
+  // A declared factory is wrapped by extending it, so library
+  // component instantiation keeps its behavior.
+  var wrapped, errNext1 = guardSource("com.example.app", []string{fp},
+    GuardPlan{declaredFactory: "androidx.core.app.CoreComponentFactory", customApplication: true})
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!hardeningTestStrings.Contains(wrapped, "class "+hardeningTestStrings.TrimPrefix(names.factory, "o.")+" : androidx.core.app.CoreComponentFactory()")) {
+    t.Error("guard factory must extend the declared factory")
+  }
+}
+
+func TestAssertNoMappingInPackage() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var good = hardeningTestFilepath.Join(dir, "good.apk")
+  writeZip(t, good, []string{"AndroidManifest.xml", "classes.dex", "resources.arsc"})
+  {
+    var err = assertNoMappingInPackage(good)
+    if (err != null) {
+      t.Errorf("clean package rejected: %v", err)
+    }
+    // r8.json at its exact bundle-metadata path is the one allowed
+    // metadata entry; the same name anywhere else, and a
+    // proguard.map under BUNDLE-METADATA, stay forbidden.
+  }
+  var aab = hardeningTestFilepath.Join(dir, "good.aab")
+  writeZip(t, aab, []string{"base/dex/classes.dex", r8MetadataEntry})
+  {
+    var err = assertNoMappingInPackage(aab)
+    if (err != null) {
+      t.Errorf("AAB with r8.json rejected: %v", err)
+    }
+  }
+  for (var entry of []string{"mapping.txt", "build/mapping.txt", "seeds.txt", "usage.txt", "r8-rules.pro",
+    "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"}) {
+    var bad = hardeningTestFilepath.Join(dir, "bad.apk")
+    writeZip(t, bad, []string{"classes.dex", entry})
+    {
+      var err = assertNoMappingInPackage(bad)
+      if (err == null) {
+        t.Errorf("package containing %s must be rejected", entry)
+      }
+    }
+  }
+}
+
+func writeZip(t: *TestT, path: string, entries: []string) {
+  t.Helper()
+  var f, err = hardeningTestOs.Create(path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var w = hardeningTestZip.NewWriter(f)
+  for (var entry of entries) {
+    var entryWriter, err = w.Create(entry)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    {
+      var _, err = entryWriter.Write([]byte("x"))
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+  }
+  {
+    var err = w.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = f.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+}
+
+func TestBuildDexArgsModes() {
+  var t = newTestT()
+  defer t.finish()
+  var release = hardeningTestStrings.Join(buildDexArgs(false, "/sdk/android.jar", "/proj", "21",
+      "/scratch/r8-rules.pro", "/proj/build/outputs/mapping/release/mapping.txt", "/scratch/r8.json",
+      "/scratch/linked-proto.apk", "/scratch/shrunk-proto.apk",
+      []string{"/obj/Main.class"}, null), " ")
+  for (var want of []string{
+    "--release", "--pg-conf /scratch/r8-rules.pro",
+    "--pg-map-output /proj/build/outputs/mapping/release/mapping.txt",
+    "--android-resources /scratch/linked-proto.apk /scratch/shrunk-proto.apk",
+    "--build-metadata-output /scratch/r8.json",
+    "--source-file-template SourceFile",
+  }) {
+    if (!hardeningTestStrings.Contains(release, want)) {
+      t.Errorf("release dex args missing %q: %s", want, release)
+    }
+  }
+  if (hardeningTestStrings.Contains(release, "--debug") || hardeningTestStrings.Contains(release, "--pg-compat")) {
+    t.Errorf("release must be R8 full mode, not debug/compat: %s", release)
+  }
+  var debug = hardeningTestStrings.Join(buildDexArgs(true, "/sdk/android.jar", "/proj", "21",
+      "", "", "", "", "", []string{"/obj/Main.class"}, null), " ")
+  if (!hardeningTestStrings.Contains(debug, "--debug") || hardeningTestStrings.Contains(debug, "--pg-conf") || hardeningTestStrings.Contains(debug, "--build-metadata-output")) {
+    t.Errorf("debug dex args wrong: %s", debug)
+  }
+}
+
+func TestMappingDirOutsidePackage() {
+  var t = newTestT()
+  defer t.finish()
+  {
+    var got = mappingDir("/proj")
+    if (got != hardeningTestFilepath.Join("/proj", "build", "outputs", "mapping", "release")) {
+      t.Errorf("mappingDir = %s", got)
+    }
+  }
+}
+
+func TestServiceEntriesOnlyServices() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var services = hardeningTestFilepath.Join(dir, "META-INF", "services")
+  {
+    var err = hardeningTestOs.MkdirAll(services, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = hardeningTestOs.WriteFile(hardeningTestFilepath.Join(services, "kotlinx.coroutines.internal.MainDispatcherFactory"), []byte("o.abc\n"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = hardeningTestOs.MkdirAll(hardeningTestFilepath.Join(dir, "META-INF", "proguard"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = hardeningTestOs.WriteFile(hardeningTestFilepath.Join(dir, "META-INF", "proguard", "lib.pro"), []byte("-keep class **\n"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var entries = serviceEntries(dir)
+  if (len(entries) != 1) {
+    t.Fatalf("entries = %v, want only the services registration", entries)
+  }
+  {
+    var _, ok = entries["META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory"]
+    if (!ok) {
+      t.Errorf("entries = %v", entries)
+    }
+  }
+  {
+    var got = serviceEntries(hardeningTestFilepath.Join(dir, "missing"))
+    if (len(got) != 0) {
+      t.Errorf("missing dex dir entries = %v", got)
+    }
+  }
+}
+
+// Generated guard names must be illegible, in the flat obfuscated
+// package, distinct per role and per application package, and
+// deterministic so the manifest, source and keep rules agree.
+func TestGuardNamesIllegible() {
+  var t = newTestT()
+  defer t.finish()
+  for (var pkg of []string{"com.example.app", "com.developer.notify", "org.other.thing"}) {
+    var names = guardNamesFor(pkg)
+    if (names != guardNamesFor(pkg)) {
+      t.Fatalf("guard names for %s are not deterministic", pkg)
+    }
+    var seen = map[string]bool{}
+    for (var class of []string{names.factory, names.application, names.provider, "o." + names.verifier}) {
+      if (!hardeningTestStrings.HasPrefix(class, "o.")) {
+        t.Errorf("guard class %q not in the flat obfuscated package", class)
+      }
+      var simple = hardeningTestStrings.TrimPrefix(class, "o.")
+      if (seen[simple]) {
+        t.Errorf("guard name %q reused for two roles in %s", simple, pkg)
+      }
+      seen[simple] = true
+      if (len(simple) != 6) {
+        t.Errorf("guard name %q length = %d, want dictionary length 6", simple, len(simple))
+      }
+      for (var r of simple) {
+        if (!hardeningTestStrings.ContainsRune("lI1O0", r)) {
+          t.Errorf("guard name %q has readable character %q", simple, r)
+        }
+      }
+    }
+    for (var shipped of []string{names.factory, names.application, names.provider,
+      guardAuthorities(pkg), names.metaData}) {
+      var lower = hardeningTestStrings.ToLower(shipped)
+      if (hardeningTestStrings.Contains(lower, "tamk") || hardeningTestStrings.Contains(lower, "guard")) {
+        t.Errorf("shipped guard name %q labels its function", shipped)
+      }
+    }
+    if (!hardeningTestStrings.HasPrefix(guardAuthorities(pkg), pkg+".")) {
+      t.Errorf("authority %q must stay unique per application package", guardAuthorities(pkg))
+    }
+  }
+  if (guardNamesFor("com.example.app") == guardNamesFor("com.example.other")) {
+    t.Error("different application packages must get different guard names")
+  }
+}
+
+// A manifest staged by an older build carries the readable guard
+// names and meta-data; hardening replaces them with the illegible
+// ones and keeps the wrapped-factory plan.
+func TestHardenManifestLegacyGuardNames() {
+  var t = newTestT()
+  defer t.finish()
+  var root = manifestTree(t, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <application android:label="App" android:name="com.example.app.TamkGuardApplication"
+        android:appComponentFactory="com.example.app.TamkGuardFactory">
+        <provider android:name="com.example.app.TamkGuardProvider"
+            android:authorities="com.example.app.tamk.guard" android:exported="false"
+            android:initOrder="2147483647" android:directBootAware="true" />
+        <activity android:name=".MainActivity" android:exported="true" />
+        <meta-data android:name="tamk.guard.declaredFactory"
+            android:value="androidx.core.app.CoreComponentFactory" />
+    </application>
+</manifest>`)
+  var _, warnings, plan = hardenManifest(root, "com.example.app", false)
+  var app = root.child("application")
+  if (app == null) {
+    t.Fatal("manifest has no application element")
+    return
+  }
+  if (plan.customApplication) {
+    t.Error("legacy guard Application must not be mistaken for a custom Application")
+  }
+  if (plan.declaredFactory != "androidx.core.app.CoreComponentFactory") {
+    t.Errorf("declaredFactory = %q, want the legacy meta-data value", plan.declaredFactory)
+  }
+  if (len(warnings) != 0) {
+    t.Errorf("warnings = %v, want none for a legacy hardened manifest", warnings)
+  }
+  {
+    var got = app.attr("android:name")
+    if (got != guardApplicationClass("com.example.app")) {
+      t.Errorf("application name = %q, want illegible guard Application", got)
+    }
+  }
+  {
+    var got = app.attr("android:appComponentFactory")
+    if (got != guardFactoryClass("com.example.app")) {
+      t.Errorf("appComponentFactory = %q, want illegible guard factory", got)
+    }
+  }
+  var providers = 0
+  for (var child of app.Children) {
+    if (child.Name == "provider") {
+      providers++
+      if (child.attr("android:name") != guardProviderClass("com.example.app") ||
+        child.attr("android:authorities") != guardAuthorities("com.example.app")) {
+        t.Errorf("legacy guard provider not refreshed: %v", child.Attrs)
+      }
+    }
+    if (child.Name == "meta-data") {
+      if (child.attr("android:name") != guardNamesFor("com.example.app").metaData) {
+        t.Errorf("meta-data name = %q, want illegible derived name", child.attr("android:name"))
+      }
+      if (hardeningTestStrings.Contains(child.attr("android:value"), "CoreComponentFactory")) {
+        t.Errorf("meta-data value %q names the wrapped factory in plain text", child.attr("android:value"))
+      }
+    }
+  }
+  if (providers != 1) {
+    t.Errorf("guard providers = %d, want exactly 1 after legacy refresh", providers)
+  }
+  // And the refreshed manifest re-hardens to the same plan.
+  var _, _, plan2 = hardenManifest(root, "com.example.app", false)
+  if (plan2.declaredFactory != plan.declaredFactory) {
+    t.Errorf("re-harden declaredFactory = %q, want %q", plan2.declaredFactory, plan.declaredFactory)
+  }
+}
+
+// aapt2 keep rules for manifest components become renameable;
+// layout custom views and onClick member keeps stay exact, and the
+// guard keeps its illegible name.
+func TestNeutralizeAaptKeepRules() {
+  var t = newTestT()
+  defer t.finish()
+  var guard = guardProviderClass("com.example.app")
+  var rules = "# Referenced at /scratch/AndroidManifest.xml:7\n" +
+  "-keep class com.example.app.MainActivity { <init>(); }\n" +
+  "# Referenced at /scratch/AndroidManifest.xml:13\n" +
+  "-keep class com.example.app.NotificationActionReceiver { <init>(); }\n" +
+  "# Referenced at /scratch/AndroidManifest.xml:6\n" +
+  "-keep class " + guard + " { <init>(); }\n" +
+  "# Referenced at /scratch/AndroidManifest.xml:9\n" +
+  "-keep class o.lI1O0l { <init>(); }\n" +
+  "# Referenced at /res/layout/activity_main.xml:17\n" +
+  "-keep class com.example.app.MyView { <init>(...); }\n" +
+  "-keepclassmembers class * {\n    public void onButtonClick(android.view.View);\n}\n"
+  var got = neutralizeAaptKeepRules(rules, "com.example.app", map[string]bool{"o.lI1O0l": true})
+  for (var want of []string{
+    "-keep,allowobfuscation class com.example.app.MainActivity { <init>(); }",
+    "-keep,allowobfuscation class com.example.app.NotificationActionReceiver { <init>(); }",
+    "-keep class " + guard + " { <init>(); }",
+    "-keep class com.example.app.MyView { <init>(...); }",
+    "public void onButtonClick(android.view.View);",
+  }) {
+    if (!hardeningTestStrings.Contains(got, want)) {
+      t.Errorf("neutralized rules missing %q:\n%s", want, got)
+    }
+  }
+  if (hardeningTestStrings.Contains(got, "o.lI1O0l")) {
+    t.Errorf("keep for an already-renamed component must be dropped:\n%s", got)
+  }
+  if (hardeningTestStrings.Contains(got, "-keep class com.example.app.MainActivity")) {
+    t.Errorf("manifest component keep must allow renaming:\n%s", got)
+  }
+}
+
+// The post-R8 scan fails the build if a readable generated name
+// survives in the DEX or the shrunk manifest.
+func TestAssertNoReadableGeneratedNames() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  {
+    var err = hardeningTestOs.WriteFile(hardeningTestFilepath.Join(dir, "classes.dex"),
+      []byte("Lo/lI1O0l; Lcom/example/app/MainActivity; tamk"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = assertNoReadableGeneratedNames(dir, "")
+    if (err != null) {
+      t.Errorf("clean DEX rejected: %v", err)
+    }
+  }
+  for (var leaked of []string{
+    "Lcom/example/app/TamkGuardFactory;",
+    "Lcom/example/app/TamkLog;",
+    "Lcom/example/app/TamkWebRuntime$refresh;",
+    "com.example.app.tamk.guard",
+  }) {
+    {
+      var err = hardeningTestOs.WriteFile(hardeningTestFilepath.Join(dir, "classes.dex"), []byte(leaked), 0o644)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+    {
+      var err = assertNoReadableGeneratedNames(dir, "")
+      if (err == null) {
+        t.Errorf("DEX containing %q must be rejected", leaked)
+      }
+    }
+  }
+  // A user string literal merely mentioning the name is not a
+  // class descriptor and must not fail the build.
+  {
+    var err = hardeningTestOs.WriteFile(hardeningTestFilepath.Join(dir, "classes.dex"),
+      []byte("see TamkLog docs and TamkWebRuntime notes"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = assertNoReadableGeneratedNames(dir, "")
+    if (err != null) {
+      t.Errorf("string literal mention rejected: %v", err)
+    }
+    // The shrunk proto manifest is scanned too.
+  }
+  var proto = hardeningTestFilepath.Join(dir, "shrunk-proto.apk")
+  var f, err = hardeningTestOs.Create(proto)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var w = hardeningTestZip.NewWriter(f)
+  var entry, errNext2 = w.Create("AndroidManifest.xml")
+  err = errNext2
+  if (err != null) {
+    t.Fatal(err)
+  }
+  {
+    var _, err = entry.Write([]byte("com.example.app.TamkGuardProvider"))
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = w.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = f.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = assertNoReadableGeneratedNames(dir, proto)
+    if (err == null) {
+      t.Error("proto manifest with readable guard name must be rejected")
+    }
+  }
+}
+
+func TestComponentRenamesAndVerify() {
+  var t = newTestT()
+  defer t.finish()
+  var root = manifestTree(t, testManifest)
+  var _, _, plan = hardenManifest(root, "com.example.app", false)
+  var renames = plan.componentRenames
+  var target, ok = renames["com.example.app.MainActivity"]
+  if (!ok || len(renames) != 1) {
+    t.Fatalf("renames = %v, want only MainActivity renamed", renames)
+  }
+  if (!hardeningTestStrings.HasPrefix(target, "o.")) {
+    t.Errorf("rename target %q not in the flat obfuscated package", target)
+  }
+  // The shipped manifest declares the illegible name.
+  var app = root.child("application")
+  if (app == null) {
+    t.Fatal("manifest has no application element")
+    return
+  }
+  for (var child of app.Children) {
+    if (child.Name == "activity" && child.attr("android:name") != target) {
+      t.Errorf("activity name = %q, want renamed %q", child.attr("android:name"), target)
+    }
+  }
+  {
+    var got = applyMappingRules(renames)
+    if (got != "com.example.app.MainActivity -> "+target+":\n") {
+      t.Errorf("applymapping = %q", got)
+    }
+  }
+  var dir = t.TempDir()
+  var mapping = hardeningTestFilepath.Join(dir, "mapping.txt")
+  {
+    var err = hardeningTestOs.WriteFile(mapping, []byte(
+        "com.example.app.MainActivity -> "+target+":\n"+
+        "    void onCreate(android.os.Bundle) -> onCreate\n"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = verifyComponentRenames(mapping, renames)
+    if (err != null) {
+      t.Errorf("matching mapping rejected: %v", err)
+    }
+    // A keep rule pinning the readable name must fail the build,
+    // not ship a manifest/DEX mismatch.
+  }
+  {
+    var err = hardeningTestOs.WriteFile(mapping, []byte(
+        "com.example.app.MainActivity -> com.example.app.MainActivity:\n"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = verifyComponentRenames(mapping, renames)
+    if (err == null) {
+      t.Error("pinned readable component name must be rejected")
+    }
+  }
+  {
+    var err = verifyComponentRenames(mapping, null)
+    if (err != null) {
+      t.Errorf("no renames must verify clean: %v", err)
+    }
+  }
+}
+
+// Custom Application, service, receiver, provider, backup agent and
+// alias target in the application package are all renamed; library
+// components keep their names.
+func TestRenameManifestComponentsCoverage() {
+  var t = newTestT()
+  defer t.finish()
+  var root = manifestTree(t, `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+    <application android:label="App" android:name=".MyApp" android:backupAgent=".MyBackup">
+        <activity android:name=".MainActivity" android:exported="true" />
+        <activity-alias android:name=".MainAlias" android:targetActivity=".MainActivity" android:exported="true" />
+        <service android:name=".SyncService" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:exported="false" />
+        <provider android:name=".DataProvider" android:authorities="com.example.app.data" android:exported="false" />
+        <provider android:name="androidx.startup.InitializationProvider"
+            android:authorities="com.example.app.androidx-startup" android:exported="false" />
+    </application>
+</manifest>`)
+  var _, _, plan = hardenManifest(root, "com.example.app", false)
+  for (var orig of []string{
+    "com.example.app.MyApp", "com.example.app.MyBackup",
+    "com.example.app.MainActivity", "com.example.app.SyncService",
+    "com.example.app.BootReceiver", "com.example.app.DataProvider",
+  }) {
+    {
+      var target = plan.componentRenames[orig]
+      if (!hardeningTestStrings.HasPrefix(target, "o.")) {
+        t.Errorf("%s renamed to %q, want illegible o.* name", orig, target)
+      }
+    }
+  }
+  {
+    var _, renamed = plan.componentRenames["androidx.startup.InitializationProvider"]
+    if (renamed) {
+      t.Error("library component must not be renamed by the manifest rewrite")
+    }
+    // Same class declared twice (activity + alias target) gets one name.
+  }
+  var app = root.child("application")
+  if (app == null) {
+    t.Fatal("manifest has no application element")
+    return
+  }
+  {
+    var got = app.attr("android:name")
+    if (got != plan.componentRenames["com.example.app.MyApp"]) {
+      t.Errorf("custom Application name = %q, want renamed", got)
+    }
+  }
+  for (var child of app.Children) {
+    if (child.Name == "activity-alias" &&
+    child.attr("android:targetActivity") != plan.componentRenames["com.example.app.MainActivity"]) {
+      t.Errorf("alias target = %q, want renamed MainActivity", child.attr("android:targetActivity"))
+    }
+    if (child.Name == "provider" && child.attr("android:authorities") == "com.example.app.data" &&
+    child.attr("android:name") != plan.componentRenames["com.example.app.DataProvider"]) {
+      t.Errorf("provider name = %q, want renamed (authority unchanged)", child.attr("android:name"))
+    }
+  }
+  // No two components share an illegible name, and none collides
+  // with the guard classes.
+  var seen = map[string]bool{}
+  for (var target of plan.componentRenames) {
+    if (seen[target]) {
+      t.Errorf("rename target %q reused", target)
+    }
+    seen[target] = true
+  }
+  for (var guardClass of []string{guardFactoryClass("com.example.app"),
+    guardApplicationClass("com.example.app"), guardProviderClass("com.example.app")}) {
+    if (seen[guardClass]) {
+      t.Errorf("component renamed onto guard class %q", guardClass)
+    }
+  }
+}
+
+// Guard role names must never collide within one package, across
+// many packages (the name space is small enough that independent
+// derivation would eventually collide for some user).
+func TestGuardNamesNeverCollide() {
+  var t = newTestT()
+  defer t.finish()
+  for (var i = 0; i < 20000; i++) {
+    var pkg = "com.example.app" + hardeningTestStrings.Repeat("x", i%7) + string(rune('a'+i%26)) +
+    string(rune('a'+(i/26)%26)) + string(rune('a'+(i/676)%26))
+    var names = guardNamesFor(pkg)
+    var seen = map[string]bool{}
+    for (var name of []string{names.verifier, names.factory, names.application, names.provider}) {
+      if (seen[name]) {
+        t.Fatalf("package %s: guard name %q reused (%+v)", pkg, name, names)
+      }
+      seen[name] = true
+    }
+    if (names.authority == hardeningTestStrings.TrimPrefix(names.metaData, pkg+".")) {
+      t.Fatalf("package %s: authority and meta-data tokens collide", pkg)
+    }
+  }
+}

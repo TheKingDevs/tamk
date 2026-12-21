@@ -1,0 +1,233 @@
+package usecase
+
+
+
+
+import toolVersionsContext from "context"
+import toolVersionsOs from "os"
+import toolVersionsExec from "os/exec"
+import toolVersionsFilepath from "path/filepath"
+import toolVersionsStrings from "strings"
+import toolVersionsSync from "sync"
+import toolVersionsTime from "time"
+import toolVersionsTools from "tamk/tools"
+import toolVersionsLogger from "tamk/logger"
+
+// Tool version reporting.
+//
+// The effective tool versions used to vary by machine with no trace
+// in the build log: an R8 from the PATH and the pinned managed R8
+// produce different DEX from the same sources, and nothing said
+// which one ran. Resolution now prefers the managed pinned copy
+// (see the tools version policy); every build still probes the
+// resolved versions in parallel, logs them behind --verbose, and
+// warns once in plain language when a tool is older than the
+// supported minimum or a managed copy does not report a version
+// at all (it is present but does not run — the state that once
+// failed builds with an empty cause and no warning). Probes never
+// fail the build: an unprobeable tool reports "unknown", not a
+// guess. The one silent unknown is a PATH zipalign, which has no
+// version flag and no source.properties in its Termux package.
+
+// toolOrigin labels where a resolved tool came from: the managed
+// tools directory (downloaded by `tamk setup`, pinned) or the PATH.
+func toolOrigin(tool: string, toolsDir: string, tamkHome: string): string {
+  var path = tool
+  // Jar form: "<java> -cp <jar> <class>" / "-jar <jar>".
+  for (var marker of []string{" -cp ", " -classpath ", " -jar "}) {
+    {
+      var _, rest, ok = toolVersionsStrings.Cut(tool, marker)
+      if (ok) {
+        path = rest
+        {
+          var i = toolVersionsStrings.LastIndex(rest, " ")
+          if (i >= 0 && marker != " -jar ") {
+            path = rest[:i]
+          }
+        }
+        break
+      }
+    }
+  }
+  for (var root of []string{toolsDir, tamkHome}) {
+    if (root == "") {
+      continue
+    }
+    {
+      var rel, err = toolVersionsFilepath.Rel(root, path)
+      if (err == null &&
+      rel != ".." && !toolVersionsStrings.HasPrefix(rel, ".."+string(toolVersionsOs.PathSeparator))) {
+        return "managed"
+      }
+    }
+  }
+  return "PATH"
+}
+
+// probeToolVersion is tools.ProbeVersion, kept under the local name
+// the call sites already use.
+func probeToolVersion(ctx: toolVersionsContext.Context, argv: []string): string {
+  return toolVersionsTools.ProbeVersion(ctx, argv)
+}
+
+// r8MetadataSupported probes whether the resolved R8 accepts
+// --build-metadata-output (the r8.json stats Play reads). Older R8
+// (the previous 35.0.1 pin, 8.6.2-dev) rejects the option; the
+// probe doubles as the R8 version probe so it costs one JVM start.
+func probeR8(ctx: toolVersionsContext.Context, r8Tool: string, probePath: string): (version: string, metadataSupported: bool) {
+  var argv = append(toolArgv(r8Tool), "--build-metadata-output", probePath, "--version")
+  // Generous bound: a JVM first start on a phone takes seconds,
+  // and a tight timeout misreports a healthy tool as unknown.
+  var ctxTimeout, cancel = toolVersionsContext.WithTimeout(ctx, 45*toolVersionsTime.Second)
+  defer cancel()
+  var out, err = toolVersionsExec.CommandContext(ctxTimeout, argv[0], argv[1:]...).CombinedOutput() // #nosec G204 -- resolved R8 plus fixed probe flags
+  version = toolVersionsTools.ExtractVersion(string(out))
+  if (version == "") {
+    version = "unknown"
+  }
+  return version, err == null
+}
+
+// logToolVersions probes every resolved tool in parallel, logs the
+// one-line summary at debug level (tool names and versions are
+// backstage detail, shown only with -V/--verbose) and reports
+// whether R8 can emit build metadata.
+func (uc: *BuildProjectUseCase) logToolVersions(ctx: toolVersionsContext.Context, resolved: BuildTools, debug: bool, probePath: string): bool {
+  var entries = []ToolVersionEntry{
+    {"kotlinc", resolved.kotlinc, func(): string{
+        return probeToolVersion(ctx, []string{resolved.kotlinc, "-version"})
+      }},
+    {"aapt2", resolved.aapt2, func(): string{
+        return probeToolVersion(ctx, []string{resolved.aapt2, "version"})
+      }},
+  }
+  var r8Metadata = false
+  if (debug) {
+    entries = append(entries, ToolVersionEntry{"d8", resolved.d8, func(): string{
+          return probeToolVersion(ctx, append(toolArgv(resolved.d8), "--version"))
+        }})
+  } else {
+    entries = append(entries, ToolVersionEntry{"r8", resolved.r8, func(): string{
+          var version, supported = probeR8(ctx, resolved.r8, probePath)
+          r8Metadata = supported
+          return version
+        }})
+  }
+  entries = append(entries,
+    ToolVersionEntry{"apksigner", resolved.apksigner, func(): string{
+        return probeToolVersion(ctx, append(apksignerArgv(resolved.apksigner), "version"))
+      }},
+  )
+  if (resolved.zipalign != "") {
+    entries = append(entries, ToolVersionEntry{"zipalign", resolved.zipalign, func(): string{
+          return toolVersionsTools.ZipalignVersion(resolved.zipalign)
+        }})
+  }
+  {
+    var javaPath, err = toolVersionsTools.ResolveJava(uc.cfg.ToolsDir)
+    if (err == null) {
+      entries = append(entries, ToolVersionEntry{"java", javaPath, func(): string{
+            return probeToolVersion(ctx, []string{javaPath, "-version"})
+          }})
+    }
+    // Probes run two at a time: most are JVM starts, and five at
+    // once on a phone thrash CPU and memory until healthy tools
+    // time out and report unknown.
+  }
+  var versions = make([]string, len(entries))
+  var sem = make(chan AnonShapeDa39a3, 2)
+  var wg: toolVersionsSync.WaitGroup
+  for (var i, e of entries) {
+    wg.Add(1)
+    go func(i: int, e: ToolVersionEntry) {
+      defer wg.Done()
+      sem <- AnonShapeDa39a3{}
+      defer func() { <-sem }()
+      versions[i] = e.probe()
+    }(i, e)
+  }
+  wg.Wait()
+  var parts = make([]string, len(entries))
+  var origins = make([]string, len(entries))
+  for (var i, e of entries) {
+    var origin = toolOrigin(e.tool, uc.cfg.ToolsDir, uc.cfg.TAMKHome)
+    if (e.label == "java" && toolVersionsOs.Getenv("JAVA_HOME") != "" &&
+    toolVersionsStrings.HasPrefix(e.tool, toolVersionsOs.Getenv("JAVA_HOME"))) {
+      origin = "JAVA_HOME"
+    }
+    origins[i] = origin
+    parts[i] = `${displayToolLabel(e.label)} ${versions[i]} (${origin})`
+  }
+  toolVersionsLogger.Debug("Tools: " + toolVersionsStrings.Join(parts, " · "))
+  warnToolVersions(entries, versions, origins)
+  return r8Metadata
+}
+
+// apksignerArgv is toolArgv plus -XX:TieredStopAtLevel=1 for the
+// jar form: apksigner sign/verify are short-lived JVM runs where
+// C2 compilation never pays for itself (measured ~0.8s saved on
+// sign). Only apksigner gets it — R8/D8/bundletool run long enough
+// to want the full JIT. The flag changes no signing semantics.
+func apksignerArgv(tool: string): []string {
+  var argv = toolArgv(tool)
+  if (len(argv) > 1) {
+    // argv[0] is java, argv[1] the heap cap; the tiered flag
+    // must precede -jar/-cp.
+    return append([]string{argv[0], argv[1], "-XX:TieredStopAtLevel=1"}, argv[2:]...)
+  }
+  return argv
+}
+
+func displayToolLabel(name: string): string {
+  switch (name) {
+    case "d8": {
+      return "D8"
+    }
+    case "r8": {
+      return "R8"
+    }
+    case "java": {
+      return "JDK"
+    }
+    default {
+      return name
+    }
+  }
+}
+
+// warnToolVersions is the plain-language warning for tools older
+// than the supported minimum and for managed copies that do not
+// report a version at all: what it means and the command that
+// fixes it, with names and versions only in the debug detail. A
+// PATH tool reporting unknown is not warned about here (the stage
+// that runs it reports the real cause if it truly cannot run),
+// and neither is a PATH zipalign, whose unknown is benign. The
+// build itself never downloads over a present tool.
+interface ToolVersionEntry {
+  label: string
+  tool: string
+  probe: func(): string
+}
+
+func warnToolVersions(entries: []ToolVersionEntry, versions: []string, origins: []string) {
+  var outdated, notRunning: []string
+  for (var i, e of entries) {
+    switch () {
+      case toolVersionsTools.BelowMinimum(e.label, versions[i]): {
+        var minimum, _ = toolVersionsTools.MinimumVersion(e.label)
+        outdated = append(outdated, `${e.label} ${versions[i]} (minimum ${minimum})`)
+      }
+      case versions[i] == "unknown" && origins[i] == "managed": {
+        notRunning = append(notRunning, e.label)
+      }
+    }
+  }
+  if (len(outdated) > 0) {
+    toolVersionsLogger.Warn("Some build tools on this device are older than tamk supports, which can change or break the result. Run 'tamk setup' to update them.")
+    toolVersionsLogger.Debug("Outdated tools: " + toolVersionsStrings.Join(outdated, ", "))
+  }
+  if (len(notRunning) > 0) {
+    toolVersionsLogger.Warn("A build tool copy downloaded by tamk does not run on this device, which will break the build. Run 'tamk setup' to repair it.")
+    toolVersionsLogger.Debug("Managed tools not reporting a version: " + toolVersionsStrings.Join(notRunning, ", "))
+  }
+}
