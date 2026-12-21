@@ -1,0 +1,295 @@
+// Package tools provides a platform-agnostic tool manager for
+// build dependencies. It implements a "Setup Once, Run Forever"
+// pattern:
+// - First run: extract embedded tools to a persistent directory
+// - Subsequent runs: use extracted tools directly (instant)
+// - Version tracking: re-extract only when the tamk version changes
+//
+// While both lines ship, the binary files under binaries/ are
+// byte-identical copies of the ones the Go binary embeds (embed
+// patterns cannot reach outside the package directory), kept
+// honest by a test that compares the two trees. The copies
+// become the single source when the migration completes.
+package tools
+
+import managerContext from "context"
+import managerOs from "os"
+import managerExec from "os/exec"
+import managerFilepath from "path/filepath"
+import managerRuntime from "runtime"
+import managerStrings from "strings"
+import managerSync from "sync"
+import managerConfig from "tamk/config"
+
+/**
+ * ToolManager resolves paths to build tools (aapt2, kotlinc, d8,
+ * and the rest of the catalog).
+ *
+ * Gecko has no behavioral interface type: its interface is a data
+ * shape. The contract is therefore a base class whose methods
+ * fail loudly, naming themselves, and an implementation extends
+ * it and overrides every method. Callers depend on the base
+ * class and get virtual dispatch, the same inversion the Go
+ * interface gave. What changes: satisfying the contract is
+ * nominal (an implementation must extend the class; a type that
+ * merely has the methods does not qualify), and there is no
+ * downcast or type switch over contracts yet.
+ */
+export class ToolManager {
+  // Setup extracts tools to the persistent directory if needed.
+  Setup(): error {
+    throw "ToolManager.Setup is not implemented"
+  }
+
+  // IsSetup returns true if tools are already extracted and valid.
+  IsSetup(): bool {
+    throw "ToolManager.IsSetup is not implemented"
+  }
+
+  // AAPT2 returns the path to the aapt2 binary.
+  AAPT2(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.AAPT2 is not implemented"
+  }
+
+  // ApkSigner returns the path to the apksigner script or binary.
+  ApkSigner(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.ApkSigner is not implemented"
+  }
+
+  // Zipalign returns the path to the zipalign binary.
+  Zipalign(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.Zipalign is not implemented"
+  }
+
+  // D8 returns the path to the d8.jar or d8 binary.
+  D8(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.D8 is not implemented"
+  }
+
+  // R8 returns the path to the r8.jar binary (optimized builds).
+  R8(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.R8 is not implemented"
+  }
+
+  // KotlinCompiler returns the path to the kotlinc script or binary.
+  KotlinCompiler(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.KotlinCompiler is not implemented"
+  }
+
+  // Bundletool returns the path to the bundletool binary or jar.
+  Bundletool(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.Bundletool is not implemented"
+  }
+
+  // Keytool returns the path to the JDK keytool binary.
+  Keytool(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.Keytool is not implemented"
+  }
+
+  // Java returns the path to the JDK java binary.
+  Java(ctx: managerContext.Context): (string, error) {
+    throw "ToolManager.Java is not implemented"
+  }
+
+  // SDKJar returns the path to android.jar.
+  SDKJar(): (string, error) {
+    throw "ToolManager.SDKJar is not implemented"
+  }
+
+  // ToolsDir returns the path to the extracted tools directory.
+  ToolsDir(): string {
+    throw "ToolManager.ToolsDir is not implemented"
+  }
+
+  // DownloadMissingTools downloads the named tools tamk can fetch
+  // into the managed tools directory (multi-platform jars
+  // everywhere; native tools only where the official binaries
+  // run). Tools that cannot be downloaded here — the JDK, and
+  // aapt2/zipalign on Termux — are left missing and reported
+  // through CheckMissing/MissingGuidance, never silently faked.
+  DownloadMissingTools(ctx: managerContext.Context, names: []string): error {
+    throw "ToolManager.DownloadMissingTools is not implemented"
+  }
+}
+
+export {
+  Setup,
+  IsSetup,
+  AAPT2,
+  ApkSigner,
+  Zipalign,
+  D8,
+  R8,
+  KotlinCompiler,
+  Bundletool,
+  Keytool,
+  Java,
+  SDKJar,
+  ToolsDir,
+  DownloadMissingTools
+}
+
+// Config holds tool manager configuration.
+export interface Config {
+  // DevDir is the development directory (for example
+  // $TAMK_HOME/development). It only locates the legacy
+  // android.jar copy setup used to download there, so it can be
+  // migrated away; the debug keystore that also lives under it
+  // is never touched.
+  DevDir: string
+  // DevDirExplicit records that the user pointed DevDir
+  // themselves (TAMK_DEV_DIR). Nothing under it is migrated.
+  DevDirExplicit: bool
+  // SDKPath is the base android.jar: by default the managed copy
+  // at ToolsDir/android.jar, or the file the user pointed at
+  // with TAMK_SDK_PATH / TAMK_DEV_DIR.
+  SDKPath: string
+  // SDKPathExplicit records that TAMK_SDK_PATH pointed SDKPath
+  // at a user-chosen file, which is never created, overwritten
+  // or removed.
+  SDKPathExplicit: bool
+  // ToolsDir is the persistent directory for extracted and
+  // downloaded tools. Callers derive it from the resolved
+  // configuration (ToolsDir under TAMKHome); the manager never
+  // re-derives a state root of its own, so tools and the rest
+  // of the state can never end up in two different places.
+  ToolsDir: string
+  // UseEmbedded forces use of embedded tools even if system
+  // tools exist.
+  UseEmbedded: bool
+}
+
+// ConfigFor wires the tool manager from the resolved
+// configuration. It is the one place that mapping lives, so a
+// new configuration field (such as which paths the user pinned
+// explicitly) cannot reach one caller and silently miss another.
+func ConfigFor(cfg: *managerConfig.Config): Config {
+  return Config{
+    DevDir: cfg.DevDir,
+    DevDirExplicit: cfg.DevDirExplicit,
+    SDKPath: cfg.SDKPath,
+    SDKPathExplicit: cfg.SDKPathExplicit,
+    ToolsDir: cfg.ToolsDir,
+  }
+}
+
+// New creates a tool manager for the current platform: the
+// embedded manager on Windows (or when forced), the system
+// manager everywhere else.
+func New(cfg: Config): *ToolManager {
+  if (cfg.ToolsDir == "") {
+    throw "tools.New: ToolsDir is required; pass the resolved ToolsDir so tool state shares the TAMKHome root"
+  }
+  if (managerRuntime.GOOS == "windows" || cfg.UseEmbedded) {
+    return embeddedManagerFor(cfg)
+  }
+  return systemManagerFor(cfg)
+}
+
+// findTool searches for a tool in PATH and common locations. JDK
+// tools (java, keytool, javac) go through the single JDK
+// resolver so every caller sees the same PATH, JAVA_HOME, Termux
+// JVM and managed-tools precedence and the same install
+// guidance on failure.
+func findTool(name: string): (string, error) {
+  if (IsJDKTool(name)) {
+    return ResolveJDKTool(name, "")
+  }
+  var path, lookErr = managerExec.LookPath(name)
+  if (lookErr == null) {
+    return path, null
+  }
+  var home = managerConfig.HomeDir()
+  var candidates: []string
+  // Inside Termux the prefix is where pkg installs tools; the
+  // desktop locations below do not exist there, and a
+  // linux/arm64 build running in Termux must find them just
+  // like the android/arm64 build does.
+  var prefix = managerConfig.TermuxPrefix()
+  if (prefix != "") {
+    // Where the Termux packages actually install: wrappers and
+    // native binaries in bin/, the Kotlin distribution under
+    // opt/kotlin, and the apksigner/d8 jars in share/java.
+    candidates = append(candidates,
+      managerFilepath.Join(prefix, "bin", name),
+      managerFilepath.Join(prefix, "opt", "kotlin", "bin", name),
+      managerFilepath.Join(prefix, "share", "java", name))
+  }
+  candidates = append(candidates,
+    managerFilepath.Join(home, ".local", "bin", name),
+    managerFilepath.Join("/usr", "local", "bin", name))
+  for (candidate of candidates) {
+    var _, statErr = managerOs.Stat(candidate)
+    if (statErr == null) {
+      return candidate, null
+    }
+  }
+  return "", error(`${name} not found in PATH or common locations`)
+}
+
+// versionMarker returns the path to the version marker file.
+func versionMarker(toolsDir: string): string {
+  return managerFilepath.Join(toolsDir, ".version")
+}
+
+// readVersion reads the version from the marker file.
+func readVersion(toolsDir: string): string {
+  var data, err = managerOs.ReadFile(versionMarker(toolsDir))
+  if (err != null) {
+    return ""
+  }
+  return managerStrings.TrimSpace(string(data))
+}
+
+// writeVersion writes the version to the marker file.
+func writeVersion(toolsDir: string, version: string): error {
+  return managerOs.WriteFile(versionMarker(toolsDir), []byte(version), 0o644)
+}
+
+// setExecutable sets the executable permission on a file. Kept
+// for the embedded-tools setup path.
+func setExecutable(path: string): error {
+  var info, err = managerOs.Stat(path)
+  if (err != null) {
+    return err
+  }
+  if (info.Mode() & 0o111 != 0) {
+    return null
+  }
+  return managerOs.Chmod(path, info.Mode() | 0o111)
+}
+
+// cachedTool provides thread-safe caching for resolved tool paths.
+interface CachedTool {
+  mu: managerSync.RWMutex
+  paths: map[string]string
+}
+
+func newCachedTool(): *CachedTool {
+  return &CachedTool{paths: map[string]string{}}
+}
+
+func (c: *CachedTool) Get(name: string): (string, bool) {
+  c.mu.RLock()
+  defer c.mu.RUnlock()
+  var path, ok = c.paths[name]
+  return path, ok
+}
+
+func (c: *CachedTool) Set(name: string, path: string) {
+  c.mu.Lock()
+  defer c.mu.Unlock()
+  c.paths[name] = path
+}
+
+// Clear drops every cached resolution, so tools downloaded
+// during this process (setup, the build preflight offer) are
+// re-resolved and the managed pinned copy wins over a PATH copy
+// cached earlier.
+func (c: *CachedTool) Clear() {
+  c.mu.Lock()
+  defer c.mu.Unlock()
+  c.paths = map[string]string{}
+}
+
+export { ConfigFor, New }

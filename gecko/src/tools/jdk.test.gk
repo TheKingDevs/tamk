@@ -1,0 +1,253 @@
+package tools
+
+import jdkTestErrors from "errors"
+import jdkTestOs from "os"
+import jdkTestFilepath from "path/filepath"
+import jdkTestStrings from "strings"
+import jdkTestTime from "time"
+import { describe as jdkDescribe, expect as jdkExpect, it as jdkIt } from "gecko/test"
+
+// Fake filesystem entries for the resolver precedence cases:
+// every external signal is a field, so precedence is proven
+// without touching the real environment.
+interface FakeDirEntry {
+  name: string
+  dir: bool
+}
+
+func (e: FakeDirEntry) Name(): string {
+  return e.name
+}
+
+func (e: FakeDirEntry) IsDir(): bool {
+  return e.dir
+}
+
+func (e: FakeDirEntry) Type(): jdkTestOs.FileMode {
+  return 0
+}
+
+func (e: FakeDirEntry) Info(): (jdkTestOs.FileInfo, error) {
+  return FakeFileInfo{name: e.name}, null
+}
+
+interface FakeFileInfo {
+  name: string
+  mode: jdkTestOs.FileMode
+}
+
+func (i: FakeFileInfo) Name(): string {
+  return i.name
+}
+
+func (i: FakeFileInfo) Size(): int64 {
+  return 1
+}
+
+func (i: FakeFileInfo) Mode(): jdkTestOs.FileMode {
+  return i.mode
+}
+
+func (i: FakeFileInfo) ModTime(): jdkTestTime.Time {
+  var zero: jdkTestTime.Time
+  return zero
+}
+
+func (i: FakeFileInfo) IsDir(): bool {
+  return i.mode.IsDir()
+}
+
+func (i: FakeFileInfo) Sys(): any {
+  return null
+}
+
+export { Name, IsDir, Type, Info, Size, Mode, ModTime, Sys }
+
+// fakeResolver builds a resolver over a set of executable file
+// paths, registering every ancestor so readDir can list JVM
+// roots.
+func fakeResolver(goos: string, termux: bool, prefix: string, toolsDir: string, env: map[string]string, pathHits: map[string]string, files: ...string): JdkResolver {
+  var fileSet = map[string]bool{}
+  var dirs = map[string][]jdkTestOs.DirEntry{}
+  for (file of files) {
+    fileSet[file] = true
+    var dir = jdkTestFilepath.Dir(file)
+    while (dir != "." && dir != string(jdkTestFilepath.Separator)) {
+      var parent = jdkTestFilepath.Dir(dir)
+      var found = false
+      for (entry of dirs[parent]) {
+        if (entry.Name() == jdkTestFilepath.Base(dir)) {
+          found = true
+        }
+      }
+      if (!found) {
+        dirs[parent] = append(dirs[parent], FakeDirEntry{name: jdkTestFilepath.Base(dir), dir: true})
+      }
+      dir = parent
+    }
+  }
+  return JdkResolver{
+    lookPath: func(name: string): (string, error) {
+      var path, ok = pathHits[name]
+      if (ok) {
+        return path, null
+      }
+      return "", jdkTestErrors.New("not in PATH")
+    },
+    getenv: func(key: string): string {
+      return env[key]
+    },
+    stat: func(path: string): (jdkTestOs.FileInfo, error) {
+      if (fileSet[path]) {
+        return FakeFileInfo{name: jdkTestFilepath.Base(path), mode: 0o755}, null
+      }
+      return null, jdkTestOs.ErrNotExist
+    },
+    readDir: func(path: string): ([]jdkTestOs.DirEntry, error) {
+      var entries, ok = dirs[path]
+      if (ok) {
+        return entries, null
+      }
+      return null, jdkTestOs.ErrNotExist
+    },
+    goos: goos,
+    termux: termux,
+    termuxPrefix: prefix,
+    toolsDir: toolsDir,
+    home: "/home/tester",
+  }
+}
+
+interface GuidanceCase {
+  goos: string
+  termux: bool
+  want: string
+}
+
+func TestJDKResolver() {
+  jdkDescribe("JDK resolver precedence", () => {
+      // PATH beats JAVA_HOME beats the Termux JVM beats the
+      // managed tools directory.
+      jdkIt("resolves in precedence order", () => {
+          var prefix = "/data/data/com.termux/files/usr"
+          var toolsDir = "/home/tester/.tamk/tools/android"
+          var javaHome = "/opt/jdk"
+          var termuxKeytool = jdkTestFilepath.Join(prefix, "lib", "jvm", "java-21-openjdk", "bin", "keytool")
+          var managedKeytool = jdkTestFilepath.Join(toolsDir, "bin", "keytool")
+          var javaHomeKeytool = jdkTestFilepath.Join(javaHome, "bin", "keytool")
+          var all = []string{termuxKeytool, managedKeytool, javaHomeKeytool}
+          var byPath = fakeResolver("android", true, prefix, toolsDir,
+            map[string]string{"JAVA_HOME": javaHome},
+            map[string]string{"keytool": "/prefix/bin/keytool"}, all...)
+          var got, err = byPath.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe("/prefix/bin/keytool")
+          var byJavaHome = fakeResolver("android", true, prefix, toolsDir,
+            map[string]string{"JAVA_HOME": javaHome}, null, all...)
+          got, err = byJavaHome.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(javaHomeKeytool)
+          var byTermux = fakeResolver("android", true, prefix, toolsDir, null, null, all...)
+          got, err = byTermux.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(termuxKeytool)
+          var byManaged = fakeResolver("android", true, prefix, toolsDir, null, null, managedKeytool)
+          got, err = byManaged.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(managedKeytool)
+        })
+      // The Termux failure mode: keytool exists only inside the
+      // JVM directory, off the PATH and without JAVA_HOME. It
+      // must still resolve, java-21 must win over java-17, and
+      // java-17 alone must still work as a fallback.
+      jdkIt("finds the Termux JVM variants", () => {
+          var prefix = "/data/data/com.termux/files/usr"
+          var kt21 = jdkTestFilepath.Join(prefix, "lib", "jvm", "java-21-openjdk", "bin", "keytool")
+          var kt17 = jdkTestFilepath.Join(prefix, "lib", "jvm", "java-17-openjdk", "bin", "keytool")
+          var prefixBin = jdkTestFilepath.Join(prefix, "bin", "keytool")
+          var both = fakeResolver("android", true, prefix, "", null, null, kt17, kt21, prefixBin)
+          var got, err = both.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(kt21)
+          var only17 = fakeResolver("android", true, prefix, "", null, null, kt17)
+          got, err = only17.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(kt17)
+          var onlyBin = fakeResolver("android", true, prefix, "", null, null, prefixBin)
+          got, err = onlyBin.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(prefixBin)
+          // $PREFIX alone (other Termux signals scrubbed) still
+          // finds it.
+          var prefixOnly = fakeResolver("linux", false, "", "",
+            map[string]string{"PREFIX": prefix}, null, kt21)
+          got, err = prefixOnly.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(kt21)
+        })
+      jdkIt("names the exact install command per platform", () => {
+          var cases = []GuidanceCase{
+            GuidanceCase{goos: "android", termux: true, want: "pkg install -y openjdk-21"},
+            GuidanceCase{goos: "linux", termux: false, want: "sudo apt install openjdk-21-jdk"},
+            GuidanceCase{goos: "darwin", termux: false, want: "brew install openjdk@21"},
+            GuidanceCase{goos: "windows", termux: false, want: "winget install --exact --id Microsoft.OpenJDK.21"},
+          }
+          for (tc of cases) {
+            var resolver = fakeResolver(tc.goos, tc.termux, "", "", null, null)
+            var _, err = resolver.resolve("keytool")
+            jdkExpect(err).not.toBeNull()
+            jdkExpect(jdkTestErrors.Is(err, ErrJDKToolNotFound)).toBe(true)
+            var missing: *MissingJDKToolError
+            jdkExpect(jdkTestErrors.As(err, &missing)).toBe(true)
+            jdkExpect(missing.Tool).toBe("keytool")
+            jdkExpect(jdkTestStrings.Contains(err.Error(), tc.want)).toBe(true)
+          }
+        })
+      // Windows: a plain "java" request finds java.exe under
+      // JAVA_HOME.
+      jdkIt("finds java.exe on Windows", () => {
+          var javaHome = "C:\\Program Files\\Microsoft\\jdk-21"
+          var want = jdkTestFilepath.Join(javaHome, "bin", "java.exe")
+          var resolver = fakeResolver("windows", false, "", "",
+            map[string]string{"JAVA_HOME": javaHome}, null, want)
+          var got, err = resolver.resolve("java")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(want)
+        })
+      // Real filesystem: keytool only in the simulated Termux
+      // JVM tree, empty PATH, no JAVA_HOME.
+      jdkIt("resolves from a real Termux tree on disk", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var root = toolsTempDir()
+          defer jdkTestOs.RemoveAll(root)
+          var prefix = jdkTestFilepath.Join(root, "usr")
+          var binDir = jdkTestFilepath.Join(prefix, "lib", "jvm", "java-21-openjdk", "bin")
+          var want = jdkTestFilepath.Join(binDir, "keytool")
+          writeToolsFile(want, "#!/bin/sh\n", 0o755)
+          jdkTestOs.Setenv("PATH", toolsTempDir())
+          jdkTestOs.Setenv("JAVA_HOME", "")
+          jdkTestOs.Setenv("PREFIX", prefix)
+          jdkTestOs.Setenv("TERMUX_VERSION", "test")
+          var got, err = ResolveKeytool(toolsTempDir())
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(want)
+        })
+      jdkIt("classifies JDK tools and derives the JDK home", () => {
+          jdkExpect(IsJDKTool("java")).toBe(true)
+          jdkExpect(IsJDKTool("keytool.exe")).toBe(true)
+          jdkExpect(IsJDKTool("javac")).toBe(true)
+          jdkExpect(IsJDKTool("aapt2")).toBe(false)
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var root = toolsTempDir()
+          defer jdkTestOs.RemoveAll(root)
+          var jdk = jdkTestFilepath.Join(root, "jdk")
+          writeToolsFile(jdkTestFilepath.Join(jdk, "bin", "java"), "#!/bin/sh\n", 0o755)
+          jdkTestOs.Setenv("PATH", toolsTempDir())
+          jdkTestOs.Setenv("JAVA_HOME", jdk)
+          jdkTestOs.Setenv("HOME", root)
+          jdkExpect(JDKHome("")).toBe(jdk)
+        })
+    })
+}

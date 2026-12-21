@@ -1,0 +1,80 @@
+//go:build !windows
+package tools
+
+import stubEmbeddedContext from "context"
+import stubEmbeddedRuntime from "runtime"
+
+// StubEmbeddedManager is the embedded manager on platforms
+// where the embedded tool set does not ship: every tool but
+// the JDK ones reports unavailable, naming the platform.
+class StubEmbeddedManager extends ToolManager {
+  cfg: Config
+
+  constructor(cfg: Config) {
+    super()
+    this.cfg = cfg
+  }
+
+  Setup(): error {
+    return error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  IsSetup(): bool {
+    return false
+  }
+
+  AAPT2(ctx: stubEmbeddedContext.Context): (string, error) {
+    return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  ApkSigner(ctx: stubEmbeddedContext.Context): (string, error) {
+    return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  Zipalign(ctx: stubEmbeddedContext.Context): (string, error) {
+    return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  D8(ctx: stubEmbeddedContext.Context): (string, error) {
+    return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  R8(ctx: stubEmbeddedContext.Context): (string, error) {
+    return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  KotlinCompiler(ctx: stubEmbeddedContext.Context): (string, error) {
+    return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  Bundletool(ctx: stubEmbeddedContext.Context): (string, error) {
+    return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  // Keytool resolves the JDK keytool even though the embedded
+  // build tools are unavailable on this platform.
+  Keytool(ctx: stubEmbeddedContext.Context): (string, error) {
+    return ResolveKeytool(this.cfg.ToolsDir)
+  }
+
+  // Java resolves the JDK java binary; see Keytool.
+  Java(ctx: stubEmbeddedContext.Context): (string, error) {
+    return ResolveJava(this.cfg.ToolsDir)
+  }
+
+  SDKJar(): (string, error) {
+    return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+
+  ToolsDir(): string {
+    return ""
+  }
+
+  DownloadMissingTools(ctx: stubEmbeddedContext.Context, names: []string): error {
+    return error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
+  }
+}
+
+func embeddedManagerFor(cfg: Config): *ToolManager {
+  return new StubEmbeddedManager(cfg)
+}

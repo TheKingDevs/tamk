@@ -1,0 +1,731 @@
+//go:build !windows
+package tools
+
+import systemContext from "context"
+import systemOs from "os"
+import systemFilepath from "path/filepath"
+import systemStrings from "strings"
+import systemSync from "sync"
+import systemConfig from "tamk/config"
+import systemLogger from "tamk/logger"
+
+// SystemState is everything the system tool manager carries:
+// the configuration, the resolution cache, the fallback
+// warnings already said, and the setup probe cache. The
+// manager class below is a thin contract shell over it, so the
+// download half (download_system.gk) can live in its own file
+// as methods on the same state.
+interface SystemState {
+  cfg: Config
+  cache: *CachedTool
+  toolsDir: string
+  // warnedFallback remembers the managed copies already
+  // reported as not running, so the plain-language fallback
+  // warning is said once per tool, not once per resolution.
+  warnMu: systemSync.Mutex
+  warnedFallback: map[string]bool
+  // probeCache holds version probe results for setup's two
+  // probe rounds; see probeToolCached.
+  probeMu: systemSync.Mutex
+  probeCache: map[string]ToolProbe
+}
+
+// SystemToolManager uses system-installed tools with the
+// managed pinned copies setup downloads winning over them.
+class SystemToolManager extends ToolManager {
+  state: *SystemState
+
+  constructor(cfg: Config) {
+    super()
+    this.state = &SystemState{cfg: cfg, cache: newCachedTool(), toolsDir: cfg.ToolsDir}
+  }
+
+  Setup(): error {
+    return this.state.setup()
+  }
+
+  IsSetup(): bool {
+    return this.state.isSetup()
+  }
+
+  AAPT2(ctx: systemContext.Context): (string, error) {
+    return this.state.aapt2()
+  }
+
+  ApkSigner(ctx: systemContext.Context): (string, error) {
+    return this.state.apkSigner()
+  }
+
+  Zipalign(ctx: systemContext.Context): (string, error) {
+    return this.state.zipalign()
+  }
+
+  D8(ctx: systemContext.Context): (string, error) {
+    return this.state.d8()
+  }
+
+  R8(ctx: systemContext.Context): (string, error) {
+    return this.state.r8()
+  }
+
+  KotlinCompiler(ctx: systemContext.Context): (string, error) {
+    return this.state.kotlinCompiler()
+  }
+
+  Bundletool(ctx: systemContext.Context): (string, error) {
+    return this.state.bundletool()
+  }
+
+  Keytool(ctx: systemContext.Context): (string, error) {
+    return this.state.keytool()
+  }
+
+  Java(ctx: systemContext.Context): (string, error) {
+    return this.state.java()
+  }
+
+  SDKJar(): (string, error) {
+    return this.state.sdkJar()
+  }
+
+  ToolsDir(): string {
+    return this.state.toolsDir
+  }
+
+  DownloadMissingTools(ctx: systemContext.Context, names: []string): error {
+    return this.state.downloadMissingTools(ctx, names)
+  }
+}
+
+func newSystemManager(cfg: Config): *SystemToolManager {
+  return new SystemToolManager(cfg)
+}
+
+func systemManagerFor(cfg: Config): *ToolManager {
+  return new SystemToolManager(cfg)
+}
+
+// setup extracts android.jar and downloads every build tool
+// that is not already available, so a clean machine can build
+// after setup without hunting down aapt2/kotlinc/d8/apksigner/
+// zipalign/bundletool.
+//
+// Setup is also the repair path for an installation that is
+// present but broken: a managed script Termux cannot exec is
+// fixed in place before anything is probed or downloaded, so
+// re-running setup heals it without deleting the tools
+// directory or fetching the archive again. And setup is only
+// complete when every tool actually runs: after provisioning,
+// each downloadable tool is probed with the environment a
+// build would give it, and a copy that reports no version (or
+// a managed copy reporting a version other than the pin) makes
+// setup incomplete with guidance, instead of ending in a false
+// "ready" that the next build contradicts. On Termux the
+// native tools come from pkg, so a setup that downloaded the
+// jars but still lacks aapt2/zipalign must say exactly that
+// too.
+func (m: *SystemState) setup(): error {
+  var jarErr = m.ensureAndroidJar()
+  if (jarErr != null) {
+    return jarErr
+  }
+  var ctx = systemContext.Background()
+  var repairErr = m.repairManagedTools()
+  if (repairErr != null) {
+    return repairErr
+  }
+  var downloadErr = m.downloadMissingTools(ctx, null)
+  if (downloadErr != null) {
+    return downloadErr
+  }
+  // Extraction already repairs what it writes; a second pass
+  // covers anything provisioning merged in beside it.
+  var secondRepairErr = m.repairManagedTools()
+  if (secondRepairErr != null) {
+    return secondRepairErr
+  }
+  var missing = CheckMissing(ctx, m.asManager(), allDownloadableTools)
+  if (len(missing) > 0) {
+    return error(`${MissingGuidance(missing)}`)
+  }
+  return m.validateDownloadableTools(ctx)
+}
+
+// asManager is this state seen through the contract, for the
+// shared preflight.
+func (m: *SystemState) asManager(): *ToolManager {
+  var manager = new SystemToolManager(m.cfg)
+  manager.state = m
+  return manager
+}
+
+// repairManagedTools fixes managed scripts this device cannot
+// exec (see script_repair.gk). The plain-language notice is
+// said once by the repair itself, whichever path repaired
+// first.
+func (m: *SystemState) repairManagedTools(): error {
+  var repaired, err = repairManagedScripts(m.toolsDir)
+  if (len(repaired) > 0) {
+    systemLogger.Debug(`Repaired managed scripts: ${systemStrings.Join(repaired, ", ")}`)
+    m.cache.Clear()
+    m.clearProbeCache()
+  }
+  return err
+}
+
+// validateDownloadableTools probes every downloadable tool the
+// way a build would run it and reports the ones that do not
+// run: no version at all, below the supported minimum, or a
+// managed copy reporting a version other than the pin. The one
+// exception is a PATH zipalign, whose unknown version is
+// benign (no version flag, no source.properties in the Termux
+// package). Resolution alone never proves a tool runs — a
+// script pointing at an interpreter this device does not have
+// resolves fine and fails every build — so this probe is what
+// setup's "ready" stands on.
+func (m: *SystemState) validateDownloadableTools(ctx: systemContext.Context): error {
+  var probes = m.probeAllTools(ctx, allDownloadableTools)
+  var broken: []string
+  var brokenNames: []string
+  for (i, name of allDownloadableTools) {
+    if (!probes[i].resolved) {
+      continue
+    }
+    var version = probes[i].version
+    var managed = probes[i].managed
+    switch () {
+      case version == unknownVersion && name == toolZipalign && !managed: {
+        // Benign: see the version policy in versions.gk.
+      }
+      case version == unknownVersion: {
+        broken = append(broken, `${name} (does not run)`)
+        brokenNames = append(brokenNames, name)
+      }
+      case BelowMinimum(name, version): {
+        broken = append(broken, `${name} ${version} (older than supported)`)
+        brokenNames = append(brokenNames, name)
+      }
+      case managed && pinMismatch(name, version): {
+        var pin, _ = pinnedToolVersion(name)
+        broken = append(broken, `${name} ${version} (expected ${pin})`)
+        brokenNames = append(brokenNames, name)
+      }
+    }
+    systemLogger.Debug(`Setup probe: ${name} ${version} (${originLabel(managed)})`)
+  }
+  if (len(broken) == 0) {
+    return null
+  }
+  var guidance = `some build tools do not run on this device: ${systemStrings.Join(broken, ", ")}`
+  guidance += "\n  run 'tamk setup' again to repair or re-download them"
+  if (systemConfig.IsTermuxEnv()) {
+    var native: []MissingTool
+    for (name of brokenNames) {
+      var tool, ok = CatalogTool(name)
+      if (ok && tool.TermuxPackage != "") {
+        native = append(native, MissingTool{BuildTool: tool})
+      }
+    }
+    var packages = TermuxPackages(native)
+    if (len(packages) > 0) {
+      guidance += "\n  " + `reinstall the native tools with: pkg install -y ${systemStrings.Join(packages, " ")}`
+    }
+  }
+  // The jar and script tools run on the JDK; a missing or old
+  // JDK is the usual reason they report no version at all.
+  guidance += "\n  " + `if it persists, ${JDKInstallGuidance()}`
+  return error(`${guidance}`)
+}
+
+func originLabel(managed: bool): string {
+  if (managed) {
+    return "managed"
+  }
+  return "PATH"
+}
+
+// pinMismatch reports whether a managed copy's version differs
+// from the exact pin, for the tools whose version scheme is
+// the pin (see pinnedToolVersion).
+func pinMismatch(name: string, version: string): bool {
+  var pin, ok = pinnedToolVersion(name)
+  if (!ok) {
+    return false
+  }
+  var cmp, known = CompareVersions(version, pin)
+  return known && cmp != 0
+}
+
+// isManagedReference reports whether a resolved tool reference
+// (a plain path, or the "<java> -jar <jar>" / "<java> -cp
+// <jar> <class>" forms) points inside the managed tools
+// directory.
+func (m: *SystemState) isManagedReference(tool: string): bool {
+  var path = tool
+  var argv = toolReferenceArgv(tool)
+  if (len(argv) > 1) {
+    path = argv[2]
+  }
+  var rel, err = systemFilepath.Rel(m.toolsDir, path)
+  return err == null && rel != ".." &&
+  !systemStrings.HasPrefix(rel, ".." + string(systemOs.PathSeparator))
+}
+
+// resolveNamedTool resolves one catalog tool by name through
+// the same entry points the build uses.
+func (m: *SystemState) resolveNamedTool(ctx: systemContext.Context, name: string): (string, error) {
+  switch (name) {
+    case toolAAPT2: {
+      return m.aapt2()
+    }
+    case toolZipalign: {
+      return m.zipalign()
+    }
+    case toolKotlinc: {
+      return m.kotlinCompiler()
+    }
+    case toolApkSigner: {
+      return m.apkSigner()
+    }
+    case toolD8: {
+      return m.d8()
+    }
+    case toolR8: {
+      return m.r8()
+    }
+    case toolBundletool: {
+      return m.bundletool()
+    }
+    default {
+      return "", error(`unknown tool ${name}`)
+    }
+  }
+}
+
+// ensureAndroidJar extracts the embedded android.jar to its
+// one managed home when the version marker is stale or the
+// file is missing, and migrates the duplicate copy setup used
+// to download into development/sdk/. It never downloads: lazy
+// callers (SDKJar during a build) must not trigger a large
+// tool download mid-build.
+func (m: *SystemState) ensureAndroidJar(): error {
+  migrateLegacyAndroidJar(m.cfg, m.toolsDir)
+  if (userSDKJarExists(m.cfg, m.toolsDir)) {
+    return null
+  }
+  return ensureCanonicalAndroidJar(m.toolsDir)
+}
+
+// managedTool returns the pinned copy of a tool inside the
+// managed tools directory (build-tools/, kotlinc/bin/, or the
+// directory root for jars), or "". Native tools on Termux are
+// the exception: the managed archive there holds jars only,
+// and a native binary left in the directory could not run
+// under bionic, so it must never shadow the pkg copy.
+//
+// A managed script this device cannot exec is repaired in
+// place here, at resolution time, not only in setup: a build
+// must not be held hostage by an installation downloaded
+// before the repair existed, and the repair is a first-line
+// rewrite, not a download. The sibling layout resolution
+// depends on (the standard library and plugins next to the
+// launcher) is untouched.
+func (m: *SystemState) managedTool(name: string): string {
+  if ((name == toolAAPT2 || name == toolZipalign) && systemConfig.IsTermuxEnv()) {
+    return ""
+  }
+  var candidates = []string{
+    systemFilepath.Join(m.toolsDir, name),
+    systemFilepath.Join(m.toolsDir, "bin", name),
+    systemFilepath.Join(m.toolsDir, "build-tools", name),
+    systemFilepath.Join(m.toolsDir, "build-tools", "lib", name),
+    systemFilepath.Join(m.toolsDir, toolKotlinc, "bin", name),
+  }
+  for (candidate of candidates) {
+    var info, err = systemOs.Stat(candidate)
+    if (err == null && !info.IsDir()) {
+      var _, repairErr = repairManagedScript(candidate)
+      if (repairErr != null) {
+        systemLogger.Debug(`Could not repair managed ${name} at ${candidate}: ${repairErr}`)
+      }
+      return candidate
+    }
+  }
+  return ""
+}
+
+// resolveTool finds a tool in the managed tools directory
+// first — the pinned copy setup downloaded is the tested
+// combination and wins over whatever version the PATH or a
+// Termux package happens to carry — then on the PATH/common
+// locations, then in the Termux package locations. It never
+// probes versions and never downloads: a machine with only
+// PATH tools keeps building offline (see versions.gk for the
+// policy and the minimum versions).
+//
+// The one exception to managed-first: a managed script that
+// still cannot exec after the in-place repair (see
+// managedTool) must not shadow a working copy installed on the
+// device. Resolution then falls back to the system copy with a
+// plain-language warning; with no system copy the managed path
+// is returned anyway, so the build stage fails with the real
+// cause instead of a misleading "not found".
+func (m: *SystemState) resolveTool(name: string): (string, error) {
+  if (IsJDKTool(name)) {
+    return ResolveJDKTool(name, m.toolsDir)
+  }
+  var managed = m.managedTool(name)
+  if (managed != "" && scriptRuns(managed)) {
+    return managed, null
+  }
+  var path, findErr = findTool(name)
+  if (findErr == null && path != managed) {
+    if (managed != "") {
+      m.warnManagedFallback(name, managed, path)
+    }
+    return path, null
+  }
+  // Termux package locations, for a scrubbed PATH: kotlin under
+  // opt/kotlin, apksigner/d8 jars in share/java, wrappers and
+  // native binaries in bin (findTool already checks bin, but a
+  // jar name only matches here).
+  var prefix = systemConfig.TermuxPrefix()
+  if (prefix != "") {
+    var candidates = []string{
+      systemFilepath.Join(prefix, "opt", "kotlin", "bin", name),
+      systemFilepath.Join(prefix, "share", "java", name),
+      systemFilepath.Join(prefix, "bin", name),
+    }
+    for (candidate of candidates) {
+      var info, err = systemOs.Stat(candidate)
+      if (err == null && !info.IsDir() && candidate != managed) {
+        if (managed != "") {
+          m.warnManagedFallback(name, managed, candidate)
+        }
+        return candidate, null
+      }
+    }
+  }
+  if (managed != "") {
+    return managed, null
+  }
+  return "", error(`${name} not found (run 'tamk setup' to download it)`)
+}
+
+// warnManagedFallback says once, in plain language, that the
+// downloaded copy of a tool could not run and the copy
+// installed on the device is being used instead; the paths are
+// verbose-only detail.
+func (m: *SystemState) warnManagedFallback(name: string, managed: string, system: string) {
+  m.warnMu.Lock()
+  if (m.warnedFallback == null) {
+    m.warnedFallback = map[string]bool{}
+  }
+  var already = m.warnedFallback[name]
+  m.warnedFallback[name] = true
+  m.warnMu.Unlock()
+  systemLogger.Debug(`Managed ${name} at ${managed} does not run; using ${system} instead`)
+  if (!already) {
+    systemLogger.Warn("A build tool copy downloaded by tamk could not run on this device, so the copy installed on the device will be used instead. Run 'tamk setup' to repair the downloaded copy.")
+  }
+}
+
+// termuxJar returns the jar a Termux package installed in
+// $PREFIX/share/java (apksigner.jar, d8.jar), or "". The bin/
+// wrappers those packages also install exec a bare `java` from
+// the PATH, which breaks when the PATH was scrubbed and the
+// JDK only exists in the JVM tree; running the jar through the
+// resolved java does not have that failure mode, and it is the
+// same jar/version.
+func (m: *SystemState) termuxJar(jarName: string): string {
+  var prefix = systemConfig.TermuxPrefix()
+  if (prefix == "") {
+    return ""
+  }
+  var jar = systemFilepath.Join(prefix, "share", "java", jarName)
+  var info, err = systemOs.Stat(jar)
+  if (err == null && !info.IsDir()) {
+    return jar
+  }
+  return ""
+}
+
+// managedOrTermuxJar returns the managed pinned jar when
+// present, else the Termux package jar, else "".
+func (m: *SystemState) managedOrTermuxJar(jarName: string): string {
+  var jar = m.managedTool(jarName)
+  if (jar != "") {
+    return jar
+  }
+  return m.termuxJar(jarName)
+}
+
+// managedSiblingJar returns lib/<jarName> next to a tool
+// script that resolved inside the managed tools directory, or
+// "" for PATH tools (whose wrappers are the platform's own and
+// stay untouched).
+func (m: *SystemState) managedSiblingJar(toolPath: string, jarName: string): string {
+  var rel, err = systemFilepath.Rel(m.toolsDir, toolPath)
+  if (err != null || rel == ".." ||
+  systemStrings.HasPrefix(rel, ".." + string(systemOs.PathSeparator))) {
+    return ""
+  }
+  var jar = systemFilepath.Join(systemFilepath.Dir(toolPath), "lib", jarName)
+  var info, statErr = systemOs.Stat(jar)
+  if (statErr == null && !info.IsDir()) {
+    return jar
+  }
+  return ""
+}
+
+// javaTool resolves a jar-based tool to a "<java> -jar <jar>"
+// reference: the managed pinned jar first, then the Termux
+// package jar, then generic resolution.
+func (m: *SystemState) javaTool(jarName: string): (string, error) {
+  var jar = m.managedTool(jarName)
+  if (jar == "") {
+    jar = m.termuxJar(jarName)
+  }
+  if (jar == "") {
+    var resolved, err = m.resolveTool(jarName)
+    if (err != null) {
+      return "", err
+    }
+    jar = resolved
+  }
+  var java, javaErr = ResolveJava(m.toolsDir)
+  if (javaErr != null) {
+    return "", error(`${jarName} found but java is not available`, javaErr)
+  }
+  return `${java} -jar ${jar}`, null
+}
+
+func (m: *SystemState) isSetup(): bool {
+  return readVersion(m.toolsDir) == systemConfig.DisplayVersion()
+}
+
+func (m: *SystemState) bundletool(): (string, error) {
+  var cached, ok = m.cache.Get(toolBundletool)
+  if (ok) {
+    return cached, null
+  }
+  // The managed pinned jar wins over a PATH bundletool, like
+  // every other downloadable tool.
+  if (m.managedTool("bundletool.jar") != "") {
+    var path, err = m.javaTool("bundletool.jar")
+    if (err != null) {
+      return "", error("bundletool not available", err)
+    }
+    m.cache.Set(toolBundletool, path)
+    return path, null
+  }
+  var path, resolveErr = m.resolveTool(toolBundletool)
+  if (resolveErr == null && !systemStrings.HasSuffix(path, ".jar")) {
+    m.cache.Set(toolBundletool, path)
+    return path, null
+  }
+  var jarPath, jarErr = m.javaTool("bundletool.jar")
+  if (jarErr != null) {
+    return "", error("bundletool not available", jarErr)
+  }
+  m.cache.Set(toolBundletool, jarPath)
+  return jarPath, null
+}
+
+func (m: *SystemState) aapt2(): (string, error) {
+  var cached, ok = m.cache.Get(toolAAPT2)
+  if (ok) {
+    return cached, null
+  }
+  var path, err = m.resolveTool(toolAAPT2)
+  if (err != null) {
+    return "", error("aapt2 not available", err)
+  }
+  m.cache.Set(toolAAPT2, path)
+  return path, null
+}
+
+func (m: *SystemState) apkSigner(): (string, error) {
+  var cached, ok = m.cache.Get(toolApkSigner)
+  if (ok) {
+    return cached, null
+  }
+  if (m.managedTool("apksigner.jar") != "" || m.termuxJar("apksigner.jar") != "") {
+    var path, err = m.javaTool("apksigner.jar")
+    if (err != null) {
+      return "", error("apksigner not available", err)
+    }
+    m.cache.Set(toolApkSigner, path)
+    return path, null
+  }
+  var path, err = m.resolveTool(toolApkSigner)
+  if (err != null) {
+    var jarPath, jarErr = m.javaTool("apksigner.jar")
+    if (jarErr != null) {
+      return "", error("apksigner not available", jarErr)
+    }
+    path = jarPath
+  } else {
+    var jar = m.managedSiblingJar(path, "apksigner.jar")
+    if (jar != "") {
+      // The managed build-tools apksigner script execs a bare
+      // `java` from the PATH; with a scrubbed PATH (JDK only in
+      // JAVA_HOME) signing died after minutes of build. Run the
+      // sibling jar through the resolved java instead — same
+      // jar, same version.
+      var java, javaErr = ResolveJava(m.toolsDir)
+      if (javaErr != null) {
+        return "", error("apksigner not available: apksigner.jar found but java is not available", javaErr)
+      }
+      path = `${java} -jar ${jar}`
+    }
+  }
+  m.cache.Set(toolApkSigner, path)
+  return path, null
+}
+
+func (m: *SystemState) zipalign(): (string, error) {
+  var cached, ok = m.cache.Get(toolZipalign)
+  if (ok) {
+    return cached, null
+  }
+  var path, err = m.resolveTool(toolZipalign)
+  if (err != null) {
+    return "", error("zipalign not available", err)
+  }
+  m.cache.Set(toolZipalign, path)
+  return path, null
+}
+
+func (m: *SystemState) d8(): (string, error) {
+  var cached, ok = m.cache.Get(toolD8)
+  if (ok) {
+    return cached, null
+  }
+  var jar = m.managedOrTermuxJar("d8.jar")
+  if (jar != "") {
+    // The d8 package wrapper execs bare `java`; run the jar
+    // through the resolved java instead. D8's entry point is a
+    // class in the jar, not the jar manifest.
+    var java, err = ResolveJava(m.toolsDir)
+    if (err != null) {
+      return "", error("d8 not available: d8.jar found but java is not available", err)
+    }
+    var path = `${java} -cp ${jar} com.android.tools.r8.D8`
+    m.cache.Set(toolD8, path)
+    return path, null
+  }
+  var path, err = m.resolveTool(toolD8)
+  if (err != null) {
+    var jarPath, jarErr = m.javaTool("d8.jar")
+    if (jarErr != null) {
+      return "", error("d8 not available", jarErr)
+    }
+    path = jarPath
+  } else {
+    var sibling = m.managedSiblingJar(path, "d8.jar")
+    if (sibling != "") {
+      // Same bare-`java` script problem as apksigner.
+      var java, javaErr = ResolveJava(m.toolsDir)
+      if (javaErr != null) {
+        return "", error("d8 not available: d8.jar found but java is not available", javaErr)
+      }
+      path = `${java} -cp ${sibling} com.android.tools.r8.D8`
+    }
+  }
+  m.cache.Set(toolD8, path)
+  return path, null
+}
+
+func (m: *SystemState) r8(): (string, error) {
+  var cached, ok = m.cache.Get(toolR8)
+  if (ok) {
+    return cached, null
+  }
+  // R8 ships inside d8.jar: prefer the managed pinned jar, then
+  // the Termux package jar (both run with the resolved java)
+  // over the bin/r8 wrapper, which execs a bare `java` from
+  // the PATH.
+  var jar = m.managedOrTermuxJar("d8.jar")
+  if (jar != "") {
+    var java, err = ResolveJava(m.toolsDir)
+    if (err != null) {
+      return "", error("r8 not available: d8.jar found but java is not available", err)
+    }
+    var path = `${java} -cp ${jar} com.android.tools.r8.R8`
+    m.cache.Set(toolR8, path)
+    return path, null
+  }
+  var path, err = m.resolveTool(toolR8)
+  if (err != null) {
+    var jarPath, jarErr = m.javaTool("r8.jar")
+    path = jarPath
+    err = jarErr
+  }
+  if (err != null) {
+    // R8 ships inside d8.jar; its manifest main class is D8, so
+    // R8 is launched by class name through -cp.
+    var d8Jar, jarErr = m.resolveTool("d8.jar")
+    if (jarErr != null) {
+      var d8Path, d8Err = m.resolveTool(toolD8)
+      if (d8Err == null) {
+        var sibling = systemFilepath.Join(systemFilepath.Dir(d8Path), "lib", "d8.jar")
+        var _, statErr = systemOs.Stat(sibling)
+        if (statErr == null) {
+          d8Jar = sibling
+          jarErr = null
+        }
+      }
+    }
+    if (jarErr != null) {
+      return "", error("r8 not available", err)
+    }
+    var java, javaErr = ResolveJava(m.toolsDir)
+    if (javaErr != null) {
+      return "", error("d8.jar found but java is not available", javaErr)
+    }
+    path = `${java} -cp ${d8Jar} com.android.tools.r8.R8`
+  }
+  m.cache.Set(toolR8, path)
+  return path, null
+}
+
+func (m: *SystemState) kotlinCompiler(): (string, error) {
+  var cached, ok = m.cache.Get(toolKotlinc)
+  if (ok) {
+    return cached, null
+  }
+  var path, err = m.resolveTool(toolKotlinc)
+  if (err != null) {
+    return "", error("kotlinc not available", err)
+  }
+  m.cache.Set(toolKotlinc, path)
+  return path, null
+}
+
+// keytool resolves the JDK keytool. It is deliberately not
+// cached: a wizard may install the JDK mid-session and
+// re-resolve in the same process.
+func (m: *SystemState) keytool(): (string, error) {
+  return ResolveKeytool(m.toolsDir)
+}
+
+// java resolves the JDK java binary; see keytool.
+func (m: *SystemState) java(): (string, error) {
+  return ResolveJava(m.toolsDir)
+}
+
+func (m: *SystemState) sdkJar(): (string, error) {
+  var cached, ok = m.cache.Get("sdk_jar")
+  if (ok) {
+    return cached, null
+  }
+  var path, err = resolveSDKJar(m.cfg, m.toolsDir, (): error => {
+      return m.ensureAndroidJar()
+    })
+  if (err != null) {
+    return "", err
+  }
+  m.cache.Set("sdk_jar", path)
+  return path, null
+}

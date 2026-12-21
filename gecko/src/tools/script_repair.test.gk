@@ -1,0 +1,308 @@
+//go:build !windows
+package tools
+
+import repairTestContext from "context"
+import repairTestHttp from "net/http"
+import repairTestHttptest from "net/http/httptest"
+import repairTestOs from "os"
+import repairTestExec from "os/exec"
+import repairTestFilepath from "path/filepath"
+import repairTestStrings from "strings"
+import { describe as repairDescribe, expect as repairExpect, it as repairIt } from "gecko/test"
+
+// fakeTermuxPrefix lays down a prefix with the interpreters a
+// real Termux prefix carries and points the environment at it,
+// so the repair logic sees the same layout it sees on a device
+// while the test host keeps its own /usr. It returns "" when
+// the host lacks an interpreter to link.
+func fakeTermuxPrefix(): string {
+  var root = toolsTempDir()
+  var prefix = repairTestFilepath.Join(root, "usr")
+  var mkdirErr = repairTestOs.MkdirAll(repairTestFilepath.Join(prefix, "bin"), 0o755)
+  if (mkdirErr != null) {
+    throw `mkdir prefix: ${mkdirErr}`
+  }
+  for (name of []string{"env", "bash", "sh"}) {
+    var real, lookErr = repairTestExec.LookPath(name)
+    if (lookErr != null) {
+      return ""
+    }
+    var linkErr = repairTestOs.Symlink(real, repairTestFilepath.Join(prefix, "bin", name))
+    if (linkErr != null) {
+      throw `link interpreter: ${linkErr}`
+    }
+  }
+  repairTestOs.Setenv("TERMUX_VERSION", "test")
+  repairTestOs.Setenv("PREFIX", prefix)
+  repairTestOs.Setenv("HOME", repairTestFilepath.Join(root, "home"))
+  repairTestOs.Setenv("PATH", repairTestFilepath.Join(prefix, "bin") + string(repairTestOs.PathListSeparator) + "/usr/bin:/bin")
+  return prefix
+}
+
+func firstLine(path: string): string {
+  var data, err = repairTestOs.ReadFile(path)
+  if (err != null) {
+    throw `read fixture: ${err}`
+  }
+  var line, _, _ = repairTestStrings.Cut(string(data), "\n")
+  return line
+}
+
+func TestScriptRepair() {
+  repairDescribe("managed script repair", () => {
+      // The downloaded Kotlin launcher names an interpreter
+      // Termux does not have (#!/usr/bin/env bash; there is no
+      // /usr). Extraction on Termux must rewrite the shebang to
+      // the prefix interpreter, make bin/ entries executable,
+      // and leave the sibling layout the build resolves the
+      // standard library from untouched — and the result must
+      // actually exec, which is the whole point.
+      repairIt("repairs extracted scripts on Termux", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var prefix = fakeTermuxPrefix()
+          if (prefix == "") {
+            return
+          }
+          var dir = toolsTempDir()
+          defer repairTestOs.RemoveAll(dir)
+          var zipPath = repairTestFilepath.Join(dir, "kotlin.zip")
+          writeZipEntries(zipPath, []ZipEntry{
+              ZipEntry{name: "kotlinc/bin/kotlinc", body: "#!/usr/bin/env bash\necho \"kotlinc-jvm 2.5.0 (JRE 21)\" >&2\n", mode: 0o644},
+              ZipEntry{name: "kotlinc/bin/kotlin", body: "#!/bin/sh\necho kotlin-launcher\n", mode: 0o644},
+              ZipEntry{name: "kotlinc/lib/kotlin-stdlib.jar", body: "stdlib-bytes", mode: 0o644},
+              ZipEntry{name: "kotlinc/lib/compose-compiler-plugin.jar", body: "plugin-bytes", mode: 0o644},
+            })
+          var toolsDir = repairTestFilepath.Join(toolsTempDir(), "tools", "android")
+          var err = extractZip(zipPath, toolsDir, false, (rel: string): bool => {
+              return repairTestStrings.HasPrefix(rel, "kotlinc/")
+            })
+          repairExpect(err).toBeNull()
+          var kotlinc = repairTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc")
+          repairExpect(firstLine(kotlinc)).toBe("#!" + repairTestFilepath.Join(prefix, "bin", "bash"))
+          repairExpect(firstLine(repairTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlin"))).toBe("#!" + repairTestFilepath.Join(prefix, "bin", "sh"))
+          for (rel of []string{"kotlinc/bin/kotlinc", "kotlinc/bin/kotlin"}) {
+            var info, statErr = repairTestOs.Stat(repairTestFilepath.Join(toolsDir, rel))
+            repairExpect(statErr).toBeNull()
+            repairExpect(info.Mode().Perm() == 0o755).toBe(true)
+          }
+          // Jars are not scripts: content stays as extracted.
+          var jarData, jarErr = repairTestOs.ReadFile(repairTestFilepath.Join(toolsDir, "kotlinc", "lib", "kotlin-stdlib.jar"))
+          repairExpect(jarErr).toBeNull()
+          repairExpect(string(jarData)).toBe("stdlib-bytes")
+          // The resolved managed copy executes and reports its
+          // version.
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          var resolved, resolveErr = manager.KotlinCompiler(repairTestContext.Background())
+          repairExpect(resolveErr).toBeNull()
+          repairExpect(resolved).toBe(kotlinc)
+          repairExpect(ProbeVersion(repairTestContext.Background(), []string{resolved, "-version"})).toBe(PinnedKotlinVersion)
+        })
+      // Outside Termux extraction stays verbatim: a desktop
+      // script's shebang is correct there and must not be
+      // rewritten.
+      repairIt("leaves desktop extraction verbatim", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          repairTestOs.Setenv("TERMUX_VERSION", "")
+          repairTestOs.Setenv("PREFIX", "")
+          var dir = toolsTempDir()
+          defer repairTestOs.RemoveAll(dir)
+          var zipPath = repairTestFilepath.Join(dir, "kotlin.zip")
+          writeZipEntries(zipPath, []ZipEntry{
+              ZipEntry{name: "kotlinc/bin/kotlinc", body: "#!/usr/bin/env bash\necho hi\n", mode: 0o755},
+            })
+          var toolsDir = repairTestFilepath.Join(toolsTempDir(), "tools")
+          var err = extractZip(zipPath, toolsDir, false, (rel: string): bool => {
+              return true
+            })
+          repairExpect(err).toBeNull()
+          repairExpect(firstLine(repairTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc"))).toBe("#!/usr/bin/env bash")
+        })
+      // An installation downloaded before the extraction repair
+      // existed is healed in place: setup's repair pass fixes
+      // the launcher without re-downloading or deleting
+      // anything beside it.
+      repairIt("heals a broken managed install in place", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var prefix = fakeTermuxPrefix()
+          if (prefix == "") {
+            return
+          }
+          var toolsDir = repairTestFilepath.Join(toolsTempDir(), "tools", "android")
+          var kotlinc = repairTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc")
+          var jar = repairTestFilepath.Join(toolsDir, "kotlinc", "lib", "kotlin-compiler.jar")
+          // The broken install: desktop shebang, no executable
+          // bit.
+          writeToolsFile(kotlinc, "#!/usr/bin/env bash\necho \"kotlinc-jvm 2.5.0\" >&2\n", 0o644)
+          writeToolsFile(jar, "compiler-jar-bytes", 0o644)
+          var repaired, err = repairManagedScripts(toolsDir)
+          repairExpect(err).toBeNull()
+          repairExpect(len(repaired)).toBe(1)
+          repairExpect(repaired[0]).toBe(kotlinc)
+          repairExpect(firstLine(kotlinc)).toBe("#!" + repairTestFilepath.Join(prefix, "bin", "bash"))
+          var jarData, jarErr = repairTestOs.ReadFile(jar)
+          repairExpect(jarErr).toBeNull()
+          repairExpect(string(jarData)).toBe("compiler-jar-bytes")
+          var out, runErr = repairTestExec.Command(kotlinc, "-version").CombinedOutput()
+          repairExpect(runErr).toBeNull()
+          repairExpect(repairTestStrings.Contains(string(out), "2.5.0")).toBe(true)
+          // A second pass is a no-op: the install is healthy
+          // now.
+          var again, againErr = repairManagedScripts(toolsDir)
+          repairExpect(againErr).toBeNull()
+          repairExpect(len(again)).toBe(0)
+        })
+      // When the managed copy still cannot run after repair,
+      // resolution falls back to the copy installed on the
+      // device instead of shadowing it.
+      repairIt("falls back to the system copy when managed cannot run", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var prefix = fakeTermuxPrefix()
+          if (prefix == "") {
+            return
+          }
+          var root = toolsTempDir()
+          defer repairTestOs.RemoveAll(root)
+          var toolsDir = repairTestFilepath.Join(root, "tools", "android")
+          var managed = repairTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc")
+          // An interpreter program that exists nowhere: repair
+          // rewrites the shebang to the prefix env, and it still
+          // cannot run.
+          writeToolsFile(managed, "#!/usr/bin/env tamk-no-such-shell\necho never\n", 0o755)
+          var system = repairTestFilepath.Join(prefix, "opt", "kotlin", "bin", "kotlinc")
+          var script = "#!" + repairTestFilepath.Join(prefix, "bin", "sh") + "\necho \"kotlinc-jvm 2.5.0\" >&2\n"
+          writeToolsFile(system, script, 0o755)
+          repairTestOs.Setenv("PATH", toolsTempDir())
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          var got, err = manager.KotlinCompiler(repairTestContext.Background())
+          repairExpect(err).toBeNull()
+          repairExpect(got).toBe(system)
+        })
+      repairIt("parses shebang forms", () => {
+          var interp, program, args, ok = shebangProgram("#!/usr/bin/env bash")
+          repairExpect(ok).toBe(true)
+          repairExpect(interp).toBe("/usr/bin/env")
+          repairExpect(program).toBe("bash")
+          repairExpect(len(args)).toBe(0)
+          var _, program2, args2, ok2 = shebangProgram("#!/usr/bin/env -S bash -e")
+          repairExpect(ok2).toBe(true)
+          repairExpect(program2).toBe("bash")
+          repairExpect(repairTestStrings.Join(args2, " ")).toBe("-e")
+          var interp3, program3, _, ok3 = shebangProgram("#!/bin/sh -e")
+          repairExpect(ok3).toBe(true)
+          repairExpect(interp3).toBe("/bin/sh")
+          repairExpect(program3).toBe("sh")
+          var _, _, _, ok4 = shebangProgram("echo hi")
+          repairExpect(ok4).toBe(false)
+          var _, _, _, ok5 = shebangProgram("#!")
+          repairExpect(ok5).toBe(false)
+        })
+    })
+  repairDescribe("setup validation", () => {
+      // Setup must not call itself ready on resolution alone: a
+      // managed tool that does not run, or reports a version
+      // other than the pin, makes setup incomplete even after
+      // it re-downloads the pin (the fixture server serves the
+      // same broken copy), while a healthy set passes with no
+      // download at all.
+      repairIt("only reports ready when every tool runs", () => {
+          var healthy = "#!/bin/sh\necho 'kotlinc-jvm 2.5.0' >&2\n"
+          var hits = serveKotlinFixture(healthy)
+          var toolsDir = setupFixture(healthy)
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          repairExpect(manager.Setup()).toBeNull()
+          repairExpect(hits()).toBe(0)
+          repairTestOs.RemoveAll(repairTestFilepath.Dir(toolsDir))
+        })
+      repairIt("rejects a tool that does not run", () => {
+          var broken = "#!/bin/sh\nexit 1\n"
+          serveKotlinFixture(broken)
+          var toolsDir = setupFixture(broken)
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          var err = manager.Setup()
+          repairExpect(err).not.toBeNull()
+          repairExpect(repairTestStrings.Contains(err.Error(), "does not run")).toBe(true)
+          repairTestOs.RemoveAll(repairTestFilepath.Dir(toolsDir))
+        })
+      repairIt("rejects a managed version other than the pin", () => {
+          var wrong = "#!/bin/sh\necho 'kotlinc-jvm 2.6.0' >&2\n"
+          serveKotlinFixture(wrong)
+          var toolsDir = setupFixture(wrong)
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          var err = manager.Setup()
+          repairExpect(err).not.toBeNull()
+          repairExpect(repairTestStrings.Contains(err.Error(), `expected ${PinnedKotlinVersion}`)).toBe(true)
+          repairTestOs.RemoveAll(repairTestFilepath.Dir(toolsDir))
+        })
+    })
+}
+
+// setupFixture lays down a complete managed tool set whose
+// probes report the pinned versions, with a fake JDK whose java
+// answers each jar tool's version probe. The Kotlin launcher's
+// reported version is the variable under test. It scrubs and
+// sets the environment; the caller restores nothing because
+// each case re-scrubs through setupFixture itself.
+func setupFixture(kotlincScript: string): string {
+  scrubToolsEnv()
+  var root = toolsTempDir()
+  var toolsDir = repairTestFilepath.Join(root, "tools")
+  var jdk = repairTestFilepath.Join(root, "jdk")
+  writeToolsFile(repairTestFilepath.Join(jdk, "bin", "java"), "#!/bin/sh\n" +
+    "case \"$*\" in\n" +
+    "  *bundletool*) echo 1.18.3 ;;\n" +
+    "  *apksigner*) echo 0.9 ;;\n" +
+    "  *D8*) echo \"D8 9.2.4\" ;;\n" +
+    "  *R8*) echo \"R8 9.2.4\" ;;\n" +
+    "  *) echo 'openjdk version \"21.0.13\"' >&2 ;;\n" +
+    "esac\n", 0o755)
+  writeToolsFile(repairTestFilepath.Join(toolsDir, "build-tools", "aapt2"),
+    "#!/bin/sh\necho 'Android Asset Packaging Tool (aapt) 2.19-1'\n", 0o755)
+  writeToolsFile(repairTestFilepath.Join(toolsDir, "build-tools", "zipalign"), "#!/bin/sh\nexit 0\n", 0o755)
+  writeToolsFile(repairTestFilepath.Join(toolsDir, "build-tools", "source.properties"),
+    "Pkg.Revision=" + PinnedBuildToolsVersion + "\n", 0o644)
+  writeToolsFile(repairTestFilepath.Join(toolsDir, "build-tools", "lib", "apksigner.jar"), "jar", 0o644)
+  writeToolsFile(repairTestFilepath.Join(toolsDir, "build-tools", "lib", "d8.jar"), "jar", 0o644)
+  writeToolsFile(repairTestFilepath.Join(toolsDir, "bundletool.jar"), "jar", 0o644)
+  writeToolsFile(repairTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc"), kotlincScript, 0o755)
+  repairTestOs.Setenv("PATH", toolsTempDir())
+  repairTestOs.Setenv("JAVA_HOME", jdk)
+  repairTestOs.Setenv("PREFIX", "")
+  repairTestOs.Setenv("TERMUX_VERSION", "")
+  repairTestOs.Setenv("HOME", root)
+  return toolsDir
+}
+
+// serveKotlinFixture points the Kotlin download at a loopback
+// server serving one launcher script, and returns a hit
+// counter. The previous URLs are restored by the next call.
+var kotlinFixtureHits = 0
+
+var kotlinFixtureServer: *repairTestHttptest.Server
+
+func serveKotlinFixture(script: string): func(): int {
+  var kotlinZip = zipBytesOf([]ZipEntry{
+      ZipEntry{name: "kotlinc/bin/kotlinc", body: script, mode: 0o755},
+    })
+  if (kotlinFixtureServer != null) {
+    kotlinFixtureServer.Close()
+  }
+  kotlinFixtureHits = 0
+  kotlinFixtureServer = repairTestHttptest.NewServer(repairTestHttp.HandlerFunc(func(w: repairTestHttp.ResponseWriter, r: *repairTestHttp.Request) {
+        kotlinFixtureHits++
+        if (r.URL.Path == "/kotlin.zip") {
+          w.Write(kotlinZip)
+          return
+        }
+        repairTestHttp.NotFound(w, r)
+      }))
+  buildToolsDownloadURL = kotlinFixtureServer.URL + "/build-tools.zip"
+  kotlinDownloadURL = kotlinFixtureServer.URL + "/kotlin.zip"
+  bundletoolDownloadURL = kotlinFixtureServer.URL + "/bundletool.jar"
+  return (): int => {
+    return kotlinFixtureHits
+  }
+}

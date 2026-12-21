@@ -1,0 +1,79 @@
+//go:build windows
+package tools
+
+import stubSystemContext from "context"
+
+// StubSystemManager is the system manager on Windows, where
+// the embedded manager is the one that runs: every tool but
+// the JDK ones reports unavailable, naming the alternative.
+class StubSystemManager extends ToolManager {
+  cfg: Config
+
+  constructor(cfg: Config) {
+    super()
+    this.cfg = cfg
+  }
+
+  Setup(): error {
+    return error("system tools not available on Windows; use embedded tools")
+  }
+
+  IsSetup(): bool {
+    return false
+  }
+
+  AAPT2(ctx: stubSystemContext.Context): (string, error) {
+    return "", error("system tools not available on Windows; use embedded tools")
+  }
+
+  ApkSigner(ctx: stubSystemContext.Context): (string, error) {
+    return "", error("system tools not available on Windows; use embedded tools")
+  }
+
+  Zipalign(ctx: stubSystemContext.Context): (string, error) {
+    return "", error("system tools not available on Windows; use embedded tools")
+  }
+
+  D8(ctx: stubSystemContext.Context): (string, error) {
+    return "", error("system tools not available on Windows; use embedded tools")
+  }
+
+  R8(ctx: stubSystemContext.Context): (string, error) {
+    return "", error("system tools not available on Windows; use embedded tools")
+  }
+
+  KotlinCompiler(ctx: stubSystemContext.Context): (string, error) {
+    return "", error("system tools not available on Windows; use embedded tools")
+  }
+
+  Bundletool(ctx: stubSystemContext.Context): (string, error) {
+    return "", error("system tools not available on Windows; use embedded tools")
+  }
+
+  // Keytool resolves the JDK keytool even though the system
+  // build tools are unavailable on this platform.
+  Keytool(ctx: stubSystemContext.Context): (string, error) {
+    return ResolveKeytool(this.cfg.ToolsDir)
+  }
+
+  // Java resolves the JDK java binary; see Keytool.
+  Java(ctx: stubSystemContext.Context): (string, error) {
+    return ResolveJava(this.cfg.ToolsDir)
+  }
+
+  SDKJar(): (string, error) {
+    return "", error("system tools not available on Windows; use embedded tools")
+  }
+
+  ToolsDir(): string {
+    return ""
+  }
+
+  DownloadMissingTools(ctx: stubSystemContext.Context, names: []string): error {
+    return error("system tools not available on Windows; use embedded tools")
+  }
+}
+
+func systemManagerFor(cfg: Config): *ToolManager {
+  return new StubSystemManager(cfg)
+}

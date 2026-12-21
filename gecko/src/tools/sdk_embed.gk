@@ -1,0 +1,10 @@
+package tools
+
+import _ from "embed"
+
+// The base android.jar, embedded in every build: it is the one
+// managed platform copy SDKJar extracts (see android_jar.gk),
+// so the binary carries it on every platform, Termux included.
+//
+//go:embed binaries/sdk/android.jar
+var androidJar: []byte

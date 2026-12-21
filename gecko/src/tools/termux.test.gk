@@ -1,0 +1,275 @@
+//go:build !windows
+package tools
+
+import termuxTestBytes from "bytes"
+import termuxTestContext from "context"
+import termuxTestHttp from "net/http"
+import termuxTestHttptest from "net/http/httptest"
+import termuxTestOs from "os"
+import termuxTestFilepath from "path/filepath"
+import termuxTestStrings from "strings"
+import { describe as termuxDescribe, expect as termuxExpect, it as termuxIt } from "gecko/test"
+
+interface PlanCase {
+  goos: string
+  goarch: string
+  termux: bool
+  jarsOnly: bool
+}
+
+// zipBytesOf builds a fixture archive in memory.
+func zipBytesOf(entries: []ZipEntry): []byte {
+  var dir = toolsTempDir()
+  defer termuxTestOs.RemoveAll(dir)
+  var path = termuxTestFilepath.Join(dir, "fixture.zip")
+  writeZipEntries(path, entries)
+  var data, err = termuxTestOs.ReadFile(path)
+  if (err != null) {
+    throw `read fixture zip: ${err}`
+  }
+  return data
+}
+
+// toolFixtureServer serves the three download artifacts over
+// loopback and points the download URLs at it. The returned
+// restore function puts the official URLs back.
+func toolFixtureServer(buildToolsZip: []byte, kotlinZip: []byte): (string, func()) {
+  var server = termuxTestHttptest.NewServer(termuxTestHttp.HandlerFunc(func(w: termuxTestHttp.ResponseWriter, r: *termuxTestHttp.Request) {
+        switch (r.URL.Path) {
+          case "/build-tools.zip": {
+            w.Write(buildToolsZip)
+          }
+          case "/kotlin.zip": {
+            w.Write(kotlinZip)
+          }
+          case "/bundletool.jar": {
+            w.Write([]byte("bundletool-jar"))
+          }
+          default {
+            termuxTestHttp.NotFound(w, r)
+          }
+        }
+      }))
+  var oldBuild = buildToolsDownloadURL
+  var oldKotlin = kotlinDownloadURL
+  var oldBundle = bundletoolDownloadURL
+  buildToolsDownloadURL = server.URL + "/build-tools.zip"
+  kotlinDownloadURL = server.URL + "/kotlin.zip"
+  bundletoolDownloadURL = server.URL + "/bundletool.jar"
+  return server.URL, () => {
+    buildToolsDownloadURL = oldBuild
+    kotlinDownloadURL = oldKotlin
+    bundletoolDownloadURL = oldBundle
+    server.Close()
+  }
+}
+
+func TestTermuxTools() {
+  termuxDescribe("build-tools download plan", () => {
+      // The official build-tools archive only provides runnable
+      // native binaries on desktop amd64/macOS. On Termux and
+      // non-amd64 Linux tamk must extract the jars only — never
+      // install a binary that cannot execute and then fail
+      // mid-build.
+      termuxIt("extracts jars only where native cannot run", () => {
+          var savedURL = buildToolsDownloadURL
+          buildToolsDownloadURL = ""
+          defer func() {
+            buildToolsDownloadURL = savedURL
+          }()
+          var cases = []PlanCase{
+            PlanCase{goos: "linux", goarch: "amd64", termux: false, jarsOnly: false},
+            PlanCase{goos: "darwin", goarch: "arm64", termux: false, jarsOnly: false},
+            PlanCase{goos: "linux", goarch: "arm64", termux: true, jarsOnly: true},
+            PlanCase{goos: "android", goarch: "arm64", termux: true, jarsOnly: true},
+            PlanCase{goos: "linux", goarch: "arm64", termux: false, jarsOnly: true},
+            PlanCase{goos: "linux", goarch: "amd64", termux: true, jarsOnly: true},
+          }
+          for (tc of cases) {
+            var url, jarsOnly, err = buildToolsPlan(tc.goos, tc.goarch, tc.termux)
+            termuxExpect(err).toBeNull()
+            termuxExpect(jarsOnly).toBe(tc.jarsOnly)
+            termuxExpect(termuxTestStrings.HasPrefix(url, "https://dl.google.com/android/repository/build-tools_r")).toBe(true)
+            // The archive name drops trailing .0 components: the
+            // 37.0.0 pin ships as build-tools_r37_<os>.zip, and
+            // the full-pin name would 404.
+            termuxExpect(termuxTestStrings.Contains(url, "r37.0.0")).toBe(false)
+            termuxExpect(termuxTestStrings.Contains(url, "build-tools_r37_")).toBe(true)
+          }
+          var _, _, planErr = buildToolsPlan("plan9", "amd64", false)
+          termuxExpect(planErr).not.toBeNull()
+        })
+    })
+  termuxDescribe("Termux package locations", () => {
+      // Tools installed by Termux packages resolve from where
+      // the packages actually put them, with a scrubbed PATH:
+      // native binaries and wrappers in $PREFIX/bin, kotlin
+      // under $PREFIX/opt/kotlin, and the apksigner/d8 jars in
+      // $PREFIX/share/java run through the resolved JDK java
+      // (the wrappers exec a bare `java` from the PATH).
+      termuxIt("resolves every tool from the prefix layout", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var root = toolsTempDir()
+          defer termuxTestOs.RemoveAll(root)
+          var prefix = termuxTestFilepath.Join(root, "usr")
+          var toolsDir = termuxTestFilepath.Join(root, "home", ".tamk", "tools", "android")
+          var java = termuxTestFilepath.Join(prefix, "lib", "jvm", "java-21-openjdk", "bin", "java")
+          writeToolsFile(java, "fake", 0o755)
+          var aapt2 = termuxTestFilepath.Join(prefix, "bin", "aapt2")
+          writeToolsFile(aapt2, "fake", 0o755)
+          var zipalign = termuxTestFilepath.Join(prefix, "bin", "zipalign")
+          writeToolsFile(zipalign, "fake", 0o755)
+          var kotlinc = termuxTestFilepath.Join(prefix, "opt", "kotlin", "bin", "kotlinc")
+          writeToolsFile(kotlinc, "fake", 0o755)
+          var d8Jar = termuxTestFilepath.Join(prefix, "share", "java", "d8.jar")
+          writeToolsFile(d8Jar, "fake", 0o644)
+          var apksignerJar = termuxTestFilepath.Join(prefix, "share", "java", "apksigner.jar")
+          writeToolsFile(apksignerJar, "fake", 0o644)
+          // Wrappers exist too; the jar form must win for
+          // d8/r8/apksigner.
+          writeToolsFile(termuxTestFilepath.Join(prefix, "bin", "d8"), "fake", 0o755)
+          writeToolsFile(termuxTestFilepath.Join(prefix, "bin", "r8"), "fake", 0o755)
+          writeToolsFile(termuxTestFilepath.Join(prefix, "bin", "apksigner"), "fake", 0o755)
+          termuxTestOs.Setenv("PATH", toolsTempDir())
+          termuxTestOs.Setenv("JAVA_HOME", "")
+          termuxTestOs.Setenv("PREFIX", prefix)
+          termuxTestOs.Setenv("TERMUX_VERSION", "test")
+          termuxTestOs.Setenv("HOME", termuxTestFilepath.Join(root, "home"))
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          var checks = []ToolCheck{
+            ToolCheck{name: "aapt2", want: aapt2},
+            ToolCheck{name: "zipalign", want: zipalign},
+            ToolCheck{name: "kotlinc", want: kotlinc},
+            ToolCheck{name: "d8", want: `${java} -cp ${d8Jar} com.android.tools.r8.D8`},
+            ToolCheck{name: "r8", want: `${java} -cp ${d8Jar} com.android.tools.r8.R8`},
+            ToolCheck{name: "apksigner", want: `${java} -jar ${apksignerJar}`},
+          }
+          for (check of checks) {
+            var got, err = ResolveTool(termuxTestContext.Background(), manager, check.name)
+            termuxExpect(err).toBeNull()
+            termuxExpect(got).toBe(check.want)
+          }
+          var missing = CheckMissing(termuxTestContext.Background(), manager,
+            []string{"java", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8"})
+          termuxExpect(len(missing)).toBe(0)
+        })
+    })
+  termuxDescribe("downloading missing tools on Termux", () => {
+      // On Termux, downloading the missing tools fetches the
+      // jars and the Kotlin compiler into the managed tools
+      // directory and extracts NO native binary from the
+      // build-tools archive; aapt2/zipalign stay missing for
+      // pkg. Fixture archives are served over loopback.
+      termuxIt("fetches jars only and leaves natives for pkg", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var buildToolsZip = zipBytesOf([]ZipEntry{
+              ZipEntry{name: "android-15/aapt2", body: "native-x86_64", mode: 0o755},
+              ZipEntry{name: "android-15/zipalign", body: "native-x86_64", mode: 0o755},
+              ZipEntry{name: "android-15/lib/apksigner.jar", body: "apksigner-jar", mode: 0o644},
+              ZipEntry{name: "android-15/lib/d8.jar", body: "d8-jar", mode: 0o644},
+              ZipEntry{name: "android-15/NOTICE.txt", body: "notice", mode: 0o644},
+            })
+          var kotlinZip = zipBytesOf([]ZipEntry{
+              ZipEntry{name: "kotlinc/bin/kotlinc", body: "#!/bin/sh\n", mode: 0o755},
+              ZipEntry{name: "kotlinc/lib/compose-compiler-plugin.jar", body: "plugin", mode: 0o644},
+            })
+          var _, restore = toolFixtureServer(buildToolsZip, kotlinZip)
+          defer restore()
+          var root = toolsTempDir()
+          defer termuxTestOs.RemoveAll(root)
+          var prefix = termuxTestFilepath.Join(root, "usr")
+          var toolsDir = termuxTestFilepath.Join(root, "home", ".tamk", "tools", "android")
+          var jdk = termuxTestFilepath.Join(root, "jdk")
+          writeToolsFile(termuxTestFilepath.Join(jdk, "bin", "java"), "fake", 0o755)
+          termuxTestOs.Setenv("PATH", toolsTempDir())
+          termuxTestOs.Setenv("JAVA_HOME", jdk)
+          termuxTestOs.Setenv("PREFIX", prefix)
+          termuxTestOs.Setenv("TERMUX_VERSION", "test")
+          termuxTestOs.Setenv("HOME", termuxTestFilepath.Join(root, "home"))
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          var names = []string{"aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+          var err = manager.DownloadMissingTools(termuxTestContext.Background(), names)
+          termuxExpect(err).toBeNull()
+          for (rel of []string{
+              termuxTestFilepath.Join("build-tools", "lib", "apksigner.jar"),
+              termuxTestFilepath.Join("build-tools", "lib", "d8.jar"),
+              termuxTestFilepath.Join("kotlinc", "bin", "kotlinc"),
+              "bundletool.jar",
+            }) {
+            var _, statErr = termuxTestOs.Stat(termuxTestFilepath.Join(toolsDir, rel))
+            termuxExpect(statErr).toBeNull()
+          }
+          for (rel of []string{
+              termuxTestFilepath.Join("build-tools", "aapt2"),
+              termuxTestFilepath.Join("build-tools", "zipalign"),
+            }) {
+            var _, statErr = termuxTestOs.Stat(termuxTestFilepath.Join(toolsDir, rel))
+            termuxExpect(termuxTestOs.IsNotExist(statErr)).toBe(true)
+          }
+          var missing = CheckMissing(termuxTestContext.Background(), manager, names)
+          termuxExpect(termuxTestStrings.Join(Names(missing), " ")).toBe("aapt2 zipalign")
+          termuxExpect(termuxTestStrings.Contains(MissingGuidance(missing), "pkg install -y aapt2 aapt")).toBe(true)
+          // The downloaded bytes are the fixture bytes, landed
+          // whole.
+          var jarData, readErr = termuxTestOs.ReadFile(termuxTestFilepath.Join(toolsDir, "build-tools", "lib", "d8.jar"))
+          termuxExpect(readErr).toBeNull()
+          termuxExpect(termuxTestBytes.Equal(jarData, []byte("d8-jar"))).toBe(true)
+        })
+    })
+  termuxDescribe("setup provisioning policy", () => {
+      // Setup (nil names) provisions the pinned copy of a tool
+      // whose PATH version is below the supported minimum, and
+      // leaves a tool at or above the minimum alone: no
+      // download without need.
+      termuxIt("downloads only outdated or missing tools", () => {
+          var buildToolsZip = zipBytesOf([]ZipEntry{
+              ZipEntry{name: "android-15/aapt2", body: "native", mode: 0o755},
+              ZipEntry{name: "android-15/zipalign", body: "native", mode: 0o755},
+              ZipEntry{name: "android-15/lib/apksigner.jar", body: "apksigner-jar", mode: 0o644},
+              ZipEntry{name: "android-15/lib/d8.jar", body: "d8-jar", mode: 0o644},
+            })
+          var kotlinZip = zipBytesOf([]ZipEntry{
+              ZipEntry{name: "kotlinc/bin/kotlinc", body: "#!/bin/sh\n", mode: 0o755},
+            })
+          var _, restore = toolFixtureServer(buildToolsZip, kotlinZip)
+          defer restore()
+          // Outdated PATH compiler is replaced by the pin.
+          termuxExpect(setupDownloadsKotlinc("2.4.0")).toBe(true)
+          // Current PATH compiler is left alone.
+          termuxExpect(setupDownloadsKotlinc(PinnedKotlinVersion)).toBe(false)
+        })
+    })
+}
+
+// setupDownloadsKotlinc runs the setup provisioning pass with a
+// PATH kotlinc reporting pathVersion and reports whether the
+// managed copy was downloaded. Missing tools are provisioned
+// either way, asserted here.
+func setupDownloadsKotlinc(pathVersion: string): bool {
+  var saved = scrubToolsEnv()
+  defer restoreToolsEnv(saved)
+  var root = toolsTempDir()
+  defer termuxTestOs.RemoveAll(root)
+  var pathDir = termuxTestFilepath.Join(root, "bin")
+  var script = "#!/bin/sh\necho 'kotlinc-jvm " + pathVersion + " (JRE 21)' >&2\n"
+  writeToolsFile(termuxTestFilepath.Join(pathDir, "kotlinc"), script, 0o755)
+  var jdk = termuxTestFilepath.Join(root, "jdk")
+  writeToolsFile(termuxTestFilepath.Join(jdk, "bin", "java"), "fake", 0o755)
+  termuxTestOs.Setenv("PATH", pathDir)
+  termuxTestOs.Setenv("JAVA_HOME", jdk)
+  termuxTestOs.Setenv("PREFIX", "")
+  termuxTestOs.Setenv("TERMUX_VERSION", "")
+  termuxTestOs.Setenv("HOME", root)
+  var toolsDir = termuxTestFilepath.Join(root, "tools")
+  var manager = newSystemManager(Config{ToolsDir: toolsDir})
+  var err = manager.state.downloadMissingTools(termuxTestContext.Background(), null)
+  if (err != null) {
+    throw `setup provisioning: ${err}`
+  }
+  var _, statErr = termuxTestOs.Stat(termuxTestFilepath.Join(toolsDir, "build-tools", "lib", "d8.jar"))
+  termuxExpect(statErr).toBeNull()
+  var _, managedErr = termuxTestOs.Stat(termuxTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc"))
+  return managedErr == null
+}

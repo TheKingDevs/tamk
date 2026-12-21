@@ -1,0 +1,288 @@
+package tools
+
+import jarSha256 from "crypto/sha256"
+import jarIo from "io"
+import jarOs from "os"
+import jarFilepath from "path/filepath"
+import jarSync from "sync"
+import jarConfig from "tamk/config"
+import jarLogger from "tamk/logger"
+
+// The base android.jar has exactly one managed home:
+// ToolsDir/android.jar, extracted from the copy embedded in the
+// binary. It is never downloaded. Setup used to fetch the
+// platform archive and keep a second, byte-identical copy under
+// development/sdk/; builds preferred that copy and only fell
+// back to the managed one, so every installation carried the
+// same 21 MB twice and paid a large download for what the
+// binary already contained.
+//
+// Resolution order is now:
+//  1. the file the user pointed at (TAMK_SDK_PATH, or a jar
+//     placed under an explicit TAMK_DEV_DIR), when it exists —
+//     tamk never creates, overwrites or removes it;
+//  2. the managed copy, extracted from the embed on first use.
+//
+// A newer platform jar a library requires (for example the
+// compileSdk a Compose BOM declares) is a different artifact,
+// cached separately under cache/sdk/ by the build layer, and is
+// not part of this deduplication.
+
+// canonicalAndroidJarPath is the managed copy's home.
+func canonicalAndroidJarPath(toolsDir: string): string {
+  return jarFilepath.Join(toolsDir, "android.jar")
+}
+
+// legacyAndroidJarPath is where setup used to download the
+// second copy. It is only a migration source now, and only when
+// tamk chose the directory itself: under an explicit
+// TAMK_DEV_DIR the directory is the user's and nothing in it is
+// touched.
+func legacyAndroidJarPath(cfg: Config, toolsDir: string): string {
+  if (cfg.DevDir == "" || cfg.DevDirExplicit) {
+    return ""
+  }
+  var legacy = jarFilepath.Join(cfg.DevDir, "sdk", "android.jar")
+  if (samePath(legacy, canonicalAndroidJarPath(toolsDir))) {
+    return ""
+  }
+  if (cfg.SDKPathExplicit && samePath(legacy, cfg.SDKPath)) {
+    return ""
+  }
+  return legacy
+}
+
+func samePath(a: string, b: string): bool {
+  if (a == "" || b == "") {
+    return false
+  }
+  return jarFilepath.Clean(a) == jarFilepath.Clean(b)
+}
+
+// writeCanonicalAndroidJar extracts the embedded jar to its
+// managed home atomically, so a build never reads a
+// half-written platform jar and an interrupted extraction
+// leaves the previous copy intact.
+func writeCanonicalAndroidJar(toolsDir: string): error {
+  var mkdirErr = jarOs.MkdirAll(toolsDir, 0o755)
+  if (mkdirErr != null) {
+    return error("create tools dir", mkdirErr)
+  }
+  var tmp, err = jarOs.CreateTemp(toolsDir, ".android-jar-*")
+  if (err != null) {
+    return error("extract android.jar", err)
+  }
+  var tmpName = tmp.Name()
+  var _, writeErr = tmp.Write(androidJar)
+  if (writeErr != null) {
+    tmp.Close()
+    jarOs.Remove(tmpName)
+    return error("extract android.jar", writeErr)
+  }
+  var chmodErr = tmp.Chmod(0o644)
+  if (chmodErr != null) {
+    tmp.Close()
+    jarOs.Remove(tmpName)
+    return error("extract android.jar", chmodErr)
+  }
+  var closeErr = tmp.Close()
+  if (closeErr != null) {
+    jarOs.Remove(tmpName)
+    return error("extract android.jar", closeErr)
+  }
+  var renameErr = jarOs.Rename(tmpName, canonicalAndroidJarPath(toolsDir))
+  if (renameErr != null) {
+    jarOs.Remove(tmpName)
+    return error("extract android.jar", renameErr)
+  }
+  return null
+}
+
+// ensureCanonicalAndroidJar makes the managed copy current: it
+// re-extracts when the version marker is stale (a newer binary
+// may embed a newer jar) or when the file is missing or
+// truncated, and is a no-op otherwise. It never downloads, so
+// lazy callers (SDKJar during a build) work fully offline.
+func ensureCanonicalAndroidJar(toolsDir: string): error {
+  var jarPath = canonicalAndroidJarPath(toolsDir)
+  if (readVersion(toolsDir) == jarConfig.DisplayVersion()) {
+    var info, err = jarOs.Stat(jarPath)
+    if (err == null && info.Size() == int64(len(androidJar))) {
+      return null
+    }
+  }
+  var writeErr = writeCanonicalAndroidJar(toolsDir)
+  if (writeErr != null) {
+    return writeErr
+  }
+  var versionErr = writeVersion(toolsDir, jarConfig.DisplayVersion())
+  if (versionErr != null) {
+    return error("write version", versionErr)
+  }
+  return null
+}
+
+// userSDKJarExists reports whether the user pointed SDKPath at
+// a file of their own that is there. When it is, setup must not
+// extract the managed copy beside it: the user's jar is the
+// one source, and a second copy would be exactly the
+// duplication this layout removed.
+func userSDKJarExists(cfg: Config, toolsDir: string): bool {
+  if (cfg.SDKPath == "" || samePath(cfg.SDKPath, canonicalAndroidJarPath(toolsDir))) {
+    return false
+  }
+  var info, err = jarOs.Stat(cfg.SDKPath)
+  return err == null && !info.IsDir()
+}
+
+// resolveSDKJar is the single SDKJar implementation both tool
+// managers share. ensure provisions the managed copy the way
+// the platform manager does it (the system manager only
+// extracts the jar; the embedded manager runs its full setup
+// first).
+func resolveSDKJar(cfg: Config, toolsDir: string, ensure: func(): error): (string, error) {
+  migrateLegacyAndroidJar(cfg, toolsDir)
+  var canonical = canonicalAndroidJarPath(toolsDir)
+  if (cfg.SDKPath != "" && !samePath(cfg.SDKPath, canonical)) {
+    var info, err = jarOs.Stat(cfg.SDKPath)
+    if (err == null && !info.IsDir()) {
+      jarLogger.Debug(`Using the Android platform file you pointed to: ${cfg.SDKPath}`)
+      return cfg.SDKPath, null
+    }
+    // A pinned file that is not there must not silently become
+    // a different platform jar; say so, then use the built-in
+    // one so the build still works. A jar merely absent under
+    // an explicit TAMK_DEV_DIR is the normal case, not a
+    // mistake, so it stays verbose-only.
+    if (cfg.SDKPathExplicit) {
+      jarLogger.Warn("The Android platform file you pointed to was not found, so the built-in one will be used instead.")
+      jarLogger.Debug(`TAMK_SDK_PATH does not exist: ${cfg.SDKPath}`)
+    } else {
+      jarLogger.Debug(`No Android platform file at ${cfg.SDKPath}; using the managed copy`)
+    }
+  }
+  var ensureErr = ensure()
+  if (ensureErr != null) {
+    return "", ensureErr
+  }
+  var _, statErr = jarOs.Stat(canonical)
+  if (statErr != null) {
+    return "", error("android.jar not found after setup")
+  }
+  return canonical, null
+}
+
+// LegacyMigration is what one migration pass found, so tests
+// can prove each outcome instead of inferring it from the
+// filesystem.
+type LegacyMigration int
+
+const legacyAbsent: LegacyMigration = iota
+
+const legacyRemovedDuplicate: LegacyMigration = 1
+
+const legacyKeptDivergent: LegacyMigration = 2
+
+const legacyKeptUntouched: LegacyMigration = 3
+
+// warnedDivergent remembers the divergent legacy copies already
+// reported in this process: setup and the build that follows
+// it both resolve the jar, and the warning is said once.
+var warnedDivergentMu: jarSync.Mutex
+
+var warnedDivergent = map[string]bool{}
+
+// migrateLegacyAndroidJar removes the duplicate setup used to
+// download, but only after proving it is byte-for-byte the jar
+// embedded in this binary. A copy that differs is the user's —
+// they replaced or edited it — so it is kept, named, and no
+// longer used; pointing TAMK_SDK_PATH at it makes it the
+// platform jar again explicitly. Migration never fails the
+// caller: the managed copy works either way, and a cleanup
+// problem is reported, not fatal.
+func migrateLegacyAndroidJar(cfg: Config, toolsDir: string): LegacyMigration {
+  var legacy = legacyAndroidJarPath(cfg, toolsDir)
+  if (legacy == "") {
+    return legacyKeptUntouched
+  }
+  var info, err = jarOs.Lstat(legacy)
+  if (err != null) {
+    return legacyAbsent
+  }
+  if (!info.Mode().IsRegular()) {
+    // A symlink or directory at that path is something the
+    // user arranged; leave it exactly as it is.
+    jarLogger.Debug(`Leaving ${legacy} alone: it is not a regular file`)
+    return legacyKeptUntouched
+  }
+  var identical, matchErr = fileMatchesEmbeddedAndroidJar(legacy, info.Size())
+  if (matchErr != null) {
+    jarLogger.Warn("An old duplicate of the Android platform could not be checked, so it was left in place.")
+    jarLogger.Debug(`Could not check legacy android.jar at ${legacy}: ${matchErr}`)
+    return legacyKeptUntouched
+  }
+  if (!identical) {
+    warnedDivergentMu.Lock()
+    var already = warnedDivergent[legacy]
+    warnedDivergent[legacy] = true
+    warnedDivergentMu.Unlock()
+    if (!already) {
+      jarLogger.Warn(`An old copy of the Android platform at ${jarConfig.DisplayPath(legacy)} differs from the built-in one, so it was kept but is no longer used. Set TAMK_SDK_PATH=${jarConfig.DisplayPath(legacy)} to use it, or delete it to free the space.`)
+    }
+    return legacyKeptDivergent
+  }
+  var removeErr = jarOs.Remove(legacy)
+  if (removeErr != null && !jarOs.IsNotExist(removeErr)) {
+    // IsNotExist is a concurrent tamk process winning the same
+    // migration; the duplicate is gone either way.
+    jarLogger.Warn("An old duplicate of the Android platform could not be removed.")
+    jarLogger.Debug(`Could not remove legacy android.jar at ${legacy}: ${removeErr}`)
+    return legacyKeptUntouched
+  }
+  // The sdk/ directory only ever held this jar; remove it when
+  // empty, keep it (and anything else in it) otherwise. The
+  // sibling secret/ directory with the debug keystore is not
+  // touched.
+  jarOs.Remove(jarFilepath.Dir(legacy))
+  jarLogger.Info(`Removed a duplicate copy of the Android platform (${humanBytes(info.Size())} freed)`)
+  jarLogger.Debug(`Removed legacy android.jar at ${legacy}; the managed copy is ${canonicalAndroidJarPath(toolsDir)}`)
+  return legacyRemovedDuplicate
+}
+
+var embeddedAndroidJarHash = jarSync.OnceValue((): [32]byte => {
+    return jarSha256.Sum256(androidJar)
+  })
+
+// fileMatchesEmbeddedAndroidJar proves byte identity by size
+// and SHA-256, streaming the file instead of loading it.
+func fileMatchesEmbeddedAndroidJar(path: string, size: int64): (bool, error) {
+  if (size != int64(len(androidJar))) {
+    return false, null
+  }
+  // The legacy path is one tamk itself derived under its state
+  // root.
+  var file, err = jarOs.Open(path)
+  if (err != null) {
+    return false, err
+  }
+  defer file.Close()
+  var hash = jarSha256.New()
+  var _, copyErr = jarIo.Copy(hash, file)
+  if (copyErr != null) {
+    return false, copyErr
+  }
+  var sum: [32]byte
+  copy(sum[:], hash.Sum(null))
+  return sum == embeddedAndroidJarHash(), null
+}
+
+func humanBytes(n: int64): string {
+  const mib = 1 << 20
+  if (n >= mib) {
+    return print(string, `${float64(n) / mib:.1f} MiB`)
+  }
+  if (n >= 1 << 10) {
+    return print(string, `${float64(n) / (1 << 10):.1f} KB`)
+  }
+  return `${n} B`
+}

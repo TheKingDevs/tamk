@@ -1,0 +1,283 @@
+//go:build !windows
+package tools
+
+import systemTestZip from "archive/zip"
+import systemTestContext from "context"
+import systemTestOs from "os"
+import systemTestFilepath from "path/filepath"
+import systemTestStrings from "strings"
+import { describe as systemDescribe, expect as systemExpect, it as systemIt } from "gecko/test"
+
+interface ToolCheck {
+  name: string
+  want: string
+}
+
+func TestSystemManager() {
+  systemDescribe("system tool resolution", () => {
+      // Tools downloaded by setup into the tools directory must
+      // resolve even when the PATH has none of them.
+      systemIt("resolves from the tools directory with an empty PATH", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var toolsDir = toolsTempDir()
+          defer systemTestOs.RemoveAll(toolsDir)
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          systemTestOs.Setenv("PATH", toolsTempDir())
+          systemTestOs.Setenv("HOME", toolsTempDir())
+          var aapt2 = systemTestFilepath.Join(toolsDir, "build-tools", "aapt2")
+          writeToolsFile(aapt2, "fake", 0o755)
+          var got, err = manager.AAPT2(systemTestContext.Background())
+          systemExpect(err).toBeNull()
+          systemExpect(got).toBe(aapt2)
+          var kotlinc = systemTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc")
+          writeToolsFile(kotlinc, "fake", 0o755)
+          got, err = manager.KotlinCompiler(systemTestContext.Background())
+          systemExpect(err).toBeNull()
+          systemExpect(got).toBe(kotlinc)
+          // Missing tools must say how to get them.
+          var _, zipErr = manager.Zipalign(systemTestContext.Background())
+          systemExpect(zipErr).not.toBeNull()
+          systemExpect(systemTestStrings.Contains(zipErr.Error(), "tamk setup")).toBe(true)
+        })
+      // R8 resolves through the d8.jar downloaded with
+      // build-tools.
+      systemIt("resolves R8 through the d8 jar", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var toolsDir = toolsTempDir()
+          defer systemTestOs.RemoveAll(toolsDir)
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          systemTestOs.Setenv("PATH", toolsTempDir())
+          var jdk = toolsTempDir()
+          systemTestOs.Setenv("JAVA_HOME", jdk)
+          systemTestOs.Setenv("HOME", toolsTempDir())
+          var javaPath = systemTestFilepath.Join(jdk, "bin", "java")
+          writeToolsFile(javaPath, "fake", 0o755)
+          var d8Jar = systemTestFilepath.Join(toolsDir, "build-tools", "lib", "d8.jar")
+          writeToolsFile(d8Jar, "fake", 0o644)
+          var got, err = manager.R8(systemTestContext.Background())
+          systemExpect(err).toBeNull()
+          systemExpect(got).toBe(`${javaPath} -cp ${d8Jar} com.android.tools.r8.R8`)
+        })
+      // The managed build-tools apksigner/d8 scripts exec a
+      // bare `java` from the PATH. With a scrubbed PATH (JDK
+      // only in JAVA_HOME) they must resolve to the sibling jar
+      // run through the resolved java, exactly like the Termux
+      // package wrappers.
+      systemIt("resolves managed signer and dexer through their jars", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var toolsDir = toolsTempDir()
+          defer systemTestOs.RemoveAll(toolsDir)
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          systemTestOs.Setenv("PATH", toolsTempDir())
+          var jdk = toolsTempDir()
+          systemTestOs.Setenv("JAVA_HOME", jdk)
+          systemTestOs.Setenv("HOME", toolsTempDir())
+          var javaPath = systemTestFilepath.Join(jdk, "bin", "java")
+          writeToolsFile(javaPath, "fake", 0o755)
+          for (rel of []string{
+              systemTestFilepath.Join("build-tools", "apksigner"),
+              systemTestFilepath.Join("build-tools", "d8"),
+              systemTestFilepath.Join("build-tools", "lib", "apksigner.jar"),
+              systemTestFilepath.Join("build-tools", "lib", "d8.jar"),
+            }) {
+            writeToolsFile(systemTestFilepath.Join(toolsDir, rel), "fake", 0o755)
+          }
+          var got, err = manager.ApkSigner(systemTestContext.Background())
+          systemExpect(err).toBeNull()
+          systemExpect(got).toBe(`${javaPath} -jar ${systemTestFilepath.Join(toolsDir, "build-tools", "lib", "apksigner.jar")}`)
+          got, err = manager.D8(systemTestContext.Background())
+          systemExpect(err).toBeNull()
+          systemExpect(got).toBe(`${javaPath} -cp ${systemTestFilepath.Join(toolsDir, "build-tools", "lib", "d8.jar")} com.android.tools.r8.D8`)
+        })
+      // The managed pinned copy wins over the PATH and over
+      // Termux package locations: the same sources must not
+      // build differently because a device carries an older
+      // tool. Without a managed copy, the PATH/Termux copy
+      // still resolves (offline builds keep working).
+      systemIt("prefers the managed pinned copy over PATH and Termux", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var root = toolsTempDir()
+          defer systemTestOs.RemoveAll(root)
+          var toolsDir = systemTestFilepath.Join(root, "tools")
+          var prefix = systemTestFilepath.Join(root, "usr")
+          var pathDir = systemTestFilepath.Join(root, "bin")
+          for (name of []string{"aapt2", "zipalign", "kotlinc", "bundletool"}) {
+            writeToolsFile(systemTestFilepath.Join(pathDir, name), "fake", 0o755)
+          }
+          writeToolsFile(systemTestFilepath.Join(prefix, "share", "java", "d8.jar"), "fake", 0o644)
+          writeToolsFile(systemTestFilepath.Join(prefix, "share", "java", "apksigner.jar"), "fake", 0o644)
+          writeToolsFile(systemTestFilepath.Join(prefix, "opt", "kotlin", "bin", "kotlinc"), "fake", 0o755)
+          var managedAAPT2 = systemTestFilepath.Join(toolsDir, "build-tools", "aapt2")
+          writeToolsFile(managedAAPT2, "fake", 0o755)
+          var managedZipalign = systemTestFilepath.Join(toolsDir, "build-tools", "zipalign")
+          writeToolsFile(managedZipalign, "fake", 0o755)
+          var managedKotlinc = systemTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc")
+          writeToolsFile(managedKotlinc, "fake", 0o755)
+          var managedD8Jar = systemTestFilepath.Join(toolsDir, "build-tools", "lib", "d8.jar")
+          writeToolsFile(managedD8Jar, "fake", 0o644)
+          var managedSignerJar = systemTestFilepath.Join(toolsDir, "build-tools", "lib", "apksigner.jar")
+          writeToolsFile(managedSignerJar, "fake", 0o644)
+          var managedBundleJar = systemTestFilepath.Join(toolsDir, "bundletool.jar")
+          writeToolsFile(managedBundleJar, "fake", 0o644)
+          var jdk = systemTestFilepath.Join(root, "jdk")
+          var java = systemTestFilepath.Join(jdk, "bin", "java")
+          writeToolsFile(java, "fake", 0o755)
+          systemTestOs.Setenv("PATH", pathDir)
+          systemTestOs.Setenv("JAVA_HOME", jdk)
+          systemTestOs.Setenv("PREFIX", prefix)
+          systemTestOs.Setenv("HOME", root)
+          // Not a Termux environment for the native preference;
+          // the prefix locations above still exercise the jar
+          // preference.
+          systemTestOs.Setenv("TERMUX_VERSION", "")
+          var manager = newSystemManager(Config{ToolsDir: toolsDir})
+          var checks = []ToolCheck{
+            ToolCheck{name: "aapt2", want: managedAAPT2},
+            ToolCheck{name: "zipalign", want: managedZipalign},
+            ToolCheck{name: "kotlinc", want: managedKotlinc},
+            ToolCheck{name: "d8", want: `${java} -cp ${managedD8Jar} com.android.tools.r8.D8`},
+            ToolCheck{name: "r8", want: `${java} -cp ${managedD8Jar} com.android.tools.r8.R8`},
+            ToolCheck{name: "apksigner", want: `${java} -jar ${managedSignerJar}`},
+            ToolCheck{name: "bundletool", want: `${java} -jar ${managedBundleJar}`},
+          }
+          for (check of checks) {
+            var got, err = ResolveTool(systemTestContext.Background(), manager, check.name)
+            systemExpect(err).toBeNull()
+            systemExpect(got).toBe(check.want)
+          }
+        })
+      // Setup's jar step must not extract the managed copy
+      // beside a jar the user pointed at: their file is the one
+      // source.
+      systemIt("skips the managed jar beside a user jar", () => {
+          var home = toolsTempDir()
+          defer systemTestOs.RemoveAll(home)
+          var devDir = systemTestFilepath.Join(home, "development")
+          var toolsDir = systemTestFilepath.Join(home, "tools", "linux")
+          var own = systemTestFilepath.Join(home, "my-sdk", "android.jar")
+          writeToolsFile(own, "my-platform", 0o644)
+          var manager = newSystemManager(Config{
+              DevDir: devDir, SDKPath: own, SDKPathExplicit: true, ToolsDir: toolsDir,
+            })
+          systemExpect(manager.state.ensureAndroidJar()).toBeNull()
+          var _, statErr = systemTestOs.Stat(canonicalAndroidJarPath(toolsDir))
+          systemExpect(systemTestOs.IsNotExist(statErr)).toBe(true)
+          var got, err = manager.SDKJar()
+          systemExpect(err).toBeNull()
+          systemExpect(got).toBe(own)
+        })
+      // The preflight reports missing tools in catalog order,
+      // whatever order they were asked in.
+      systemIt("reports missing tools in catalog order", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var toolsDir = toolsTempDir()
+          defer systemTestOs.RemoveAll(toolsDir)
+          systemTestOs.Setenv("PATH", toolsTempDir())
+          systemTestOs.Setenv("HOME", toolsTempDir())
+          var manager = New(Config{ToolsDir: toolsDir})
+          var missing = CheckMissing(systemTestContext.Background(), manager,
+            []string{"bundletool", "aapt2", "keytool", "d8"})
+          systemExpect(systemTestStrings.Join(Names(missing), " ")).toBe("keytool aapt2 d8 bundletool")
+        })
+    })
+  systemDescribe("extractZip", () => {
+      // extractZip strips the archive's top directory, keeps
+      // only allowed files, preserves executable bits and
+      // refuses zip-slip entries.
+      systemIt("extracts the allowed subset and refuses zip-slip", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var dir = toolsTempDir()
+          defer systemTestOs.RemoveAll(dir)
+          var zipPath = systemTestFilepath.Join(dir, "tools.zip")
+          writeZipEntries(zipPath, []ZipEntry{
+              ZipEntry{name: "android-15/aapt2", body: "binary", mode: 0o755},
+              ZipEntry{name: "android-15/lib/d8.jar", body: "jar", mode: 0o644},
+              ZipEntry{name: "android-15/lld", body: "huge", mode: 0o755},
+            })
+          var dest = systemTestFilepath.Join(dir, "build-tools")
+          var err = extractZip(zipPath, dest, true, (rel: string): bool => {
+              return buildToolsFiles[rel]
+            })
+          systemExpect(err).toBeNull()
+          var info, statErr = systemTestOs.Stat(systemTestFilepath.Join(dest, "aapt2"))
+          systemExpect(statErr).toBeNull()
+          systemExpect(info.Mode() & 0o111 != 0).toBe(true)
+          var _, jarErr = systemTestOs.Stat(systemTestFilepath.Join(dest, "lib", "d8.jar"))
+          systemExpect(jarErr).toBeNull()
+          var _, lldErr = systemTestOs.Stat(systemTestFilepath.Join(dest, "lld"))
+          systemExpect(systemTestOs.IsNotExist(lldErr)).toBe(true)
+          // Zip-slip entry must be rejected, nothing written
+          // outside.
+          var evilPath = systemTestFilepath.Join(dir, "evil.zip")
+          writeZipEntries(evilPath, []ZipEntry{
+              ZipEntry{name: "../evil.txt", body: "evil", mode: 0o644},
+            })
+          var slipErr = extractZip(evilPath, systemTestFilepath.Join(dir, "out"), false, (rel: string): bool => {
+              return true
+            })
+          systemExpect(slipErr).not.toBeNull()
+          var _, evilErr = systemTestOs.Stat(systemTestFilepath.Join(dir, "evil.txt"))
+          systemExpect(systemTestOs.IsNotExist(evilErr)).toBe(true)
+        })
+      // A symlink entry is never materialized, even when its
+      // name is allowed.
+      systemIt("never materializes symlink entries", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var dir = toolsTempDir()
+          defer systemTestOs.RemoveAll(dir)
+          var zipPath = systemTestFilepath.Join(dir, "links.zip")
+          writeZipEntries(zipPath, []ZipEntry{
+              ZipEntry{name: "kotlinc/bin/kotlinc", body: "/etc/passwd", mode: systemTestOs.ModeSymlink | 0o777},
+              ZipEntry{name: "kotlinc/lib/real.jar", body: "jar", mode: 0o644},
+            })
+          var dest = systemTestFilepath.Join(dir, "tools")
+          var err = extractZip(zipPath, dest, false, (rel: string): bool => {
+              return true
+            })
+          systemExpect(err).toBeNull()
+          var _, linkErr = systemTestOs.Lstat(systemTestFilepath.Join(dest, "kotlinc", "bin", "kotlinc"))
+          systemExpect(systemTestOs.IsNotExist(linkErr)).toBe(true)
+          var _, jarErr = systemTestOs.Stat(systemTestFilepath.Join(dest, "kotlinc", "lib", "real.jar"))
+          systemExpect(jarErr).toBeNull()
+        })
+    })
+}
+
+// ZipEntry is one fixture archive entry.
+interface ZipEntry {
+  name: string
+  body: string
+  mode: systemTestOs.FileMode
+}
+
+func writeZipEntries(path: string, entries: []ZipEntry) {
+  var file, err = systemTestOs.Create(path)
+  if (err != null) {
+    throw `create fixture zip: ${err}`
+  }
+  var writer = systemTestZip.NewWriter(file)
+  for (entry of entries) {
+    var header = &systemTestZip.FileHeader{Name: entry.name, Method: systemTestZip.Deflate}
+    header.SetMode(entry.mode)
+    var out, createErr = writer.CreateHeader(header)
+    if (createErr != null) {
+      throw `zip entry: ${createErr}`
+    }
+    var _, writeErr = out.Write([]byte(entry.body))
+    if (writeErr != null) {
+      throw `zip write: ${writeErr}`
+    }
+  }
+  var closeErr = writer.Close()
+  if (closeErr != null) {
+    throw `zip close: ${closeErr}`
+  }
+  file.Close()
+}

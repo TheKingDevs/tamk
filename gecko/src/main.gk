@@ -13,6 +13,7 @@ import download from "tamk/download"
 import filesystem from "tamk/filesystem"
 import logger from "tamk/logger"
 import progress from "tamk/progress"
+import tools from "tamk/tools"
 import { PrintTerminal } from "tamk/qrcode"
 import watcher from "tamk/watcher"
 import { NewPackageName, NewProjectName, ParseVersion } from "tamk/valueobject"
@@ -46,6 +47,7 @@ func printHelp() {
   println("  tamk-beta download <https-url> <destination>")
   println("  tamk-beta project <project-directory>")
   println("  tamk-beta dev <assets-directory> [--no-ws]")
+  println("  tamk-beta tools [--setup]")
   println("")
   println("Migrated so far: domain value objects (project name, package")
   println("name and version validation), the install QR code renderer,")
@@ -56,8 +58,10 @@ func printHelp() {
   println("behind -V/--verbose, color only on a real terminal), the")
   println("hardened download path (HTTPS only, size limited, atomic),")
   println("and the file-backed repositories (project config, build")
-  println("cache and templates), and the dev preview with live")
-  println("reload (loopback only, file watcher, HMR websocket).")
+  println("cache and templates), the dev preview with live reload")
+  println("(loopback only, file watcher, HMR websocket), and the")
+  println("build tools layer (catalog, JDK resolution, pinned")
+  println("managed copies, the one embedded Android platform).")
   println("Everything else still lives in the official Go release.")
 }
 
@@ -238,6 +242,65 @@ func devCmd(args: []string): int {
   return 0
 }
 
+// tools is the build-tools preflight the official build runs
+// before asking for anything else: every catalog tool resolved
+// the way a build resolves it (managed pinned copy first, then
+// the device), the one embedded Android platform extracted to
+// its managed home, and missing tools named once with exactly
+// how to get them. With --setup it provisions instead: the
+// pinned copies are downloaded, managed scripts this device
+// cannot exec are repaired, and ready is only reported when
+// every tool actually runs.
+func toolsCmd(args: []string): int {
+  var setup = false
+  for (arg of args) {
+    if (arg == "--setup") {
+      setup = true
+    } else {
+      println(os.Stderr, "usage: tamk-beta tools [--setup]")
+      return 2
+    }
+  }
+  var cfg = config.New()
+  var manager = tools.New(tools.ConfigFor(cfg))
+  if (setup) {
+    var setupErr = manager.Setup()
+    if (setupErr != null) {
+      logger.Error(`${setupErr}`)
+      return 1
+    }
+    logger.Success("Build tools are ready")
+  }
+  var names = []string{"keytool", "java", "javac", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+  var missing = tools.CheckMissing(context.Background(), manager, names)
+  var missingNames = map[string]bool{}
+  for (name of tools.Names(missing)) {
+    missingNames[name] = true
+  }
+  for (name of names) {
+    if (missingNames[name]) {
+      println(`${name}: missing`)
+    } else {
+      var path, resolveErr = tools.ResolveTool(context.Background(), manager, name)
+      if (resolveErr == null) {
+        logger.Debug("tool resolved", "tool", name, "path", path)
+      }
+      println(`${name}: found`)
+    }
+  }
+  var sdkJar, sdkErr = manager.SDKJar()
+  if (sdkErr != null) {
+    logger.Error(`${sdkErr}`)
+    return 1
+  }
+  println(`android platform: ${config.DisplayPath(sdkJar)}`)
+  if (len(missing) > 0) {
+    logger.Error(tools.MissingGuidance(missing))
+    return 1
+  }
+  return 0
+}
+
 func main() {
   // -V/--verbose may appear anywhere, as in the official CLI; the
   // rest are the command and its arguments. The logger is
@@ -284,6 +347,9 @@ func main() {
     }
     case "dev": {
       os.Exit(devCmd(args[1:]))
+    }
+    case "tools": {
+      os.Exit(toolsCmd(args[1:]))
     }
     default {
       logger.Error(`unknown command ${quote(args[0])}: run 'tamk-beta help'`)

@@ -133,7 +133,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 6 | `pkg/logger` + `pkg/progress` | done | Labeled clean lines, color per stream, verbose gating, ASCII spinner with real elapsed time; 24 new Gecko tests, 116 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven. The beta entry point consumes the logger (`-V`/`--verbose`); the spinner's consumer is the test suite until the download/tools slices. |
 | 7 | `pkg/download` + `internal/repository/filesystem` | done | Hardened download (HTTPS only, limited, atomic, measured progress into the spinner) and the three file-backed repositories extending the slice 3 contracts; 53 new Gecko tests, 169 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. The beta `download` and `project` commands are the consumers. `internal/repository/update_repository.go` (335 lines, update checks) stays for its own slice; it is the remaining repository implementation. |
 | 8 | `pkg/watcher` + HMR leaf of `internal/usecase` | done | Watcher whole plus the HMR/dev-server leaf carved from the monolith (origin/host/symlink checks, 32-client cap, frame limit, keepalive); 27 new Gecko tests, 196 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, live `dev` preview proven on loopback. The beta `dev <assets-directory> [--no-ws]` command is the consumer. `DevModeUseCase` orchestration (password, rebuild, WebApp status) stays for the use-case slice. |
-| 9 | `internal/tools` | next | Tool resolution, Windows embed set, exec. |
+| 9 | `internal/tools` | done | Whole package: catalog, JDK resolution, pinned managed copies with Termux shebang repair, version probes, single embedded Android platform with SHA-256 legacy migration, per-OS managers behind the `ToolManager` base class. Android platform embedded in every build; Windows set embedded only in the Windows build (build-tagged file, proven by cross-build sizes). 52 new Gecko tests, 248 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/test/build proven, live `tools` preflight proven (missing and found). The beta `tools [--setup]` command is the consumer. Devices/adb and the per-RAM Java heap live in `internal/usecase` in both lines and stay for slice 10. |
 | 10 | `internal/usecase`, in pieces | next | The monolith; build pipeline and hardening last, with device proof per piece. |
 | 11 | `internal/delivery/cli` | next | Cobra via `gpm` proven in slice 2; wizard and shell included. |
 
@@ -719,6 +719,124 @@ Friction found in slice 8:
   in the watcher would fix it, but inventing one for test speed
   alone would diverge from the Go surface; named, not hidden.
 
+### Slice 9 — build tools (`internal/tools`)
+
+What migrated: the whole package, mirroring the Go per-OS split.
+The one catalog (10 tools, Termux packages, downloadable set),
+JDK resolution for keytool/java/javac (PATH, then `JAVA_HOME`,
+then the Termux `$PREFIX/lib/jvm` tree, then the managed copy,
+then desktop locations), pinned managed copies winning over
+PATH (build-tools 37.0.0, Kotlin 2.5.0, bundletool 1.18.3) with
+Termux shebang repair (an interpreter outside the prefix is
+rewritten to `$PREFIX`, mode 0755, healed in place without a
+re-download, and a managed copy that still cannot run falls
+back to the system copy), minimum-version probes with the
+fixed 256 MB probe heap, the single embedded Android platform
+extracted atomically to `~/.tamk/tools/<os>/android.jar` with
+the legacy duplicate removed only on a SHA-256 match (a
+divergent or symlinked legacy file is left untouched, and
+`TAMK_SDK_PATH`/`TAMK_DEV_DIR` overrides win and are never
+touched), provisioning downloads through the slice 7 hardened
+path with measured progress into the slice 6 spinner, zip
+extraction with zip-slip/symlink/size guards, and the
+14-method `ToolManager` contract redesigned as in slice 3: a
+base class whose methods throw naming themselves, extended by
+the system manager (off Windows), the embedded manager
+(Windows) and each side's stub. The one surface addition is
+`ResolveTool`, exported so the beta consumer resolves through
+the same path a build does instead of reimplementing it.
+
+The large embed, decided with numbers: the Android platform
+(21,500,314 bytes) is embedded in every build, because its
+consumer is real now (`SDKJar` plus the beta `tools`
+preflight) and every target needs it. The Windows set
+(101,785,972 bytes: apksigner.jar, d8.jar, kotlinc.zip) is
+embedded only in the Windows build, in a `//go:build windows`
+file — per-OS conditional embed, unexercised until this slice,
+works: the linux beta is 33,578,287 bytes and the android
+beta 33,661,335, while the windows beta is 135,498,240, a
+delta of 101,919,953 over linux, the Windows set plus its
+manager code. The slice 4 fallback (embed everything
+everywhere, a ~104 MB beta on every target) is not needed.
+The embedded binaries are byte-identical copies of the Go
+tree's, kept honest by a drift test that hashes both trees
+(it reads ~123 MB and takes ~1.1 s; identical copies share
+git blobs, so the cost is working-tree size, not history).
+
+The consumer is real: `tamk-beta tools` resolves all 10
+catalog tools the way a build does, extracts the Android
+platform to its one managed home, names missing tools with
+platform guidance and exits 1; `--setup` provisions the pinned
+copies and only reports ready when every tool actually runs.
+Proven on the built binary: with no JDK or tools present, 10
+missing, the extracted `android.jar` byte-identical to the
+embed, desktop guidance, exit 1; with tools present, 10 found,
+exit 0. What did not move, named: devices/adb (resolver,
+two-port pairing flow, `~/.tamk/devices.json`) and the per-RAM
+Java heap live in `internal/usecase` in the Go line too, so
+they belong to slice 10, not here; the setup wizard and the
+rest of the CLI stay in slice 11. No Windows or Termux device
+ran this slice: Windows is proven by cross-build plus the
+embedded/stub managers compiling on both sides of the tag,
+Termux by the layout/shebang/jars-only cases against fixtures
+and loopback downloads.
+
+| Measure | Go | Gecko | Reading |
+| --- | ---: | ---: | --- |
+| Production lines (`internal/tools`) | 3,457 | 3,822 | +365: explicit `export`s, the base-class contract with 14 named not-implemented methods, state shapes so the system manager splits across two files like the Go original, and comments. No behavior added beyond `ResolveTool`. |
+| Test lines / cases | 8 test files, 37 test functions | 1,702 lines, 52 cases | Every Go case ported, plus coverage that did not exist: shebang parsing, symlinked legacy jar left untouched, check-missing catalog order, zip symlink never materialized, byte-identical drift of both embed trees. |
+| Dependencies | 0 new | 0 new | Standard library plus already-migrated `config`, `logger`, `download`, `progress`. |
+| Binary size (beta, linux/amd64) | not measured (no Go toolchain here) | 33,578,287 bytes warm; 33,578,152 cold | Slice 8 beta was 11,515,795 bytes. The +22,062,492 is the embedded Android platform (21,500,314) plus the tools code. Windows 135,498,240 and android/arm64 33,661,335 prove the Windows set rides only in the Windows build. |
+| Cold / warm build (beta, linux/amd64) | not measured | 62.64 s cold (fresh `GKCACHE`), 10.59 s warm | Same method, one sample each, on a machine also running CI watchers. Warm staging re-copies the 21.5 MB embed every build, the cost slice 4 priced; the staged-tree cache in the accumulated reading is the fix. |
+| Test run | not measured | 248 cases, 87.3 s wall | Up from 196. The tools cases extract and hash real jars (the drift case alone reads ~123 MB) and run loopback provisioning downloads; compilation of 17 packages dominates the rest. |
+
+What this slice loses, honestly: `ToolManager` was the last
+behavioral interface, and it is now a base class — inversion
+and virtual dispatch survive, structural satisfaction,
+composition and compile-time completeness do not, exactly as
+slice 3 recorded for the repository contracts; a manager that
+forgets a method fails at call time naming the method, and the
+test suite pins that. The race detector and benchmark harness
+gaps from slices 6–8 stand. The duplicated embed copies are a
+real cost until the Go line retires: ~123 MB more working tree,
+guarded by the drift test. And the Windows embedded manager
+has never run on Windows in either line's Gecko form; the
+official Go release remains the only supported binary, which
+is the cover.
+
+Friction found in slice 9:
+
+- A toolchain limit, found by this slice and fixed at the
+  root: the driver's build metadata (package graph, exported
+  fields, package globals/vars, import aliases) traveled to
+  the compiler in environment variables, and a single
+  environment string is capped at 128 KiB on Linux. At 17
+  packages the whole-project `gecko test` crossed it and the
+  driver fork failed with "argument list too long" before
+  compiling anything, while single-package tests and builds
+  still fit. The metadata now travels in one file in the
+  staged tree named by `GECKO_BUILD_METADATA`, read by the
+  compiler parser (migrated frontend and stage0 overlay) and
+  the shared import-alias package, with the legacy variables
+  as fallback for direct invocations. Gates: distribution
+  rebuild, `security-check`, `make test` (smoke + examples);
+  this suite then ran 248/248. Shrinking the tools surface to
+  duck under the cap was rejected: slice 10 is 58.9% of the
+  program and would cross it again.
+- Two files of one package cannot both blank-import `embed`,
+  even on opposite sides of a build tag; the Windows file uses
+  a named import kept alive by a package variable.
+- Per-OS constructors returning different concrete types
+  confuse the frontend across the tag; both sides now return
+  the `*ToolManager` base with one signature.
+- `error(someString)` does not compile; `` error(`${...}`) ``
+  is the spelling. Template strings do not interpret `\n`;
+  guidance text joins with an explicit newline string. Both
+  were caught by running the consumer, not by tests alone.
+- The 512 MB tmpfs `/tmp` cannot stage the Windows embed set;
+  cross-builds need a roomier `TMPDIR`, same as slice 4.
+
+
 ### Accumulated reading
 
 **What improved.** The output surface survived migration intact
@@ -764,7 +882,7 @@ interfaces have no direct Gecko spelling; the 4 repository contracts
 became base classes in slice 3, keeping inversion and dispatch and
 losing structural satisfaction, composition and compile-time
 completeness (details and cover in the slice 3 section).
-`tools.ToolManager` is the remaining one. Build-time version
+`tools.ToolManager` was the last one and joined them in slice 9. Build-time version
 stamping (`-ldflags -X`) has no proven Gecko equivalent yet
 (slice 5); the release slice owns it.
 The race detector has no Gecko equivalent yet (slice 6):
@@ -777,9 +895,11 @@ against the Go benchmark numbers. Slice 8 also leaves the
 `DevModeUseCase` orchestration inside the monolith: the beta
 `dev` is the proven preview leaf, not the official dev session. `go:embed` needed no equivalent invented: the same directive
 works in `.gk` and is proven byte-identical up to the
-101,785,972-byte Windows set (slice 4); what remains is
-per-OS conditional embed for that set and its warm-build
-staging cost, both named for the tools slice. Anything the beta cannot do yet stays in
+101,785,972-byte Windows set (slice 4); per-OS conditional embed
+for that set is proven in slice 9 (the Windows set rides only
+in the Windows build); its warm-build staging cost remains,
+now measured on the 21.5 MB platform embed every warm build
+re-copies. Anything the beta cannot do yet stays in
 the official Go release, which remains the only supported binary
 until the migration is proven whole — that is the cover for every
 loss above.

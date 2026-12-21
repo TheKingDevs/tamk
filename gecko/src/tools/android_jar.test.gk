@@ -1,0 +1,237 @@
+package tools
+
+import jarTestBytes from "bytes"
+import jarTestOs from "os"
+import jarTestFilepath from "path/filepath"
+import jarTestRuntime from "runtime"
+import { describe as jarDescribe, expect as jarExpect, it as jarIt } from "gecko/test"
+
+// stateDirs builds a fresh state layout the way the resolved
+// configuration does: development/ for the debug keystore,
+// tools/<os>/ for the managed tools and the one canonical
+// android.jar.
+func stateDirs(): (string, string, string) {
+  var home = toolsTempDir()
+  return home,
+  jarTestFilepath.Join(home, "development"),
+  jarTestFilepath.Join(home, "tools", jarTestRuntime.GOOS)
+}
+
+func countAndroidJars(root: string): int {
+  var count = 0
+  var walkErr = jarTestFilepath.Walk(root, (path: string, info: jarTestOs.FileInfo, err: error): error => {
+      if (err == null && !info.IsDir() && info.Name() == "android.jar") {
+        count++
+      }
+      return err
+    })
+  if (walkErr != null) {
+    throw `walk state: ${walkErr}`
+  }
+  return count
+}
+
+func TestAndroidJar() {
+  jarDescribe("the one managed android.jar", () => {
+      // A clean state gets exactly one base android.jar,
+      // extracted from the binary into the managed tools
+      // directory. Nothing is downloaded and no second copy
+      // appears under development/.
+      jarIt("extracts exactly one copy on clean state", () => {
+          var home, devDir, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          var cfg = Config{DevDir: devDir, SDKPath: canonicalAndroidJarPath(toolsDir), ToolsDir: toolsDir}
+          var got, err = resolveSDKJar(cfg, toolsDir, (): error => {
+              return ensureCanonicalAndroidJar(toolsDir)
+            })
+          jarExpect(err).toBeNull()
+          jarExpect(got).toBe(canonicalAndroidJarPath(toolsDir))
+          var data, readErr = jarTestOs.ReadFile(got)
+          jarExpect(readErr).toBeNull()
+          jarExpect(jarTestBytes.Equal(data, androidJar)).toBe(true)
+          jarExpect(countAndroidJars(home)).toBe(1)
+          var _, statErr = jarTestOs.Stat(jarTestFilepath.Join(devDir, "sdk"))
+          jarExpect(jarTestOs.IsNotExist(statErr)).toBe(true)
+        })
+      // The duplicate older setups downloaded into
+      // development/sdk/ is removed once proven byte-identical
+      // to the embedded jar. The debug keystore beside it is
+      // never touched.
+      jarIt("removes the identical legacy duplicate only", () => {
+          var home, devDir, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          var legacy = jarTestFilepath.Join(devDir, "sdk", "android.jar")
+          writeToolsFile(legacy, string(androidJar), 0o644)
+          var keystore = jarTestFilepath.Join(devDir, "secret", "debug.keystore")
+          writeToolsFile(keystore, "debug-key", 0o644)
+          // A newer platform jar cached for a library is a
+          // different artifact and must survive migration
+          // untouched.
+          var newer = jarTestFilepath.Join(home, "cache", "sdk", "android-37.1", "android.jar")
+          writeToolsFile(newer, "newer-platform", 0o644)
+          var cfg = Config{DevDir: devDir, SDKPath: canonicalAndroidJarPath(toolsDir), ToolsDir: toolsDir}
+          var got, err = resolveSDKJar(cfg, toolsDir, (): error => {
+              return ensureCanonicalAndroidJar(toolsDir)
+            })
+          jarExpect(err).toBeNull()
+          jarExpect(got).toBe(canonicalAndroidJarPath(toolsDir))
+          var _, legacyErr = jarTestOs.Stat(legacy)
+          jarExpect(jarTestOs.IsNotExist(legacyErr)).toBe(true)
+          var _, sdkErr = jarTestOs.Stat(jarTestFilepath.Join(devDir, "sdk"))
+          jarExpect(jarTestOs.IsNotExist(sdkErr)).toBe(true)
+          var keyData, keyErr = jarTestOs.ReadFile(keystore)
+          jarExpect(keyErr).toBeNull()
+          jarExpect(string(keyData)).toBe("debug-key")
+          var newerData, newerErr = jarTestOs.ReadFile(newer)
+          jarExpect(newerErr).toBeNull()
+          jarExpect(string(newerData)).toBe("newer-platform")
+        })
+      // A legacy copy that differs from the embedded jar is the
+      // user's: it is kept exactly as it is, and builds use the
+      // managed copy until the user points TAMK_SDK_PATH at it.
+      jarIt("keeps a divergent legacy copy", () => {
+          var home, devDir, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          var legacy = jarTestFilepath.Join(devDir, "sdk", "android.jar")
+          var own = "user-edited" + string(androidJar)
+          writeToolsFile(legacy, own, 0o644)
+          var cfg = Config{DevDir: devDir, SDKPath: canonicalAndroidJarPath(toolsDir), ToolsDir: toolsDir}
+          jarExpect(migrateLegacyAndroidJar(cfg, toolsDir) == legacyKeptDivergent).toBe(true)
+          var got, err = resolveSDKJar(cfg, toolsDir, (): error => {
+              return ensureCanonicalAndroidJar(toolsDir)
+            })
+          jarExpect(err).toBeNull()
+          jarExpect(got).toBe(canonicalAndroidJarPath(toolsDir))
+          var data, readErr = jarTestOs.ReadFile(legacy)
+          jarExpect(readErr).toBeNull()
+          jarExpect(string(data)).toBe(own)
+        })
+      // Same size, different bytes: the hash proof, not the
+      // size, is what allows removal.
+      jarIt("keeps a same-size different-bytes copy", () => {
+          var home, devDir, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          var legacy = jarTestFilepath.Join(devDir, "sdk", "android.jar")
+          var altered = jarTestBytes.Clone(androidJar)
+          altered[0] = altered[0] ^ 0xff
+          writeToolsFile(legacy, string(altered), 0o644)
+          var cfg = Config{DevDir: devDir, SDKPath: canonicalAndroidJarPath(toolsDir), ToolsDir: toolsDir}
+          jarExpect(migrateLegacyAndroidJar(cfg, toolsDir) == legacyKeptDivergent).toBe(true)
+          var _, statErr = jarTestOs.Stat(legacy)
+          jarExpect(statErr).toBeNull()
+        })
+      // A jar the user pointed at with TAMK_SDK_PATH wins, is
+      // never written to, and does not cause a managed copy to
+      // be extracted beside it. The identical legacy duplicate
+      // still goes away.
+      jarIt("respects an explicit override", () => {
+          var home, devDir, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          var own = jarTestFilepath.Join(toolsTempDir(), "my-sdk", "android.jar")
+          writeToolsFile(own, "my-platform", 0o644)
+          var legacy = jarTestFilepath.Join(devDir, "sdk", "android.jar")
+          writeToolsFile(legacy, string(androidJar), 0o644)
+          var cfg = Config{DevDir: devDir, SDKPath: own, SDKPathExplicit: true, ToolsDir: toolsDir}
+          var got, err = resolveSDKJar(cfg, toolsDir, (): error => {
+              return ensureCanonicalAndroidJar(toolsDir)
+            })
+          jarExpect(err).toBeNull()
+          jarExpect(got).toBe(own)
+          var data, readErr = jarTestOs.ReadFile(own)
+          jarExpect(readErr).toBeNull()
+          jarExpect(string(data)).toBe("my-platform")
+          var _, canonicalErr = jarTestOs.Stat(canonicalAndroidJarPath(toolsDir))
+          jarExpect(jarTestOs.IsNotExist(canonicalErr)).toBe(true)
+          var _, legacyErr = jarTestOs.Stat(legacy)
+          jarExpect(jarTestOs.IsNotExist(legacyErr)).toBe(true)
+        })
+      // Pointing TAMK_SDK_PATH at the legacy location itself,
+      // or TAMK_DEV_DIR at the directory holding it, makes that
+      // copy the user's explicit choice: even a byte-identical
+      // file stays.
+      jarIt("never touches explicit paths", () => {
+          var home, devDir, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          var legacy = jarTestFilepath.Join(devDir, "sdk", "android.jar")
+          writeToolsFile(legacy, string(androidJar), 0o644)
+          var pinned = Config{DevDir: devDir, SDKPath: legacy, SDKPathExplicit: true, ToolsDir: toolsDir}
+          jarExpect(migrateLegacyAndroidJar(pinned, toolsDir) == legacyKeptUntouched).toBe(true)
+          var explicitDev = Config{DevDir: devDir, DevDirExplicit: true, SDKPath: legacy, ToolsDir: toolsDir}
+          jarExpect(migrateLegacyAndroidJar(explicitDev, toolsDir) == legacyKeptUntouched).toBe(true)
+          var got, err = resolveSDKJar(explicitDev, toolsDir, (): error => {
+              return ensureCanonicalAndroidJar(toolsDir)
+            })
+          jarExpect(err).toBeNull()
+          jarExpect(got).toBe(legacy)
+          var _, statErr = jarTestOs.Stat(legacy)
+          jarExpect(statErr).toBeNull()
+        })
+      // A pinned path that does not exist falls back to the
+      // built-in jar; tamk never creates the file (or its
+      // directory) for the user.
+      jarIt("falls back when the pinned jar is missing", () => {
+          var home, devDir, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          var own = jarTestFilepath.Join(toolsTempDir(), "missing", "android.jar")
+          var cfg = Config{DevDir: devDir, SDKPath: own, SDKPathExplicit: true, ToolsDir: toolsDir}
+          var got, err = resolveSDKJar(cfg, toolsDir, (): error => {
+              return ensureCanonicalAndroidJar(toolsDir)
+            })
+          jarExpect(err).toBeNull()
+          jarExpect(got).toBe(canonicalAndroidJarPath(toolsDir))
+          var _, statErr = jarTestOs.Stat(jarTestFilepath.Dir(own))
+          jarExpect(jarTestOs.IsNotExist(statErr)).toBe(true)
+        })
+      // A truncated managed copy is repaired from the embed
+      // instead of failing every build until the tools
+      // directory is deleted.
+      jarIt("repairs a truncated managed jar", () => {
+          var home, _, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          jarExpect(ensureCanonicalAndroidJar(toolsDir)).toBeNull()
+          writeToolsFile(canonicalAndroidJarPath(toolsDir), "truncated", 0o644)
+          jarExpect(ensureCanonicalAndroidJar(toolsDir)).toBeNull()
+          var data, readErr = jarTestOs.ReadFile(canonicalAndroidJarPath(toolsDir))
+          jarExpect(readErr).toBeNull()
+          jarExpect(jarTestBytes.Equal(data, androidJar)).toBe(true)
+        })
+      // A symlink at the legacy path is something the user
+      // arranged; migration leaves it exactly as it is, even
+      // when it points at the identical jar.
+      jarIt("leaves a symlinked legacy copy alone", () => {
+          var home, devDir, toolsDir = stateDirs()
+          defer jarTestOs.RemoveAll(home)
+          var target = jarTestFilepath.Join(home, "elsewhere.jar")
+          writeToolsFile(target, string(androidJar), 0o644)
+          var legacy = jarTestFilepath.Join(devDir, "sdk", "android.jar")
+          var mkdirErr = jarTestOs.MkdirAll(jarTestFilepath.Dir(legacy), 0o755)
+          jarExpect(mkdirErr).toBeNull()
+          var linkErr = jarTestOs.Symlink(target, legacy)
+          if (linkErr != null) {
+            return
+          }
+          var cfg = Config{DevDir: devDir, SDKPath: canonicalAndroidJarPath(toolsDir), ToolsDir: toolsDir}
+          jarExpect(migrateLegacyAndroidJar(cfg, toolsDir) == legacyKeptUntouched).toBe(true)
+          var info, statErr = jarTestOs.Lstat(legacy)
+          jarExpect(statErr).toBeNull()
+          jarExpect(info.Mode() & jarTestOs.ModeSymlink != 0).toBe(true)
+        })
+      // While both lines ship, the embedded copies are
+      // byte-identical to the ones the official binary embeds;
+      // drift fails here instead of shipping. This needs a
+      // repository checkout; production code reads only the
+      // embed.
+      jarIt("embeds bytes identical to the official tree", () => {
+          var original, readErr = jarTestOs.ReadFile("../../../internal/tools/binaries/sdk/android.jar")
+          jarExpect(readErr).toBeNull()
+          jarExpect(jarTestBytes.Equal(original, androidJar)).toBe(true)
+          for (name of []string{"apksigner.jar", "d8.jar", "kotlinc.zip"}) {
+            var official, officialErr = jarTestOs.ReadFile(jarTestFilepath.Join("../../../internal/tools/binaries/windows", name))
+            jarExpect(officialErr).toBeNull()
+            var copy, copyErr = jarTestOs.ReadFile(jarTestFilepath.Join("binaries/windows", name))
+            jarExpect(copyErr).toBeNull()
+            jarExpect(jarTestBytes.Equal(official, copy)).toBe(true)
+          }
+        })
+    })
+}
