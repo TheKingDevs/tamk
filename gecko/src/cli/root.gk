@@ -20,19 +20,16 @@ import rootTools from "tamk/tools"
 import rootUpdaterepo from "tamk/updaterepo"
 import rootUsecase from "tamk/usecase"
 
-// betaVersion is the experimental line's version. Every surface
-// of this binary says it is experimental: the official release
-// stays in Go on the main line until the migration is proven
-// safe, and nothing here is a stable release.
-const betaVersion = "2.0.0-beta"
+// Every surface of this binary says it is experimental: the
+// official release stays in Go on the main line until the
+// migration is proven safe, and nothing here is a stable
+// release. The version itself lives in the config package,
+// stamped at build time by the release script; this package
+// only renders it.
 
 var verbose = false
 
 var password = ""
-
-func init() {
-  rootConfig.Version = betaVersion
-}
 
 /**
  * NewRootCmd wires the whole command tree over the migrated use
@@ -570,6 +567,15 @@ func newVersionCmd(): *rootCobra.Command {
       print(out, versionHeader(rootTerm.IsTerminal(int(rootOs.Stdout.Fd())), termWidth(), currentBannerStyle(), rootConfig.DisplayVersion()))
       println(out, `T.A.M.K v${rootConfig.DisplayVersion()} (experimental)`)
       println(out, "This is an experimental Gecko build, not the official tamk release.")
+      // Build stamp, when the release script stamped one: a
+      // development build has no commit or date to show and
+      // says nothing instead of inventing one.
+      if (rootConfig.Commit != "" && rootConfig.Commit != "unknown") {
+        println(out, `Commit: ${rootConfig.Commit}`)
+      }
+      if (rootConfig.Date != "") {
+        println(out, `Built: ${rootConfig.Date}`)
+      }
       println(out, `Environment: ${cfg.Env}`)
       println(out, `TAMK Home: ${cfg.TAMKHome}`)
     },

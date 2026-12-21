@@ -86,3 +86,6 @@ gecko/tamk-beta
 gecko/tamk-beta-*
 gecko/.gecko/
 gecko/bin/
+
+# Beta release artifacts (scripts/release-beta.sh)
+dist-beta/
