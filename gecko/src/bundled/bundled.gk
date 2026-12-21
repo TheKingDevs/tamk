@@ -1,0 +1,169 @@
+package bundled
+
+import embed from "embed"
+import os from "os"
+import path from "path"
+import filepath from "path/filepath"
+import strings from "strings"
+
+// The read-only assets that ship inside the tamk binary: the
+// project templates, the library catalog, and the pages tamk
+// itself serves (pages/, for example the install page).
+//
+// The binary is the distribution unit. A user copies one
+// executable to a global location and it must work from any
+// working directory without a deployed asset tree next to it.
+// Anything that has to exist for tamk to function therefore
+// lives here, embedded, instead of being read from the
+// filesystem. Mutable per-user state lives under TAMK_HOME
+// (~/.tamk by default); users may override a bundled template
+// by placing a file under TAMK_HOME (see Load).
+//
+// While the Go implementation remains the official release, the
+// asset files in this directory are byte-identical copies of the
+// ones the Go binary embeds, and a test compares the two trees
+// file by file so they cannot drift silently. The copies become
+// the single source when the migration completes.
+//
+// The all: prefix keeps files whose names start with "." or "_"
+// in the embedded tree; without it the embed silently drops
+// them, which would turn a future dotfile template into a
+// missing-template failure at runtime instead of a build-time
+// fact.
+
+//go:embed all:templates all:pages libraries.json
+var bundledAssets: embed.FS
+
+/**
+ * Page returns one file of a page tamk serves itself, for
+ * example Page("install/index.html.tmpl") or
+ * Page("install/install.css").
+ *
+ * Unlike templates, pages have no TAMK_HOME override: the
+ * install page carries the session token and is served on the
+ * LAN, so its markup, style and script must be exactly what
+ * shipped in the binary, never a file dropped next to it. The
+ * same path validation as templates applies.
+ */
+func Page(name: string): ([]byte, error) {
+  var err = ValidatePath(name)
+  if (err != null) {
+    return null, error("invalid page name", err)
+  }
+  var data, readErr = bundledAssets.ReadFile(path.Join("pages", name))
+  if (readErr != null) {
+    return null, error(`bundled page ${name} not found`, readErr)
+  }
+  return data, null
+}
+
+/**
+ * Template returns the bundled template for a project type, for
+ * example Template("ui_apk", "xml/AndroidManifestCompose.xml.tmpl")
+ * or Template("security/kotlin", "GuardianBridge.kt.tmpl").
+ *
+ * projectType and name are slash-separated relative paths.
+ * Absolute paths, backslashes and "." or ".." segments are
+ * rejected: names reach this function from project-type
+ * mappings, and the same validation guards the on-disk override
+ * lookup, so a crafted name can never escape the template tree
+ * in either place.
+ */
+func Template(projectType: string, name: string): ([]byte, error) {
+  var typeErr = ValidatePath(projectType)
+  if (typeErr != null) {
+    return null, error("invalid template type", typeErr)
+  }
+  var nameErr = ValidatePath(name)
+  if (nameErr != null) {
+    return null, error("invalid template name", nameErr)
+  }
+  var data, readErr = bundledAssets.ReadFile(path.Join("templates", projectType, name))
+  if (readErr != null) {
+    return null, error(`bundled template ${projectType}/${name} not found`, readErr)
+  }
+  return data, null
+}
+
+/**
+ * Load resolves a template through the single documented
+ * precedence:
+ *
+ *  1. a user override at <overrideRoot>/templates/<type>/<name>,
+ *     when that file exists (overrideRoot is TAMK_HOME);
+ *  2. the template embedded in the binary.
+ *
+ * It returns the override path when one was used, so callers can
+ * log it. Nothing is read from the working directory or an
+ * install tree. An override that exists but cannot be read is
+ * an error, not a silent fallback to different content than the
+ * user installed.
+ */
+func Load(overrideRoot: string, projectType: string, name: string): ([]byte, string, error) {
+  var typeErr = ValidatePath(projectType)
+  if (typeErr != null) {
+    return null, "", error("invalid template type", typeErr)
+  }
+  var nameErr = ValidatePath(name)
+  if (nameErr != null) {
+    return null, "", error("invalid template name", nameErr)
+  }
+  var override = filepath.Join(overrideRoot, "templates", filepath.FromSlash(projectType), filepath.FromSlash(name))
+  var data, readErr = os.ReadFile(override)
+  switch () {
+    case readErr == null: {
+      return data, override, null
+    }
+    case os.IsNotExist(readErr): {
+      // No override: fall through to the embedded template.
+    }
+    default {
+      return null, "", error(`template override ${override} exists but cannot be read`, readErr)
+    }
+  }
+  var embedded, templateErr = Template(projectType, name)
+  if (templateErr != null) {
+    return null, "", error(`required template ${projectType}/${name} not found (no override at ${override} and none embedded in this binary)`, templateErr)
+  }
+  return embedded, "", null
+}
+
+/**
+ * LibrariesJSON returns the bundled library catalog. The
+ * returned slice is a copy; callers may not mutate the embedded
+ * asset.
+ */
+func LibrariesJSON(): []byte {
+  var data, err = bundledAssets.ReadFile("libraries.json")
+  if (err != null) {
+    // The catalog is embedded at build time; a read failure here
+    // is a broken build, not a runtime condition to paper over.
+    throw `bundled library catalog unreadable: ${err}`
+  }
+  return data
+}
+
+/**
+ * ValidatePath reports whether p is a clean slash-separated
+ * relative path that stays inside its tree: non-empty, not
+ * absolute, no backslashes, and no empty, "." or ".." segments.
+ */
+func ValidatePath(p: string): error {
+  if (p == "") {
+    return error("empty path")
+  }
+  if (strings.Contains(p, "\\")) {
+    return error(`${quote(p)} must use forward slashes`)
+  }
+  if (path.IsAbs(p)) {
+    return error(`${quote(p)} must be relative`)
+  }
+  for (seg of strings.Split(p, "/")) {
+    if (seg == "" || seg == "." || seg == "..") {
+      return error(`${quote(p)} contains an invalid segment ${quote(seg)}`)
+    }
+  }
+  return null
+}
+
+export { LibrariesJSON, Load, Page, Template, ValidatePath }

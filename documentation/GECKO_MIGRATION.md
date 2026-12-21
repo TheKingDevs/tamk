@@ -106,7 +106,7 @@ A fresh clone of tamk therefore only needs a current Gecko install.
 
 | Point | Size | Verdict |
 | --- | --- | --- |
-| `go:embed` | 6 directives, 4 files; templates/pages/catalog (~688 KB), `android.jar` (21 MB), Windows-only jars/zip (~98 MB) | Needs a Gecko embed story proven per asset class: small text first, then the template tree, then large binaries. Unproven; own slice. |
+| `go:embed` | 6 directives, 4 files; templates/pages/catalog (491,510 bytes), `android.jar` (21,500,314 bytes), Windows-only jars/zip (101,785,972 bytes) | Proven in slice 4 for every class (below): the same `//go:embed` directive in `.gk`, byte-identical extraction. The large binaries stay out of the beta until the tools slice gives them a consumer. |
 | Behavioral interfaces | 5 declarations, 30 methods (`domain/repository` x4, `tools.ToolManager` x14) | Gecko `interface` is a data shape, not a method set. The 4 repository contracts were redesigned as base classes in slice 3 (below); `tools.ToolManager` gets the same treatment in its slice. |
 | `os/exec` | 39 calls, 16 files; heart of the build pipeline | Standard library; viable, but the build pipeline migrates late and needs device proof. |
 | `archive/zip` | 8 files | Standard library; viable with the build slice. |
@@ -128,7 +128,7 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 1 | `internal/domain/valueobject` → `gecko/src/valueobject/` + beta entry point (`version`/`help`/`validate`) | done | Same behavior and test cases; 9 Gecko tests pass; linux/amd64 and android/arm64 builds proven. |
 | 2 | `pkg/qrcode` → `gecko/src/qrcode/` + `x/term` leaf → `gecko/src/terminal/` + beta `qr <url>` command | done | External modules unblocked (above); 6 new Gecko tests, 15 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven. |
 | 3 | `pkg/errors` + `internal/domain/entity` + `internal/domain/repository` | done | Errors/entities as shapes and sentinels; the 4 repository contracts redesigned as base classes (below); 37 new Gecko tests, 52 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-cache install/build/test proven. |
-| 4 | `assets` + `internal/bundled` (embed proof) | next | Small text embed first, then the 99-file template tree. |
+| 4 | `assets` + `internal/bundled` (embed proof) | done | Logo, 96 templates, install pages and catalog embedded for real; embed proven per asset class up to the 101,785,972-byte Windows set; 17 new Gecko tests, 69 total pass; linux/amd64, windows/amd64 and android/arm64 builds proven, clean-copy install/build/test proven. |
 | 5 | `internal/config` | next | Platform paths/env; high fan-in, stdlib only. |
 | 6 | `pkg/logger` + `pkg/progress` | next | Terminal + concurrency proof; `x/term` leaf already migrated in slice 2. |
 | 7 | `pkg/download` + `internal/repository` | next | HTTP client, update checks. |
@@ -250,6 +250,104 @@ Friction found in slice 3:
   (`projectContext`, `buildEntity`, ...). It needs the toolchain fix
   before the use-case monolith moves.
 
+### Slice 4 — embedded assets (`assets` + `internal/bundled`)
+
+The mechanism needed no invention: a `//go:embed` directive above a
+`string`, `[]byte` or `embed.FS` variable in a `.gk` file embeds
+exactly as in Go, including the `all:` prefix keeping dotfiles.
+The one spelling difference found: embedding into a `string` still
+requires the blank embed import, written `import _ from "embed"`.
+
+What migrated: `assets` (logo art + parser) to
+`gecko/src/assets/`, wired into the beta banner so a lone copied
+executable renders the compact logo from any working directory;
+`internal/bundled` to `gecko/src/bundled/` with the real asset
+tree — 96 templates, the 3 install-page files and
+`libraries.json`, 100 files, 491,510 bytes — and the same
+behavior: user override under TAMK_HOME wins, a broken override
+fails loudly naming the file, nothing is read from the working
+directory, pages have no override. The bundled package's consumer
+in the beta is the test suite until the wizard/use-case slices
+migrate, named here instead of hidden behind a fake command, so
+the beta binary does not carry the template tree yet.
+
+While both lines ship, the asset files under `gecko/src/` are
+byte-identical copies of the ones the Go binary embeds (embed
+patterns cannot reach outside the package directory), and tests
+compare the two trees file by file — embedded bytes against the
+Go tree, file counts included — plus the installer-script art
+against the embedded logo. The copies become the single source
+when the migration completes; until then drift fails a test
+instead of shipping. Those drift checks need a repository
+checkout; production code reads only the embedded tree.
+
+Embed proof per asset class, same method as before (same
+machine, cold = fresh `GKCACHE`, warm = repeat; one sample each).
+Each probe program embeds one class and prints the SHA-256 of
+what it extracted; every hash matched the source files exactly.
+
+| Class | Asset bytes | Binary size | Cold build | Warm build | Integrity |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Empty program (baseline) | 0 | 2,390,655 | 17.84 s | 0.84 s | — |
+| Small text (`logo.ascii` as `string`) | 3,051 | 2,553,207 | 17.93 s | 0.73 s | SHA-256 identical |
+| Template tree (`all:templates all:pages libraries.json` as `embed.FS`) | 491,510 in 100 files | 3,291,068 | 18.52 s | 0.81 s | SHA-256 of the sorted tree identical |
+| Medium binary (`android.jar` as `[]byte`) | 21,500,314 | 24,052,764 | 19.20 s | 1.69 s | SHA-256 identical |
+| Large binaries (Windows `apksigner.jar` + `d8.jar` + `kotlinc.zip` as `embed.FS`) | 101,785,972 | 104,480,222 | 25.45 s | 9.24 s | SHA-256 of the set identical |
+
+Reading: embedded bytes land in the binary at roughly 1:1 (the
+logo/tree probes also carry hashing imports the baseline lacks,
+so their deltas overstate embed overhead; the two large classes
+add 21,662,109 and 102,089,567 bytes for 21,500,314 and
+101,785,972 asset bytes). Cold builds barely notice the asset
+class until the Windows set; warm builds re-stage the embedded
+files every time, which is where the large set costs 9.24 s —
+the same staging tax named in slice 2, now measured at asset
+scale. A staged-tree cache keyed by content would remove most
+of it.
+
+| Measure | Go | Gecko | Reading |
+| --- | ---: | ---: | --- |
+| Production lines (`assets` 105 + `bundled` 147) | 252 | 286 | Gecko is ~14% longer: explicit `export`, the copy/drift arrangement documented where it lives, and error construction without formatting helpers. The embed declarations themselves are one line each on both sides. |
+| Test lines / cases | 317 lines, 9 test functions, no `Load` precedence tests in the package | 398 lines, 17 cases | Every Go case ported (logo geometry, malformed art, installer art, templates, traversal, credits/icons at every density, install page, catalog), plus coverage that did not exist: the full override precedence (override wins, broken override fails naming the file, no working-directory candidate, missing-everywhere error) and whole-tree byte equality against the Go tree. |
+| Dependencies | 0 | 0 | Standard library only on both sides (`embed`, `os`, `path`, `path/filepath`, `strings`). |
+| Binary size (beta, linux/amd64) | not measured (no Go toolchain here) | 3,330,647 bytes | Slice 3 beta was 3,279,711 bytes; the logo and its parser add 50,936 bytes. The 491,510-byte template tree is not in the binary yet — no migrated consumer links it — and the probe above prices it when one does. |
+| Cold / warm build (beta, linux/amd64) | not measured | 23.86 s cold, 2.76 s warm | Same method; cross builds in the same run: windows/amd64 3,543,552 bytes in 23.94 s, android/arm64 3,487,050 bytes in 23.29 s. |
+| Test run | not measured | 69 cases, 7.46 s wall warm; clean copy: `gpm install` 5.62 s, build 21.77 s, 69 cases in 8.24 s | Compilation dominates; the whole-tree byte comparison itself is ~0.11 s. |
+
+What this slice does not ship, honestly: `android.jar` and the
+Windows jars/zip are proven embeddable at measured cost but stay
+out of the beta — they have no migrated consumer until the tools
+slice, and copying 123 MB of binaries into the Gecko tree now
+would duplicate them in the repository for no running code. The
+cover is the same as every loss: the official Go release carries
+them, and the tools slice embeds them with the directive proven
+here. One open point that slice must prove: the Windows set is
+behind a `windows` build tag in Go, and per-OS conditional embed
+has not been exercised in Gecko yet; if it does not exist, the
+fallback is embedding the set on every platform at the measured
+104,480,222-byte binary size, or splitting the package by target
+directory. Warm-build staging cost at that scale (9.24 s) is the
+other named price.
+
+Friction found in slice 4:
+
+- The locally installed `bin/gecko`/`bin/gpm` were stale relative
+  to the Gecko repository `master`: `gpm verify` passed while
+  `gecko test` refused every dependency checksum, the exact
+  divergence the slice 2 toolchain fix removed. Rebuilding both
+  binaries from the clean `master` (`make build`, ~5 s) restored
+  agreement; no toolchain source change was needed. A stale
+  binary wearing the same version string is indistinguishable
+  from a regression until rebuilt — worth a build stamp in
+  `gecko version`.
+- Duplicate import names again, now between each package and its
+  test file (`os`, `strings`, `path/filepath` aliased per file).
+  Same workaround, same pending toolchain fix.
+- Build staging writes to the system temp directory; with a
+  small/full `/tmp` the 101,785,972-byte embed fails mid-stage
+  with `no space left on device` instead of staging next to the
+  cache. `TMPDIR` on a roomy filesystem is the workaround.
+
 ### Accumulated reading
 
 **What improved.** Test ergonomics (same cases, ~half the lines,
@@ -288,8 +386,11 @@ became base classes in slice 3, keeping inversion and dispatch and
 losing structural satisfaction, composition and compile-time
 completeness (details and cover in the slice 3 section).
 `tools.ToolManager` is the remaining one.
-`go:embed` has no proven Gecko equivalent yet; it gets its own
-slice, small text first. Anything the beta cannot do yet stays in
+`go:embed` needed no equivalent invented: the same directive
+works in `.gk` and is proven byte-identical up to the
+101,785,972-byte Windows set (slice 4); what remains is
+per-OS conditional embed for that set and its warm-build
+staging cost, both named for the tools slice. Anything the beta cannot do yet stays in
 the official Go release, which remains the only supported binary
 until the migration is proven whole — that is the cover for every
 loss above.

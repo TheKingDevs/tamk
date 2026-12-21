@@ -1,0 +1,120 @@
+package {{PACKAGE}}
+
+import android.app.Activity
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.Toast
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import {{PACKAGE}}.R
+
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Structured logging for 'tamk logs' (logcat tag "tamk"
+        // plus logs/app.log in the app files). Never log user
+        // data or credentials: anyone with adb can read it.
+        TamkLog.init(this)
+        TamkLog.i("app", "started")
+
+        // Edge-to-edge: apps targeting SDK 35+ are drawn behind the
+        // transparent system bars on Android 15+, and
+        // statusBarColor/navigationBarColor no longer paint them.
+        // The root view is padded by the real window insets and its
+        // background carries the bar color, so content never slides
+        // under the status or navigation bar on any version.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+        val barColor = Color.parseColor("#3700B3")
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = barColor
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = barColor
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        setContentView(R.layout.activity_main)
+
+        // Wrap the layout: the wrapper background is what shows
+        // behind the transparent bars, and its padding (the window
+        // insets) keeps the layout itself clear of them.
+        val content = findViewById<ViewGroup>(android.R.id.content)
+        val layout = content.getChildAt(0)
+        content.removeView(layout)
+        val root = FrameLayout(this)
+        root.setBackgroundColor(barColor)
+        root.addView(
+            layout,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(root)
+
+        // Dark bars take light icons. This must run after
+        // setContentView: Window.getInsetsController() dereferences
+        // the decor view, which does not exist until the content
+        // view (or decorView itself) installs it, so reading it
+        // earlier in onCreate crashes with a NullPointerException
+        // inside PhoneWindow on API 30+. The Kotlin safe-call does
+        // not help: the getter itself throws.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        }
+
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                view.setPadding(
+                    bars.left,
+                    bars.top,
+                    bars.right,
+                    maxOf(bars.bottom, ime.bottom)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom
+                )
+            }
+            insets
+        }
+        root.post { root.requestApplyInsets() }
+
+        val title = findViewById<TextView>(R.id.txt_title)
+        title.text = "{{NAME}}"
+
+        val version = findViewById<TextView>(R.id.txt_version)
+        version.text = "v{{VERSION}}"
+    }
+
+    fun onButtonClick(v: View) {
+        Toast.makeText(this, "T.A.M.K Factory: Ambiente Pronto!", Toast.LENGTH_SHORT).show()
+    }
+}

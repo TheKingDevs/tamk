@@ -1,0 +1,130 @@
+package assets
+
+import testOs from "os"
+import testStrings from "strings"
+import testUtf8 from "unicode/utf8"
+import { describe, expect, it } from "gecko/test"
+
+// extractHeredocArt returns the lines between the first heredoc
+// opener naming marker and the line that is exactly the marker.
+func extractHeredocArt(script: string, marker: string): []string {
+  var lines = testStrings.Split(script, "\n")
+  var start = -1
+  for (i, line of lines) {
+    if (testStrings.Contains(line, "<<'"+marker+"'")) {
+      start = i + 1
+      break
+    }
+  }
+  if (start < 0) {
+    return null
+  }
+  var art: []string = []
+  for (line of lines[start:]) {
+    if (line == marker) {
+      return art
+    }
+    art = append(art, line)
+  }
+  return null
+}
+
+func TestLogoEmbedded() {
+  describe("Logo", () => {
+      it("embeds logo.ascii byte for byte, plain text only", () => {
+          var onDisk, err = testOs.ReadFile("logo.ascii")
+          expect(err).toBeNull()
+          expect(string(onDisk)).toBe(logoASCII)
+          expect(testStrings.Contains(logoASCII, "\x1b")).toBe(false)
+        })
+      it("matches the Go tree logo.ascii while both lines ship", () => {
+          // During the migration the Go binary embeds the same
+          // art from the repository root; the two copies must
+          // never drift. This check needs a repository checkout,
+          // the production code does not.
+          var original, err = testOs.ReadFile("../../../assets/logo.ascii")
+          expect(err).toBeNull()
+          expect(string(original)).toBe(logoASCII)
+        })
+      it("parses both variants with their geometry", () => {
+          var full, compact, err = Logo()
+          expect(err).toBeNull()
+          expect(full.Width).toBe(58)
+          expect(len(full.Lines)).toBe(9)
+          expect(full.RobotWidth).toBe(24)
+          expect(compact.Width).toBe(37)
+          expect(len(compact.Lines)).toBe(8)
+          expect(compact.RobotWidth).toBe(12)
+          // The robot must stay inside its columns on every
+          // line, or the renderer's color split would paint
+          // wordmark green (or the reverse). Wordmark rows start
+          // after at least 2 gap columns.
+          for (variant of []LogoVariant{full, compact}) {
+            for (line of variant.Lines) {
+              var runes = []rune(line)
+              if (len(runes) <= variant.RobotWidth) {
+                continue
+              }
+              for (col = variant.RobotWidth; col < variant.RobotWidth+2 && col < len(runes); col++) {
+                expect(runes[col] == ' ').toBe(true)
+              }
+            }
+            expect(variant.CaptionRow < len(variant.Lines)).toBe(true)
+            expect(testUtf8.RuneCountInString(variant.Lines[0]) <= variant.Width).toBe(true)
+          }
+        })
+      it("rejects malformed art", () => {
+          var cases = map[string]string{
+            "unknown variant": "@huge robot=1 caption=0\n██ ██\n",
+            "bad robot value": "@full robot=x caption=0\n██ ██\n@compact robot=1 caption=0\n█ █\n",
+            "missing compact": "@full robot=1 caption=0\n██ ██\n",
+            "art first":       "██ ██\n@full robot=1 caption=0\n██ ██\n@compact robot=1 caption=0\n█ █\n",
+            "no wordmark":     "@full robot=4 caption=0\n████\n@compact robot=1 caption=0\n█ █\n",
+          }
+          for (text of cases) {
+            var _, _, err = ParseLogo(text)
+            expect(err).not.toBeNull()
+          }
+        })
+      it("matches the art embedded in the installer scripts", () => {
+          // The shell installers embed the logo art between
+          // heredoc markers because they run standalone outside
+          // the repository. Extract those blocks, strip the "|"
+          // robot-boundary marker, and require byte equality with
+          // the embedded art: the copies can never drift
+          // silently, and installers differ by caption, not art.
+          var full, compact, err = Logo()
+          expect(err).toBeNull()
+          var scripts = []string{
+            "../../../setup-install.sh",
+            "../../../scripts/install-termux.sh",
+            "../../../scripts/install-linux.sh",
+            "../../../scripts/install-macos.sh",
+          }
+          for (script of scripts) {
+            var data, readErr = testOs.ReadFile(script)
+            expect(readErr).toBeNull()
+            var variants = map[string]LogoVariant{
+              "TAMK_INSTALLER_ART_FULL":    full,
+              "TAMK_INSTALLER_ART_COMPACT": compact,
+            }
+            for (marker, variant of variants) {
+              var got = extractHeredocArt(string(data), marker)
+              expect(got).not.toBeNull()
+              expect(len(got)).toBe(len(variant.Lines))
+              for (i, line of got) {
+                var plain = testStrings.TrimRight(testStrings.Replace(line, "|", "", 1), " ")
+                expect(plain).toBe(variant.Lines[i])
+                // The marker must sit exactly at the robot
+                // boundary (or at end of a robot-only line) so
+                // the script's color split matches the geometry.
+                var idx = testStrings.Index(line, "|")
+                expect(idx >= 0).toBe(true)
+                var col = testUtf8.RuneCountInString(line[:idx])
+                expect(col == variant.RobotWidth || idx == len(line)-1).toBe(true)
+              }
+            }
+          }
+        })
+    })
+}

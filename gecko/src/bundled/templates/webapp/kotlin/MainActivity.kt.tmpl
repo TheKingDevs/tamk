@@ -1,0 +1,227 @@
+package {{PACKAGE}}
+
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+
+class MainActivity : Activity() {
+
+    private lateinit var webView: WebView
+
+    private val refreshReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_REFRESH_ASSET -> {
+                    val path = intent.getStringExtra(EXTRA_ASSET_PATH)
+                    refreshAsset(path)
+                }
+                ACTION_REFRESH_ALL -> webView.reload()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Structured logging for 'tamk logs' (logcat tag "tamk"
+        // plus logs/app.log in the app files). Never log user
+        // data or credentials: anyone with adb can read it.
+        TamkLog.init(this)
+        TamkLog.i("app", "started")
+        webView = WebView(this).apply {
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                // Local pages are served by TamkWebRuntime from a
+                // virtual https origin (decrypted in release
+                // builds), so the WebView itself needs no file
+                // access in either mode. Access from file URLs to
+                // other origins stays off.
+                allowFileAccess = false
+                allowFileAccessFromFileURLs = false
+                allowUniversalAccessFromFileURLs = false
+                allowContentAccess = false
+                cacheMode = WebSettings.LOAD_DEFAULT
+                setSupportZoom(true)
+                builtInZoomControls = true
+                displayZoomControls = false
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val url = request?.url ?: return false
+                    // Google sign-in opens in a Custom Tab (the
+                    // user's browser, with its account list);
+                    // Google blocks OAuth inside an embedded
+                    // WebView. Everything else loads here.
+                    return TamkWebRuntime.handleNavigation(this@MainActivity, view, url)
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    return TamkWebRuntime.intercept(this@MainActivity, request)
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    // Theme the system bars from the page (its
+                    // theme-color or background) so a dark site
+                    // does not sit over a white navigation bar.
+                    TamkWebRuntime.applyPageTheme(webView)
+                    injectDevBridge()
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    errorCode: Int,
+                    description: String?,
+                    failingUrl: String?
+                ) {
+                    TamkWebRuntime.logWebError(failingUrl, description)
+                }
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                    TamkWebRuntime.logConsole(msg)
+                    return true
+                }
+            }
+        }
+
+        WebView.setWebContentsDebuggingEnabled(false)
+        // Edge-to-edge: the container is padded by the system-bar
+        // insets, so content never slides under the status or
+        // navigation bar (Android 15+ draws targetSdk 35+ apps
+        // behind transparent bars).
+        setContentView(TamkWebRuntime.wrapWithInsets(this, webView))
+
+        // The start URL comes from tamk.config, regenerated into
+        // TamkWebRuntime on every build: editing web_url and
+        // rebuilding is enough, no source edit needed.
+        val webUrl = TamkWebRuntime.WEB_URL
+        // Opened from the sign-in return link (auth_return_url):
+        // land where the site asked instead of the start URL.
+        if (!TamkWebRuntime.handleReturnIntent(this, webView, intent) &&
+            !TamkWebRuntime.handleNavigation(this, webView, Uri.parse(webUrl))
+        ) {
+            webView.loadUrl(webUrl)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Sign-in finished in the Custom Tab and the site
+        // redirected to the return link: this activity is
+        // singleTop, so the return arrives here and the WebView
+        // loads the landing page the site named.
+        TamkWebRuntime.handleReturnIntent(this, webView, intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from a sign-in Custom Tab without a return link:
+        // refresh once instead of leaving a stale login screen.
+        TamkWebRuntime.onResume(webView)
+        val filter = IntentFilter().apply {
+            addAction(ACTION_REFRESH_ASSET)
+            addAction(ACTION_REFRESH_ALL)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            // Context.RECEIVER_NOT_EXPORTED (literal: the constant only
+            // exists in API 33+ platform jars, projects compile on 30).
+            registerReceiver(refreshReceiver, filter, 0x2)
+        } else {
+            registerReceiver(refreshReceiver, filter)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        unregisterReceiver(refreshReceiver)
+    }
+
+    private fun injectDevBridge() {
+        val js = """
+            (function() {
+                if (window.__HMR) return;
+                window.__HMR = {
+                    updateHTML: function(html, sel) {
+                        sel = sel || 'body';
+                        var el = document.querySelector(sel);
+                        if (el) el.innerHTML = html;
+                    }
+                };
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun refreshAsset(path: String?) {
+        if (path.isNullOrEmpty()) {
+            webView.reload()
+            return
+        }
+        if (path.endsWith(".html") || path.endsWith(".htm")) {
+            val assetPath = "/$path"
+            webView.evaluateJavascript(
+                """
+                (function() {
+                    fetch('$assetPath')
+                        .then(function(r) { return r.text(); })
+                        .then(function(html) {
+                            if (window.__HMR) {
+                                window.__HMR.updateHTML(html, 'body');
+                            } else {
+                                document.body.innerHTML = html;
+                            }
+                        })
+                        .catch(function(e) { console.error('Refresh error:', e); });
+                })();
+                """.trimIndent(),
+                null
+            )
+        } else {
+            webView.reload()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::webView.isInitialized && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    override fun onDestroy() {
+        if (::webView.isInitialized) {
+            webView.stopLoading()
+            webView.destroy()
+        }
+        TamkWebRuntime.release()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val ACTION_REFRESH_ASSET = "{{PACKAGE}}.ACTION_REFRESH_ASSET"
+        private const val ACTION_REFRESH_ALL = "{{PACKAGE}}.ACTION_REFRESH_ALL"
+        private const val EXTRA_ASSET_PATH = "asset_path"
+    }
+}

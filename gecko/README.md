@@ -34,6 +34,17 @@
   base classes implementations extend (Gecko has no behavioral
   interface type). Their consumer in the beta is the test suite
   until the use-case slice migrates.
+- `src/assets/` — the logo art and its parser (`assets/` in Go),
+  embedded in the binary; the beta banner renders the compact
+  variant from any working directory.
+- `src/bundled/` — the embedded templates, install pages and
+  library catalog (`internal/bundled/` in Go), with the same
+  override precedence: a user file under TAMK_HOME wins, a broken
+  override fails loudly, pages have no override. Its consumer in
+  the beta is the test suite until the wizard and use-case slices
+  migrate. While both lines ship, its asset files are
+  byte-identical copies of the Go tree's, kept honest by a test
+  that compares the two trees file by file.
 - `src/terminal/` — terminal detection and size over
   `golang.org/x/term`, the leaf behind the logger, progress bar
   and wizard call sites. The masked password prompt stays with

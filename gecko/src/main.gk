@@ -1,6 +1,7 @@
 package main
 
 import os from "os"
+import { Logo } from "tamk/assets"
 import { PrintTerminal } from "tamk/qrcode"
 import { NewPackageName, NewProjectName, ParseVersion } from "tamk/valueobject"
 
@@ -10,6 +11,14 @@ const version = "2.0.0-beta"
 // language. The official release stays in Go until the migration is
 // proven safe, so every surface of this binary says so.
 func printBanner() {
+  // The compact logo art is embedded in the binary; a lone copied
+  // executable renders it from any working directory.
+  var _, compact, logoErr = Logo()
+  if (logoErr == null) {
+    for (line of compact.Lines) {
+      println(line)
+    }
+  }
   println(`tamk ${version} (experimental)`)
   println("This is an experimental Gecko build, not the official tamk release.")
   println("The official version remains in Go; do not rely on this binary yet.")
@@ -25,7 +34,8 @@ func printHelp() {
   println("")
   println("Migrated so far: domain value objects (project name, package")
   println("name and version validation), the install QR code renderer,")
-  println("shared errors, domain entities and repository contracts.")
+  println("shared errors, domain entities, repository contracts, and")
+  println("the embedded assets (logo, templates, pages and catalog).")
   println("Everything else still lives in the official Go release.")
 }
 

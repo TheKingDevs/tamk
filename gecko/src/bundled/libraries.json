@@ -1,0 +1,255 @@
+{
+  "version": "1.1.0",
+  "categories": {
+    "kotlin": "Kotlin",
+    "kotlinx": "KotlinX",
+    "networking": "Networking",
+    "json": "JSON",
+    "logging": "Logging",
+    "utils": "Utils",
+    "androidx": "AndroidX"
+  },
+  "libraries": {
+    "kotlin-stdlib": {
+      "name": "Kotlin Standard Library",
+      "group": "org.jetbrains.kotlin",
+      "artifact": "kotlin-stdlib",
+      "version": "2.5.0",
+      "jar": "kotlin-stdlib-2.5.0.jar",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0.jar",
+      "category": "kotlin",
+      "description": "Kotlin standard library with core utilities and collections",
+      "dependencies": []
+    },
+    "kotlinx-coroutines-core": {
+      "name": "KotlinX Coroutines Core",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-coroutines-core",
+      "version": "1.11.0",
+      "jar": "kotlinx-coroutines-core-1.11.0.jar",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/1.11.0/kotlinx-coroutines-core-1.11.0.jar",
+      "category": "kotlinx",
+      "description": "Kotlin coroutines core library for async programming",
+      "dependencies": [
+        "kotlin-stdlib"
+      ]
+    },
+    "kotlinx-coroutines-android": {
+      "name": "KotlinX Coroutines Android",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-coroutines-android",
+      "version": "1.11.0",
+      "jar": "kotlinx-coroutines-android-1.11.0.jar",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-android/1.11.0/kotlinx-coroutines-android-1.11.0.jar",
+      "category": "kotlinx",
+      "description": "Kotlin coroutines Android dispatcher (Main thread)",
+      "dependencies": [
+        "kotlinx-coroutines-core"
+      ]
+    },
+    "kotlinx-serialization-core": {
+      "name": "KotlinX Serialization Core",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-serialization-core",
+      "version": "1.6.3",
+      "jar": "kotlinx-serialization-core-1.6.3.jar",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core/1.6.3/kotlinx-serialization-core-1.6.3.jar",
+      "category": "kotlinx",
+      "description": "Kotlin multiplatform serialization framework",
+      "dependencies": [
+        "kotlin-stdlib"
+      ]
+    },
+    "okhttp3": {
+      "name": "OkHttp 3",
+      "group": "com.squareup.okhttp3",
+      "artifact": "okhttp3",
+      "version": "4.12.0",
+      "jar": "okhttp-4.12.0.jar",
+      "url": "https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar",
+      "category": "networking",
+      "description": "HTTP/HTTPS client for Android with connection pooling",
+      "dependencies": []
+    },
+    "okhttp3-logging": {
+      "name": "OkHttp 3 Logging Interceptor",
+      "group": "com.squareup.okhttp3",
+      "artifact": "okhttp3-logging",
+      "version": "4.12.0",
+      "jar": "logging-interceptor-4.12.0.jar",
+      "url": "https://repo1.maven.org/maven2/com/squareup/okhttp3/logging-interceptor/4.12.0/logging-interceptor-4.12.0.jar",
+      "category": "networking",
+      "description": "OkHttp logging interceptor for request/response logging",
+      "dependencies": [
+        "okhttp3"
+      ]
+    },
+    "retrofit2": {
+      "name": "Retrofit 2",
+      "group": "com.squareup.retrofit2",
+      "artifact": "retrofit2",
+      "version": "2.11.0",
+      "jar": "retrofit-2.11.0.jar",
+      "url": "https://repo1.maven.org/maven2/com/squareup/retrofit2/retrofit/2.11.0/retrofit-2.11.0.jar",
+      "category": "networking",
+      "description": "Type-safe HTTP client for Android and Java",
+      "dependencies": [
+        "okhttp3"
+      ]
+    },
+    "retrofit2-gson": {
+      "name": "Retrofit 2 Gson Converter",
+      "group": "com.squareup.retrofit2",
+      "artifact": "retrofit2-gson",
+      "version": "2.11.0",
+      "jar": "converter-gson-2.11.0.jar",
+      "url": "https://repo1.maven.org/maven2/com/squareup/retrofit2/converter-gson/2.11.0/converter-gson-2.11.0.jar",
+      "category": "networking",
+      "description": "Retrofit Gson converter for JSON serialization",
+      "dependencies": [
+        "retrofit2",
+        "gson"
+      ]
+    },
+    "gson": {
+      "name": "Gson",
+      "group": "com.google.code.gson",
+      "artifact": "gson",
+      "version": "2.11.0",
+      "jar": "gson-2.11.0.jar",
+      "url": "https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar",
+      "category": "json",
+      "description": "Google JSON library for Java object serialization",
+      "dependencies": []
+    },
+    "jackson-databind": {
+      "name": "Jackson Databind",
+      "group": "com.fasterxml.jackson.core",
+      "artifact": "jackson-databind",
+      "version": "2.17.2",
+      "jar": "jackson-databind-2.17.2.jar",
+      "url": "https://repo1.maven.org/maven2/com/fasterxml/jackson/core/jackson-databind/2.17.2/jackson-databind-2.17.2.jar",
+      "category": "json",
+      "description": "Jackson JSON data binding library",
+      "dependencies": []
+    },
+    "slf4j-api": {
+      "name": "SLF4J API",
+      "group": "org.slf4j",
+      "artifact": "slf4j-api",
+      "version": "2.0.13",
+      "jar": "slf4j-api-2.0.13.jar",
+      "url": "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.13/slf4j-api-2.0.13.jar",
+      "category": "logging",
+      "description": "Simple Logging Facade for Java",
+      "dependencies": []
+    },
+    "logback-classic": {
+      "name": "Logback Classic",
+      "group": "ch.qos.logback",
+      "artifact": "logback-classic",
+      "version": "1.5.6",
+      "jar": "logback-classic-1.5.6.jar",
+      "url": "https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.5.6/logback-classic-1.5.6.jar",
+      "category": "logging",
+      "description": "Logback classic logging implementation (SLF4J binding)",
+      "dependencies": [
+        "slf4j-api"
+      ]
+    },
+    "guava": {
+      "name": "Guava",
+      "group": "com.google.guava",
+      "artifact": "guava",
+      "version": "33.2.1-jre",
+      "jar": "guava-33.2.1-jre.jar",
+      "url": "https://repo1.maven.org/maven2/com/google/guava/guava/33.2.1-jre/guava-33.2.1-jre.jar",
+      "category": "utils",
+      "description": "Google core libraries for Java (collections, caching, primitives)",
+      "dependencies": []
+    },
+    "apache-commons-lang3": {
+      "name": "Apache Commons Lang 3",
+      "group": "org.apache.commons",
+      "artifact": "apache-commons-lang3",
+      "version": "3.14.0",
+      "jar": "commons-lang3-3.14.0.jar",
+      "url": "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.14.0/commons-lang3-3.14.0.jar",
+      "category": "utils",
+      "description": "Apache Commons Lang utility library (string, math, concurrency)",
+      "dependencies": []
+    },
+    "activity-compose": {
+      "name": "Activity Compose",
+      "group": "androidx.activity",
+      "artifact": "activity-compose",
+      "version": "1.13.0",
+      "jar": "activity-compose-1.13.0.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/activity/activity-compose/1.13.0/activity-compose-1.13.0.aar",
+      "category": "androidx",
+      "description": "ComponentActivity and setContent for Jetpack Compose (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "compose-material3": {
+      "name": "Compose Material3",
+      "group": "androidx.compose.material3",
+      "artifact": "material3",
+      "version": "1.5.0",
+      "jar": "material3-android-1.5.0.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/1.5.0/material3-android-1.5.0.aar",
+      "category": "androidx",
+      "description": "Material3 components for Jetpack Compose, BOM 2026.12.00 (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "compose-ui": {
+      "name": "Compose UI",
+      "group": "androidx.compose.ui",
+      "artifact": "ui",
+      "version": "1.13.1",
+      "jar": "ui-android-1.13.1.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/ui/ui-android/1.13.1/ui-android-1.13.1.aar",
+      "category": "androidx",
+      "description": "Compose UI toolkit, BOM 2026.12.00 (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "compose-foundation": {
+      "name": "Compose Foundation",
+      "group": "androidx.compose.foundation",
+      "artifact": "foundation",
+      "version": "1.13.1",
+      "jar": "foundation-android-1.13.1.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/foundation/foundation-android/1.13.1/foundation-android-1.13.1.aar",
+      "category": "androidx",
+      "description": "Compose foundation layouts and gestures, BOM 2026.12.00 (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "lifecycle-runtime-ktx": {
+      "name": "Lifecycle Runtime KTX",
+      "group": "androidx.lifecycle",
+      "artifact": "lifecycle-runtime-ktx",
+      "version": "2.11.1",
+      "jar": "lifecycle-runtime-ktx-android-2.11.1.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/lifecycle/lifecycle-runtime-ktx-android/2.11.1/lifecycle-runtime-ktx-android-2.11.1.aar",
+      "category": "androidx",
+      "description": "Lifecycle-aware coroutines scopes (transitive dependencies resolved automatically)",
+      "dependencies": []
+    },
+    "browser": {
+      "name": "AndroidX Browser (Custom Tabs)",
+      "group": "androidx.browser",
+      "artifact": "browser",
+      "version": "1.10.0",
+      "jar": "browser-1.10.0.aar",
+      "packaging": "aar",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/browser/browser/1.10.0/browser-1.10.0.aar",
+      "category": "androidx",
+      "description": "Custom Tabs for WebApp sign-in in the user's browser (resolved automatically for WebApp builds; transitive dependencies resolved automatically)",
+      "dependencies": []
+    }
+  }
+}
