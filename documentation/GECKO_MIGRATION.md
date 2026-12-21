@@ -1173,15 +1173,134 @@ toolchain that builds every target without a Go install.
 race mode — concurrency proof is behavioral today.
 (2) Real version stamping and a release process (no tag or
 release without the owner's approval; the stamped version is
-still the `2.0.0-beta` constant). (3) The owner's own proof on
-his Termux device beyond `device --list`: create, build and
-install from the beta on the phone. (4) Windows and macOS run
+still the `2.0.0-beta` constant). (3) The owner's device proof,
+run 2026-12-21 and recorded below: create and build proven
+for simple and webLab, network/DNS on Termux found broken,
+and the remaining phases interrupted when the phone became
+unreachable. (4) Windows and macOS run
 on real systems, not only cross-built. (5) `tamk update`
 proven against a real newer release with beta versioning.
 (6) The staged-tree build cache, if ~41 s warm builds are not
 acceptable for the release pipeline. Until then the beta
 stays experimental and the official Go release stays
 supported.
+
+### Device proof of the beta on the owner's Termux (2026-12-21)
+
+Run on the owner's phone (Termux, android/arm64 beta binary
+41,488,044 bytes; official binary 35,651,878 bytes) with
+throwaway proof projects only. No project, device registration
+or library state of the owner's was changed: the known Wi-Fi
+device stayed registered as default and disconnected, and no
+pairing code or owner password was used. The proof was
+interrupted partway when the phone became unreachable over
+SSH during a comparison build (see the end of this section);
+what follows is only what actually ran on the device.
+
+**Surface sweep.** 188 scripted cases over every command and
+subcommand: valid forms, missing arguments, extra arguments,
+invalid flags and values, nonexistent projects, removed
+device spellings answering with the canonical form, unknown
+commands with suggestions, help for all 26 topics in both
+spaced and hyphen form (byte-identical), `--help` for every
+command and subcommand, and completion generation for the
+four shells. 186 matched the expected exit shape directly;
+the other 2 (`completion` with no shell, `device use` with no
+argument) print help / the remembered device with exit 0,
+exactly like the official binary on the same phone. No output
+carried a date line.
+
+| Command | Cases run | Result |
+| --- | ---: | --- |
+| root / version / help / templates | 45 | pass (26 help topics spaced = hyphen) |
+| create (invalid forms) | 19 | pass, clean errors, nothing created |
+| `--help` every command/subcommand | 27 | pass |
+| completion bash/zsh/fish/powershell + invalid | 8 | pass |
+| device + pair/disconnect/use/methods | 34 | pass; removed spellings name the canonical form; pairing itself not run (needs the code on the phone) |
+| libs list/installed/classpath/install/remove (invalid) | 14 | pass; a real install/remove round-trip not run yet |
+| build / dev / install / logs (invalid, no project) | 30 | pass, clean errors |
+| run / setup / update / shell (invalid forms) | 11 | pass; real setup/update/shell sessions not run yet (update ran and failed on DNS, below) |
+
+At 44 columns in a real pseudo-terminal, templates, device
+list, device methods and device status fit (max line 40-44);
+help and `libs list` do not wrap, identically in the official
+binary; the beta's experimental line adds one over-width line
+to `version`.
+
+**Creation.** By flags: simple, counter, webLab internal,
+webLab external (case-insensitive template name), console,
+plain ui_apk xml, plain ui_apk compose, plain webapp, and
+simple with the default name — 9 projects, plus a duplicate
+name refused cleanly. Wizard in a 44-column pseudo-terminal:
+simple (invalid template and invalid version re-asked, short
+password re-asked, password shown only as asterisks, never in
+the capture), console, and custom (engine + framework stages)
+all created; closed stdin cancels with guidance. Wizard
+field-error lines do not wrap at 44 columns (82 and 55
+characters); menus and the success screen do.
+
+**Release builds on device (beta).** simple: APK 169,907
+bytes, compile 42 s + optimize 24 s, clean log (no internal
+tool names), password prompt masked, signature verified
+(v2+v3, 1 signer), badging package/version/min 24/target 36,
+manifest components obfuscated (`o.*`, no readable guard
+name), debuggable false, zipalign verified. webLab internal:
+APK 325,503 bytes in 111 s. Wizard-created simple: APK
+169,907 bytes in 119 s with the wizard-chosen password.
+counter (Compose): **failed in 4.3 s** — see network below.
+
+**Network on Termux is broken in the beta binary.** Any beta
+command that resolves a hostname fails with
+`lookup <host> on [::1]:53: read: connection refused`:
+counter build fetching the SDK repository index to resolve
+platform 37.1, and `update` fetching the release list. The
+phone's network is fine (curl reaches both hosts), and the
+official binary passed the same resource-preparation step of
+the same counter project. Root cause: the cross-built beta
+uses the pure resolver, which reads `/etc/resolv.conf`;
+Android has none (Termux keeps its own under `$PREFIX/etc`),
+so it falls back to `[::1]:53`. The official binary on the
+phone resolves through the system. Everything that needs the
+network from inside the beta on Termux is affected: Compose
+builds that must fetch a platform, `update`, `libs install`,
+`setup` downloads, site-icon fetch. Builds whose inputs are
+already cached (simple, webLab) work. This is a release
+candidate blocker: the beta needs a resolver that works on
+Android/Termux (system resolver, or reading the Termux
+resolv.conf), proven by a counter build and an update check
+on device.
+
+**Interruption.** During the official-binary counter build
+used as the comparison above, the phone stopped answering
+SSH (proxy closed during CONNECT) and stayed unreachable
+through repeated reconnect attempts over the next half hour,
+so the remaining proof phases did not run: install QR page
+served and downloaded byte-identical, `install --device`
+against the disconnected known device, logs/dev/run sessions,
+libs install/remove round-trip, real `setup`, shell session,
+build variants (debug, aab, wrong password, verbose, `-p`),
+and cleanup of the proof directory
+(`~/tamk-beta-proof-20261221` on the phone, still there).
+The official counter build had passed resource preparation
+when contact was lost; whether it finished is unknown. These
+phases must run before the device proof can be called
+complete; nothing above claims them.
+
+**What remains for a release candidate after this proof.**
+(1) The Termux network/DNS fix above, re-proven on device
+(counter build, update, libs install, setup). (2) The
+interrupted proof phases listed above, including cleanup.
+(3) Race risk accepted explicitly by the owner, or a
+toolchain race mode. (4) Real version stamping and a release
+process (no tag or release without the owner's approval).
+(5) Windows and macOS run on real systems. (6) `tamk update`
+proven against a real newer release with beta versioning
+(blocked by (1) today). (7) The staged-tree build cache, if
+~41 s warm builds are not acceptable for the release
+pipeline. Install to the known device also still needs it
+connected (it was disconnected during this proof;
+reconnecting needs the wireless-debugging screen on the
+phone).
 
 ### Accumulated reading
 
