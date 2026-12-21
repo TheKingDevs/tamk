@@ -1,0 +1,203 @@
+package usecase
+
+
+
+
+import zipTestZip from "archive/zip"
+import zipTestOs from "os"
+import zipTestFilepath from "path/filepath"
+
+func TestZipDir_Basic() {
+  var t = newTestT()
+  defer t.finish()
+  var srcDir = t.TempDir()
+  var destFile = zipTestFilepath.Join(t.TempDir(), "out.zip")
+  zipTestOs.WriteFile(zipTestFilepath.Join(srcDir, "file1.txt"), []byte("hello"), 0o644)
+  zipTestOs.WriteFile(zipTestFilepath.Join(srcDir, "file2.txt"), []byte("world"), 0o644)
+  {
+    var err = zipDir(srcDir, destFile)
+    if (err != null) {
+      t.Fatalf("zipDir() error = %v", err)
+    }
+  }
+  {
+    var _, err = zipTestOs.Stat(destFile)
+    if (zipTestOs.IsNotExist(err)) {
+      t.Fatal("zip file was not created")
+    }
+  }
+  var r, err = zipTestZip.OpenReader(destFile)
+  if (err != null) {
+    t.Fatalf("failed to open zip: %v", err)
+  }
+  defer r.Close()
+  if (len(r.File) != 2) {
+    t.Errorf("zip contains %d files, want 2", len(r.File))
+  }
+}
+
+func TestZipDir_Empty() {
+  var t = newTestT()
+  defer t.finish()
+  var srcDir = t.TempDir()
+  var destFile = zipTestFilepath.Join(t.TempDir(), "empty.zip")
+  {
+    var err = zipDir(srcDir, destFile)
+    if (err != null) {
+      t.Fatalf("zipDir() error = %v", err)
+    }
+  }
+  var r, err = zipTestZip.OpenReader(destFile)
+  if (err != null) {
+    t.Fatalf("failed to open zip: %v", err)
+  }
+  defer r.Close()
+  if (len(r.File) != 0) {
+    t.Errorf("zip contains %d files, want 0", len(r.File))
+  }
+}
+
+func TestZipDir_WithSubdirectory() {
+  var t = newTestT()
+  defer t.finish()
+  var srcDir = t.TempDir()
+  var subDir = zipTestFilepath.Join(srcDir, "sub")
+  zipTestOs.MkdirAll(subDir, 0o755)
+  zipTestOs.WriteFile(zipTestFilepath.Join(subDir, "nested.txt"), []byte("nested"), 0o644)
+  zipTestOs.WriteFile(zipTestFilepath.Join(srcDir, "root.txt"), []byte("root"), 0o644)
+  var destFile = zipTestFilepath.Join(t.TempDir(), "nested.zip")
+  {
+    var err = zipDir(srcDir, destFile)
+    if (err != null) {
+      t.Fatalf("zipDir() error = %v", err)
+    }
+  }
+  var r, err = zipTestZip.OpenReader(destFile)
+  if (err != null) {
+    t.Fatalf("failed to open zip: %v", err)
+  }
+  defer r.Close()
+  if (len(r.File) < 2) {
+    t.Errorf("zip contains %d files, want at least 2", len(r.File))
+  }
+  var found = false
+  for (var f of r.File) {
+    if (f.Name == "sub/nested.txt" || f.Name == "sub\\nested.txt") {
+      found = true
+      break
+    }
+  }
+  if (!found) {
+    t.Error("nested file not found in zip")
+  }
+}
+
+func TestZipDir_NonexistentSource() {
+  var t = newTestT()
+  defer t.finish()
+  var destFile = zipTestFilepath.Join(t.TempDir(), "out.zip")
+  var err = zipDir("/nonexistent/path", destFile)
+  if (err == null) {
+    t.Error("zipDir() with nonexistent source should return error")
+  }
+}
+
+func TestExtractZipFile_RejectsZipSlip() {
+  var t = newTestT()
+  defer t.finish()
+  var zipPath = zipTestFilepath.Join(t.TempDir(), "evil.zip")
+  var f, err = zipTestOs.Create(zipPath)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var w = zipTestZip.NewWriter(f)
+  var entry, _ = w.Create("../escaped.txt")
+  entry.Write([]byte("x"))
+  w.Close()
+  f.Close()
+  var dest = zipTestFilepath.Join(t.TempDir(), "dest")
+  {
+    var err = extractZipFile(zipPath, dest)
+    if (err == null) {
+      t.Fatal("extractZipFile accepted a zip-slip entry")
+    }
+  }
+  {
+    var _, err = zipTestOs.Stat(zipTestFilepath.Join(zipTestFilepath.Dir(dest), "escaped.txt"))
+    if (!zipTestOs.IsNotExist(err)) {
+      t.Fatal("zip-slip entry was written outside destination")
+    }
+  }
+}
+
+func TestAddFileToZip_ReplacesEntry() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var zipPath = zipTestFilepath.Join(dir, "app.apk")
+  var src = zipTestFilepath.Join(dir, "src")
+  zipTestOs.MkdirAll(src, 0o755)
+  zipTestOs.WriteFile(zipTestFilepath.Join(src, "classes.dex"), []byte("old"), 0o644)
+  zipTestOs.WriteFile(zipTestFilepath.Join(src, "AndroidManifest.xml"), []byte("<manifest/>"), 0o644)
+  {
+    var err = zipDir(src, zipPath)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var dex = zipTestFilepath.Join(dir, "classes.dex")
+  zipTestOs.WriteFile(dex, []byte("new-dex"), 0o644)
+  {
+    var err = addFileToZip(zipPath, dex)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var r, err = zipTestZip.OpenReader(zipPath)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  defer r.Close()
+  if (len(r.File) != 2) {
+    t.Fatalf("zip has %d entries, want 2", len(r.File))
+  }
+  for (var file of r.File) {
+    if (file.Name == "classes.dex" && file.UncompressedSize64 != uint64(len("new-dex"))) {
+      t.Errorf("classes.dex not replaced: size %d", file.UncompressedSize64)
+    }
+  }
+}
+
+func TestCopyDirTree_SkipsSymlinks() {
+  var t = newTestT()
+  defer t.finish()
+  var src = t.TempDir()
+  var outside = zipTestFilepath.Join(t.TempDir(), "secret.txt")
+  zipTestOs.WriteFile(outside, []byte("secret"), 0o644)
+  zipTestOs.WriteFile(zipTestFilepath.Join(src, "ok.txt"), []byte("ok"), 0o644)
+  {
+    var err = zipTestOs.Symlink(outside, zipTestFilepath.Join(src, "link.txt"))
+    if (err != null) {
+      t.Skipf("symlink unavailable: %v", err)
+    }
+  }
+  var dest = zipTestFilepath.Join(t.TempDir(), "dest")
+  {
+    var err = copyDirTree(src, dest)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var _, err = zipTestOs.Stat(zipTestFilepath.Join(dest, "ok.txt"))
+    if (err != null) {
+      t.Error("regular file not copied")
+    }
+  }
+  {
+    var _, err = zipTestOs.Lstat(zipTestFilepath.Join(dest, "link.txt"))
+    if (!zipTestOs.IsNotExist(err)) {
+      t.Error("symlink was copied")
+    }
+  }
+}

@@ -154,3 +154,13 @@ export interface ProjectConfig {
 }
 
 export { Save, Load, Exists }
+
+// ProjectRepositoryAsContract returns the file-backed project
+// repository as the contract callers depend on. The factory
+// exists because a subclass instance passed straight as an
+// argument does not convert to the base class across packages
+// yet, while a typed return does; naming the contract at the
+// construction site keeps the dependency rule visible.
+export func ProjectRepositoryAsContract(): *ProjectContract {
+  return new ProjectRepository()
+}

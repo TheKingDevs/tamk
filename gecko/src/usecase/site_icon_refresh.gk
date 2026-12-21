@@ -1,0 +1,345 @@
+package usecase
+
+
+
+
+import siteIconRefreshContext from "context"
+import siteIconRefreshSha256 from "crypto/sha256"
+import siteIconRefreshHex from "encoding/hex"
+import siteIconRefreshJson from "encoding/json"
+import siteIconRefreshIo from "io"
+import siteIconRefreshOs from "os"
+import siteIconRefreshFilepath from "path/filepath"
+import siteIconRefreshBundled from "tamk/bundled"
+import siteIconRefreshConfig from "tamk/config"
+import siteIconRefreshEntity from "tamk/entity"
+import siteIconRefreshLogger from "tamk/logger"
+
+// Site icon refresh on build.
+//
+// An external WebApp created with the site icon records
+// icon_source="site" in tamk.config. Which web_url the launcher
+// icon on disk belongs to is local state, not config: a SHA-256 of
+// that URL in .cache/tamk-icon-state.json inside the project (the
+// generated .gitignore already excludes .cache/, so the state is
+// never versioned, and storing a hash keeps the URL itself out of
+// a second file). When web_url is edited, the next build sees the
+// hash no longer matches, fetches the new site's icon, rewrites
+// the launcher icon set under res/ and records the new hash, so
+// following builds do not fetch again.
+//
+// Missing or unreadable state — a project cloned or copied without
+// its cache, state deleted, a creation-time fetch that fell back
+// to the default artwork — means the icon's origin is unknown, so
+// the current site's icon is fetched once and the state recorded.
+// That can replace an icon that was already correct, but it never
+// keeps a previous site's branding. A local or default icon, and
+// a project created before the origin was recorded (empty
+// icon_source), are never overwritten: only an icon the user
+// explicitly took from the site follows the site.
+//
+// Configs written before the state file existed recorded the
+// origin URL in tamk.config as icon_source_url, duplicating
+// web_url. That field is read on load only: when it still matches
+// web_url the state is seeded from it without a fetch, and the
+// next config save (the migration save below, or any later one)
+// drops the field for good.
+//
+// If the new site has no usable icon, the launcher falls back to
+// the bundled default artwork instead of keeping the previous
+// site's branding, and the new origin is still recorded so the
+// fetch is not retried on every build. The fetch itself is
+// FetchSiteIcon, with its SSRF guard, scheme floor and size limits
+// unchanged; a fetch failure never fails the build.
+func (uc: *BuildProjectUseCase) refreshSiteIconIfURLChanged(ctx: siteIconRefreshContext.Context, project: *siteIconRefreshEntity.Project, projectPath: string) {
+  if (project.Type != siteIconRefreshEntity.ProjectTypeWebApp ||
+  project.WebMode != siteIconRefreshEntity.WebContentExternal ||
+  project.IconSource != siteIconRefreshEntity.IconSourceSite ||
+  project.WebURL == "") {
+    // An external WebApp without web_url is an invalid config
+    // the build itself rejects; never touch the icon for it.
+    return
+  }
+  var currentHash = siteIconURLHash(project.WebURL)
+  {
+    var recordedHash, ok = readSiteIconState(projectPath)
+    if (ok && recordedHash == currentHash) {
+      // The icon already belongs to the configured site. Only a
+      // legacy config field may still need dropping.
+      uc.dropLegacyIconSourceURL(ctx, project, projectPath)
+      return
+    } else if (!ok && project.LegacyIconSourceURL != "" &&
+    siteIconURLHash(project.LegacyIconSourceURL) == currentHash) {
+      // Legacy config, URL unchanged since the icon was fetched:
+      // seed the state file from the recorded origin instead of
+      // fetching an icon that is already correct. The legacy
+      // field is dropped only once the state is safely recorded;
+      // if that write fails, the field stays as the fallback
+      // record and the next build retries the seeding.
+      {
+        var err = writeSiteIconState(projectPath, project.WebURL)
+        if (err != null) {
+          siteIconRefreshLogger.Warn("Could not record the site icon origin; it will be retried on the next build")
+          siteIconRefreshLogger.Debug(`Recording the site icon origin failed: ${err}`)
+          return
+        }
+      }
+      uc.dropLegacyIconSourceURL(ctx, project, projectPath)
+      return
+    }
+    var fetcher = uc.SiteIconFetcher
+    if (fetcher == null) {
+      fetcher = &SiteIconFetcher{}
+    }
+    var img, source, err = fetcher.fetch(ctx, project.WebURL)
+    if (err != null) {
+      siteIconRefreshLogger.Warn("Could not fetch a site icon for the new web_url; using the default artwork")
+      siteIconRefreshLogger.Debug(`Fetching the site icon failed: ${err}`)
+      var files, derr = defaultWebAppIconFiles(uc.cfg)
+      if (derr != null) {
+        siteIconRefreshLogger.Warn("Default icon artwork unavailable; keeping the current launcher icon")
+        siteIconRefreshLogger.Debug(`Loading the default icon artwork failed: ${derr}`)
+        return
+      }
+      {
+        var werr = writeIconFiles(projectPath, files)
+        if (werr != null) {
+          siteIconRefreshLogger.Warn("Could not write the default launcher icon; keeping the current one")
+          siteIconRefreshLogger.Debug(`Writing the default launcher icon failed: ${werr}`)
+          return
+        }
+      }
+    } else {
+      var files, gerr = GenerateIconFiles(img)
+      if (gerr != null) {
+        siteIconRefreshLogger.Warn("The site icon is unusable; keeping the current launcher icon")
+        siteIconRefreshLogger.Debug(`Site icon from ${source} is unusable: ${gerr}`)
+        return
+      }
+      {
+        var werr = writeIconFiles(projectPath, files)
+        if (werr != null) {
+          siteIconRefreshLogger.Warn("Could not write the new launcher icon; keeping the current one")
+          siteIconRefreshLogger.Debug(`Writing the new launcher icon failed: ${werr}`)
+          return
+        }
+      }
+      siteIconRefreshLogger.Info("Launcher icon updated from the new site")
+      siteIconRefreshLogger.Debug(`Launcher icon source: ${source}`)
+    }
+    // Record the origin the icon now belongs to, whatever the
+    // outcome above, so the next build does not fetch again. A
+    // state write failure only means one extra fetch next time,
+    // never a failed build, and the legacy config field (when
+    // present) is kept until the state is recorded.
+    {
+      var err = writeSiteIconState(projectPath, project.WebURL)
+      if (err != null) {
+        siteIconRefreshLogger.Warn("Could not record the site icon origin; the site icon will be fetched again on the next build")
+        siteIconRefreshLogger.Debug(`Recording the site icon origin failed: ${err}`)
+        return
+      }
+    }
+    uc.dropLegacyIconSourceURL(ctx, project, projectPath)
+  }
+  // dropLegacyIconSourceURL rewrites tamk.config without the legacy
+  // icon_source_url field once the origin lives in the state file.
+  // A save failure is not fatal: the field stays in the config and
+  // the migration is retried on the next build.
+}
+
+func (uc: *BuildProjectUseCase) dropLegacyIconSourceURL(ctx: siteIconRefreshContext.Context, project: *siteIconRefreshEntity.Project, projectPath: string) {
+  if (project.LegacyIconSourceURL == "") {
+    return
+  }
+  project.LegacyIconSourceURL = ""
+  {
+    var err = uc.projRepo.Save(ctx, project, projectPath)
+    if (err != null) {
+      siteIconRefreshLogger.Warn("Could not rewrite tamk.config without the legacy icon origin; it will be retried on the next build")
+      siteIconRefreshLogger.Debug(`Rewriting tamk.config failed: ${err}`)
+    }
+  }
+}
+
+// siteIconState is the on-disk shape of the local icon origin
+// record. Only the hash of the web_url the icon was fetched for
+// is stored, never the URL itself.
+interface SiteIconState {
+  Version: int `json:"version"`
+  WebURLSHA256: string `json:"web_url_sha256"`
+}
+
+func siteIconStatePath(projectPath: string): string {
+  return siteIconRefreshFilepath.Join(projectPath, ".cache", "tamk-icon-state.json")
+}
+
+func siteIconURLHash(webURL: string): string {
+  var sum = siteIconRefreshSha256.Sum256([]byte(webURL))
+  return siteIconRefreshHex.EncodeToString(sum[:])
+}
+
+// readSiteIconState returns the recorded origin hash. The second
+// result is false when there is no usable state — file absent,
+// unreadable, corrupt or from an unknown version — which the
+// caller treats as "origin unknown" and resolves with one fetch.
+func readSiteIconState(projectPath: string): (string, bool) {
+  // A cloned project is untrusted input: never follow a symlinked
+  // cache directory out of the project.
+  {
+    var info, err = siteIconRefreshOs.Lstat(siteIconRefreshFilepath.Join(projectPath, ".cache"))
+    if (err == null &&
+    (info.Mode()&siteIconRefreshOs.ModeSymlink != 0 || !info.IsDir())) {
+      return "", false
+    }
+  }
+  var f, err = siteIconRefreshOs.Open(siteIconStatePath(projectPath)) // #nosec G304 -- fixed state path inside the project
+  if (err != null) {
+    return "", false
+  }
+  defer f.Close()
+  var data, errNext2 = siteIconRefreshIo.ReadAll(siteIconRefreshIo.LimitReader(f, 4096))
+  err = errNext2
+  if (err != null) {
+    return "", false
+  }
+  var state: SiteIconState
+  {
+    var err = siteIconRefreshJson.Unmarshal(data, &state)
+    if (err != null || state.Version != 1) {
+      return "", false
+    }
+  }
+  if (len(state.WebURLSHA256) != siteIconRefreshSha256.Size*2) {
+    return "", false
+  }
+  {
+    var _, err = siteIconRefreshHex.DecodeString(state.WebURLSHA256)
+    if (err != null) {
+      return "", false
+    }
+  }
+  return state.WebURLSHA256, true
+}
+
+// writeSiteIconState records webURL as the origin of the launcher
+// icon on disk. The write is atomic (temp file in the same
+// directory, then rename) so an interrupted build cannot leave a
+// half-written state behind.
+func writeSiteIconState(projectPath: string, webURL: string): error {
+  var cacheDir = siteIconRefreshFilepath.Join(projectPath, ".cache")
+  var info, err = siteIconRefreshOs.Lstat(cacheDir)
+  if (err == null) {
+    if (info.Mode()&siteIconRefreshOs.ModeSymlink != 0 || !info.IsDir()) {
+      return error(`${cacheDir} is not a directory`)
+    }
+  } else {
+    var mkdirErr = siteIconRefreshOs.MkdirAll(cacheDir, 0o755)
+    if (mkdirErr != null) {
+      return mkdirErr
+    }
+  }
+  var data, errNext3 = siteIconRefreshJson.Marshal(SiteIconState{Version: 1, WebURLSHA256: siteIconURLHash(webURL)})
+  err = errNext3
+  if (err != null) {
+    return err
+  }
+  var tmp, errNext4 = siteIconRefreshOs.CreateTemp(cacheDir, ".tamk-icon-state-*")
+  err = errNext4
+  if (err != null) {
+    return err
+  }
+  var tmpPath = tmp.Name()
+  defer siteIconRefreshOs.Remove(tmpPath)
+  {
+    var _, writeErr = tmp.Write(append(data, '\n'))
+    if (writeErr != null) {
+      tmp.Close()
+      return writeErr
+    }
+  }
+  {
+    var closeErr = tmp.Close()
+    if (closeErr != null) {
+      return closeErr
+    }
+  }
+  return siteIconRefreshOs.Rename(tmpPath, siteIconStatePath(projectPath))
+}
+
+// writeIconFiles writes a generated launcher icon set into the
+// project, confined to the fixed res/ destinations GenerateIconFiles
+// and defaultWebAppIconFiles produce.
+func writeIconFiles(projectPath: string, files: map[string][]byte): error {
+  for (var dest, data of files) {
+    var full = siteIconRefreshConfig.SecurePath(projectPath, dest)
+    if (full == siteIconRefreshFilepath.Clean(projectPath)) {
+      return error(`invalid icon destination ${quote(dest)}`)
+    }
+    {
+      var err = siteIconRefreshOs.MkdirAll(siteIconRefreshFilepath.Dir(full), 0o755)
+      if (err != null) {
+        return err
+      }
+    }
+    {
+      var err = siteIconRefreshOs.WriteFile(full, data, 0o644)
+      if (err != null) {
+        return err
+      }
+    }
+  }
+  return null
+}
+
+// defaultWebAppIconFiles returns the bundled WebApp launcher icon
+// set (the same files project creation writes), honoring a user
+// template override under TAMK_HOME like creation does.
+func defaultWebAppIconFiles(cfg: *siteIconRefreshConfig.Config): (map[string][]byte, error) {
+  var files = map[string][]byte{}
+  var load = func(dest: string, template: string): error{
+    var data, _, err = siteIconRefreshBundled.Load(cfg.TAMKHome, "webapp", template)
+    if (err != null) {
+      return err
+    }
+    files[dest] = data
+    return null
+  }
+  for (var dpi of iconDensities) {
+    {
+      var err = load("res/drawable-"+dpi.nameValue+"/ic_launcher_foreground.png",
+        "icons/webapp/foreground-"+dpi.nameValue+".png")
+      if (err != null) {
+        return null, err
+      }
+    }
+    {
+      var err = load("res/mipmap-"+dpi.nameValue+"/ic_launcher.png",
+        "icons/webapp/launcher-"+dpi.nameValue+".png")
+      if (err != null) {
+        return null, err
+      }
+    }
+    {
+      var err = load("res/mipmap-"+dpi.nameValue+"/ic_launcher_round.png",
+        "icons/webapp/launcher-round-"+dpi.nameValue+".png")
+      if (err != null) {
+        return null, err
+      }
+    }
+  }
+  {
+    var err = load("res/drawable/ic_launcher_background.xml",
+      "xml/icon_webapp_background.xml.tmpl")
+    if (err != null) {
+      return null, err
+    }
+  }
+  var adaptive, _, err = siteIconRefreshBundled.Load(cfg.TAMKHome, "webapp", "xml/icon_webapp_adaptive.xml.tmpl")
+  if (err != null) {
+    return null, err
+  }
+  files["res/mipmap-anydpi-v26/ic_launcher.xml"] = adaptive
+  files["res/mipmap-anydpi-v26/ic_launcher_round.xml"] = adaptive
+  return files, null
+}

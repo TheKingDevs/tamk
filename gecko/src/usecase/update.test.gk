@@ -1,0 +1,88 @@
+package usecase
+
+
+
+
+import updateTestConfig from "tamk/config"
+import updateTestEntity from "tamk/entity"
+import updateTestUpdaterepo from "tamk/updaterepo"
+
+// AnonShape16d32c is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape16d32c {
+  latest: string
+  current: string
+  notes: string
+  levelValue: updateTestEntity.UpdateLevel
+
+}
+
+func TestUpdateUseCase_DetectLevel() {
+  var t = newTestT()
+  defer t.finish()
+  var repo = updateTestUpdaterepo.UpdateRepositoryAsContract()
+  var tests = []AnonShape16d32c{
+    {"1.1.0", "1.0.0", "critical security fix", updateTestEntity.UpdateLevelCritical},
+    {"1.0.1", "1.0.0", "bugfix release", updateTestEntity.UpdateLevelPatch},
+    {"1.1.0", "1.0.0", "prefix fixed", updateTestEntity.UpdateLevelMinor},
+    {"2.0.0", "1.0.0", "new features", updateTestEntity.UpdateLevelMajor},
+    {"1.1.0", "1.0.0", "minor improvements", updateTestEntity.UpdateLevelMinor},
+    {"1.0.5", "1.0.0", "docs update", updateTestEntity.UpdateLevelPatch},
+    {"1.10.0", "1.9.0", "features", updateTestEntity.UpdateLevelMinor},
+  }
+  for (var tt of tests) {
+    var name = tt.notes
+    if (len(name) > 20) {
+      name = name[:20]
+    }
+    t.Run(name, func(t: *TestT) {
+        var level = repo.DetectUpdateLevel(tt.latest, tt.current, tt.notes)
+        if (level != tt.levelValue) {
+          t.Errorf("DetectUpdateLevel() = %d, want %d", level, tt.levelValue)
+        }
+      })
+  }
+}
+
+func TestUpdateUseCase_AutoInstall() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = updateTestConfig.New()
+  var updateRepo = updateTestUpdaterepo.UpdateRepositoryAsContract()
+  var uc = NewUpdateUseCase(cfg, updateRepo)
+  var critical = &updateTestEntity.UpdateInfo{Level: updateTestEntity.UpdateLevelCritical}
+  if (!uc.ShouldAutoInstall(critical)) {
+    t.Error("CRITICAL should auto-install")
+  }
+  var patch = &updateTestEntity.UpdateInfo{Level: updateTestEntity.UpdateLevelPatch}
+  if (uc.ShouldAutoInstall(patch)) {
+    t.Error("PATCH should NOT auto-install")
+  }
+  var minor = &updateTestEntity.UpdateInfo{Level: updateTestEntity.UpdateLevelMinor}
+  if (uc.ShouldAutoInstall(minor)) {
+    t.Error("MINOR should NOT auto-install")
+  }
+}
+
+// An explicit `tamk update` prompts for every non-critical level,
+// patch and optional included; before, those fell through to a
+// silent no-op and the update never installed.
+func TestUpdateUseCase_PromptsForPatchAndOptional() {
+  var t = newTestT()
+  defer t.finish()
+  var uc = NewUpdateUseCase(updateTestConfig.New(), updateTestUpdaterepo.UpdateRepositoryAsContract())
+  for (var level of []updateTestEntity.UpdateLevel{
+    updateTestEntity.UpdateLevelOptional, updateTestEntity.UpdateLevelPatch,
+    updateTestEntity.UpdateLevelMinor, updateTestEntity.UpdateLevelMajor,
+  }) {
+    if (!uc.ShouldPrompt(&updateTestEntity.UpdateInfo{Level: level})) {
+      t.Errorf("level %d should prompt on an explicit update run", level)
+    }
+  }
+  if (uc.ShouldPrompt(&updateTestEntity.UpdateInfo{Level: updateTestEntity.UpdateLevelCritical})) {
+    t.Error("critical auto-installs, it must not also prompt")
+  }
+  if (uc.ShouldPrompt(null)) {
+    t.Error("no update info must not prompt")
+  }
+}

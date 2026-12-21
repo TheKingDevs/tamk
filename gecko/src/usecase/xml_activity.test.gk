@@ -1,0 +1,165 @@
+package usecase
+
+
+
+
+import xmlActivityTestOs from "os"
+import xmlActivityTestFilepath from "path/filepath"
+import xmlActivityTestStrings from "strings"
+import xmlActivityTestBundled from "tamk/bundled"
+import xmlActivityTestEntity from "tamk/entity"
+
+// Regression: the XML template read window.insetsController before
+// setContentView. Window.getInsetsController() dereferences the
+// decor view, which does not exist until setContentView (or
+// decorView itself) installs it, so the app crash-looped on launch
+// on API 30+ (Android 15/16 devices) while API 28, which never took
+// that branch, opened fine. The template must keep setContentView
+// ahead of the insetsController read.
+func TestXMLTemplateInsetsControllerAfterSetContentView() {
+  var t = newTestT()
+  defer t.finish()
+  var data, err = xmlActivityTestBundled.Template("ui_apk", "kotlin/MainActivity.kt.tmpl")
+  if (err != null) {
+    t.Fatalf("load XML MainActivity template: %v", err)
+  }
+  var src = string(data)
+  var insets = xmlActivityTestStrings.Index(src, "window.insetsController")
+  var content = xmlActivityTestStrings.Index(src, "setContentView(")
+  if (insets < 0) {
+    t.Fatal("template no longer sets bar appearance via insetsController")
+  }
+  if (content < 0 || content > insets) {
+    t.Errorf("setContentView at %d, insetsController at %d: insetsController must come after setContentView or the app crashes on API 30+", content, insets)
+  }
+}
+
+// The generated WebApp runtime reads insetsController from
+// wrapWithInsets, before setContentView, so it must install the
+// decor view first.
+func TestWebRuntimeDecorViewBeforeInsetsController() {
+  var t = newTestT()
+  defer t.finish()
+  var src = webRuntimeSource("com.acme.myapp", "https://example.com", "", true, false, null)
+  var insets = xmlActivityTestStrings.Index(src, "window.insetsController")
+  var decor = xmlActivityTestStrings.Index(src, "window.decorView")
+  if (insets < 0 || decor < 0 || decor > insets) {
+    t.Errorf("decorView at %d, insetsController at %d: decorView must be touched first", decor, insets)
+  }
+}
+
+const buggyMainActivity = `package com.thekingdevs.teste01
+
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(0, 24)
+        }
+        setContentView(R.layout.activity_main)
+    }
+}
+`
+
+func TestFixInsetsControllerOrder() {
+  var t = newTestT()
+  defer t.finish()
+  var fixed, changed = fixInsetsControllerOrder(buggyMainActivity)
+  if (!changed) {
+    t.Fatal("buggy template shape was not fixed")
+  }
+  var decor = xmlActivityTestStrings.Index(fixed, "window.decorView")
+  var insets = xmlActivityTestStrings.Index(fixed, "window.insetsController")
+  if (decor < 0 || decor > insets) {
+    t.Errorf("fixed source: decorView at %d, insetsController at %d", decor, insets)
+  }
+  // Idempotent: the fixed source needs no second patch.
+  {
+    var _, again = fixInsetsControllerOrder(fixed)
+    if (again) {
+      t.Error("fix is not idempotent")
+    }
+    // The exact shipped template shape: decorView is touched only
+    // in the SDK < 30 else-branch, before the insetsController read
+    // in source order, and must not count as safe.
+    var elseBranch = "if (SDK >= 30) {\n    window.setDecorFitsSystemWindows(false)\n} else {\n    window.decorView.systemUiVisibility = 1792\n}\n" +
+    "window.insetsController?.setSystemBarsAppearance(0, 24)\nsetContentView(root)\n"
+    var _, changed = fixInsetsControllerOrder(elseBranch)
+    if (!changed) {
+      t.Error("else-branch decorView was mistaken for a decor install")
+    }
+  }
+  var safe = map[string]string{
+    "after setContentView": "setContentView(root)\nwindow.insetsController?.setSystemBarsAppearance(0, 24)\n",
+    "no insetsController":  "setContentView(root)\n",
+  }
+  for (var name, src of safe) {
+    {
+      var out, changed = fixInsetsControllerOrder(src)
+      if (changed || out != src) {
+        t.Errorf("%s: safe source was modified", name)
+      }
+    }
+  }
+}
+
+// Existing XML projects keep their buggy MainActivity.kt; the build
+// stages a fixed copy and never edits the project.
+func TestStageXMLKotlinSourcesFixesExistingProject() {
+  var t = newTestT()
+  defer t.finish()
+  var proj = t.TempDir()
+  var scratch = t.TempDir()
+  var srcDir = xmlActivityTestFilepath.Join(proj, "src", "main", "kotlin", "com", "thekingdevs", "teste01")
+  {
+    var err = xmlActivityTestOs.MkdirAll(srcDir, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var mainPath = xmlActivityTestFilepath.Join(srcDir, "MainActivity.kt")
+  {
+    var err = xmlActivityTestOs.WriteFile(mainPath, []byte(buggyMainActivity), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var project = &xmlActivityTestEntity.Project{
+    Type: xmlActivityTestEntity.ProjectTypeUIAPK, UIFramework: xmlActivityTestEntity.UIFrameworkXML,
+    PackageName: "com.thekingdevs.teste01",
+  }
+  var staged, err = stageXMLKotlinSources(project, proj, scratch)
+  if (err != null) {
+    t.Fatalf("stage: %v", err)
+  }
+  if (staged == "") {
+    t.Fatal("buggy XML project was not staged")
+  }
+  var data, errNext1 = xmlActivityTestOs.ReadFile(xmlActivityTestFilepath.Join(staged, "com", "thekingdevs", "teste01", "MainActivity.kt"))
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!xmlActivityTestStrings.Contains(string(data), "window.decorView")) {
+    t.Error("staged MainActivity has no decorView install before insetsController")
+  }
+  var original, errNext2 = xmlActivityTestOs.ReadFile(mainPath)
+  err = errNext2
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (string(original) != buggyMainActivity) {
+    t.Error("project MainActivity.kt was edited; staging must not touch project files")
+  }
+  // Compose projects never stage through this path.
+  var compose = &xmlActivityTestEntity.Project{Type: xmlActivityTestEntity.ProjectTypeUIAPK, UIFramework: xmlActivityTestEntity.UIFrameworkCompose}
+  {
+    var staged, err = stageXMLKotlinSources(compose, proj, scratch)
+    if (err != null || staged != "") {
+      t.Errorf("compose staging = %q, %v; want none", staged, err)
+    }
+  }
+}

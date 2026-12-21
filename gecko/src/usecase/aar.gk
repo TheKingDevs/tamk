@@ -1,0 +1,827 @@
+package usecase
+
+
+
+
+import aarZip from "archive/zip"
+import aarBytes from "bytes"
+import aarXml from "encoding/xml"
+import aarIo from "io"
+import aarOs from "os"
+import aarFilepath from "path/filepath"
+import aarRegexp from "regexp"
+import aarSort from "sort"
+import aarStrconv from "strconv"
+import aarStrings from "strings"
+
+// AAR (Android library archive) support.
+//
+// An AAR is a zip with a fixed layout: classes.jar (plus optional
+// libs/*.jar), res/, assets/, jni/<abi>/*.so, AndroidManifest.xml,
+// R.txt (the resource symbols the library was compiled against) and
+// proguard.txt (consumer keep rules). Extraction is selective and
+// contained: only those entries land on disk, zip-slip and symlink
+// entries are rejected, and sizes are bounded, because AARs are
+// downloaded code.
+interface AarLibrary {
+  // Label identifies the library in errors ("androidx.core:core:1.20.0"
+  // or the file name for a manually installed AAR).
+  Label: string
+  Package: string
+  Dir: string
+  ClassesJars: []string
+  ResDir: string
+  AssetsDir: string
+  JNIDir: string
+  ManifestData: []byte
+  RTxtData: []byte
+  ProguardData: []byte
+  MinCompileSDK: CompileSDK
+  Depth: int
+}
+
+const (
+  maxAARFileBytes  = 256 << 20
+  maxAARTotalBytes = 512 << 20
+)
+
+// aarEntryAllowed reports whether an AAR entry is extracted. lint.jar,
+// public.txt, baseline profiles and license files are build-time or
+// informational and never reach the APK.
+func aarEntryAllowed(name: string): bool {
+  switch (name) {
+    case "AndroidManifest.xml", "classes.jar", "R.txt", "proguard.txt",
+    "META-INF/com/android/build/gradle/aar-metadata.properties": {
+      return true
+    }
+  }
+  if (aarStrings.HasPrefix(name, "res/") || aarStrings.HasPrefix(name, "assets/") ||
+  aarStrings.HasPrefix(name, "jni/")) {
+    return true
+  }
+  if (aarStrings.HasPrefix(name, "libs/") && aarStrings.HasSuffix(name, ".jar") &&
+  !aarStrings.Contains(aarStrings.TrimPrefix(name, "libs/"), "/")) {
+    return true
+  }
+  return false
+}
+
+// extractAAR unpacks aarPath into destDir (atomically, via a sibling
+// temp directory) and describes the result. An existing complete
+// extraction is reused: AARs are immutable per coordinate+version, so
+// the cache never needs invalidation beyond the version in the path.
+func extractAAR(aarPath: string, destDir: string, label: string): (*AarLibrary, error) {
+  {
+    var _, err = aarOs.Stat(aarFilepath.Join(destDir, ".tamk-complete"))
+    if (err != null) {
+      {
+        var err = extractAARFresh(aarPath, destDir)
+        if (err != null) {
+          return null, error(`${label}`, err)
+        }
+      }
+    }
+  }
+  var lib = &AarLibrary{Label: label, Dir: destDir}
+  {
+    var data, err = aarOs.ReadFile(aarFilepath.Join(destDir, "AndroidManifest.xml"))
+    if (err == null) {
+      lib.ManifestData = data
+      {
+        var root, err = parseManifest(data)
+        if (err == null) {
+          lib.Package = root.attr("package")
+        }
+      }
+    }
+  }
+  {
+    var data, err = aarOs.ReadFile(aarFilepath.Join(destDir, "R.txt"))
+    if (err == null) {
+      lib.RTxtData = data
+    }
+  }
+  {
+    var data, err = aarOs.ReadFile(aarFilepath.Join(destDir, "proguard.txt"))
+    if (err == null) {
+      lib.ProguardData = data
+    }
+  }
+  {
+    var data, err = aarOs.ReadFile(aarFilepath.Join(destDir, "META-INF", "com", "android", "build", "gradle", "aar-metadata.properties"))
+    if (err == null) {
+      lib.MinCompileSDK = parseAARMetadataMinCompileSDK(string(data))
+    }
+  }
+  {
+    var jar = aarFilepath.Join(destDir, "classes.jar")
+    if (fileExists(jar)) {
+      lib.ClassesJars = append(lib.ClassesJars, jar)
+    }
+  }
+  {
+    var libs, err = aarFilepath.Glob(aarFilepath.Join(destDir, "libs", "*.jar"))
+    if (err == null) {
+      aarSort.Strings(libs)
+      lib.ClassesJars = append(lib.ClassesJars, libs...)
+    }
+  }
+  if (dirExists(aarFilepath.Join(destDir, "res"))) {
+    lib.ResDir = aarFilepath.Join(destDir, "res")
+  }
+  if (dirExists(aarFilepath.Join(destDir, "assets"))) {
+    lib.AssetsDir = aarFilepath.Join(destDir, "assets")
+  }
+  if (dirExists(aarFilepath.Join(destDir, "jni"))) {
+    lib.JNIDir = aarFilepath.Join(destDir, "jni")
+  }
+  return lib, null
+}
+
+func extractAARFresh(aarPath: string, destDir: string): error {
+  var reader, err = aarZip.OpenReader(aarPath)
+  if (err != null) {
+    return error(`open AAR`, err)
+  }
+  defer reader.Close()
+  var parent = aarFilepath.Dir(destDir)
+  {
+    var err = aarOs.MkdirAll(parent, 0o755)
+    if (err != null) {
+      return err
+    }
+  }
+  var tmpDir, errNext1 = aarOs.MkdirTemp(parent, ".tamk-aar-*")
+  err = errNext1
+  if (err != null) {
+    return err
+  }
+  defer aarOs.RemoveAll(tmpDir)
+  var total: int64
+  for (var f of reader.File) {
+    var name = aarFilepath.ToSlash(f.Name)
+    if (!aarEntryAllowed(name)) {
+      continue
+    }
+    if (f.Mode()&aarOs.ModeSymlink != 0) {
+      return error(`AAR entry ${quote(name)} is a symlink`)
+    }
+    var target = aarFilepath.Join(tmpDir, aarFilepath.FromSlash(name))
+    if (target != tmpDir && !aarStrings.HasPrefix(target, tmpDir+string(aarOs.PathSeparator))) {
+      return error(`AAR entry ${quote(name)} escapes destination`)
+    }
+    if (f.FileInfo().IsDir()) {
+      {
+        var err = aarOs.MkdirAll(target, 0o755)
+        if (err != null) {
+          return err
+        }
+      }
+      continue
+    }
+    if (f.UncompressedSize64 > maxAARFileBytes) {
+      return error(`AAR entry ${quote(name)} exceeds ${maxAARFileBytes:d} bytes`)
+    }
+    {
+      var err = aarOs.MkdirAll(aarFilepath.Dir(target), 0o755)
+      if (err != null) {
+        return err
+      }
+    }
+    var rc, err = f.Open()
+    if (err != null) {
+      return err
+    }
+    var out, errNext2 = aarOs.OpenFile(target, aarOs.O_CREATE|aarOs.O_WRONLY|aarOs.O_TRUNC, 0o644)
+    err = errNext2
+    if (err != null) {
+      rc.Close()
+      return err
+    }
+    var written, copyErr = aarIo.Copy(out, aarIo.LimitReader(rc, maxAARFileBytes+1))
+    rc.Close()
+    var closeErr = out.Close()
+    if (copyErr != null) {
+      return copyErr
+    }
+    if (closeErr != null) {
+      return closeErr
+    }
+    if (written > maxAARFileBytes) {
+      return error(`AAR entry ${quote(name)} exceeds ${maxAARFileBytes:d} bytes`)
+    }
+    total += written
+    if (total > maxAARTotalBytes) {
+      return error(`AAR extracted size exceeds ${maxAARTotalBytes:d} bytes`)
+    }
+  }
+  {
+    var err = aarOs.WriteFile(aarFilepath.Join(tmpDir, ".tamk-complete"), []byte("ok\n"), 0o644)
+    if (err != null) {
+      return err
+    }
+    // Another build may have completed this extraction while we
+    // worked (parallel builds share the cache): keep theirs, drop
+    // ours. Only a partial previous extraction is replaced.
+  }
+  {
+    var _, err = aarOs.Stat(aarFilepath.Join(destDir, ".tamk-complete"))
+    if (err == null) {
+      return null
+    }
+  }
+  {
+    var err = aarOs.RemoveAll(destDir)
+    if (err != null) {
+      return err
+    }
+  }
+  {
+    var err = aarOs.Rename(tmpDir, destDir)
+    if (err != null) {
+      {
+        var _, statErr = aarOs.Stat(aarFilepath.Join(destDir, ".tamk-complete"))
+        if (statErr == null) {
+          return null
+        }
+      }
+      return err
+    }
+  }
+  return null
+}
+
+// parseAARMetadataMinCompileSDK reads both halves of the compile
+// level an AAR declares: minCompileSdk and minCompileMinorSdk. The
+// minor is not decoration — Compose 1.13.1 declares 37.1, and
+// dropping it compiled those libraries against the 37.0 jar.
+func parseAARMetadataMinCompileSDK(data: string): CompileSDK {
+  var sdk: CompileSDK
+  for (var line of aarStrings.Split(data, "\n")) {
+    var key, value, ok = aarStrings.Cut(aarStrings.TrimSpace(line), "=")
+    if (!ok) {
+      continue
+    }
+    var n, err = aarStrconv.Atoi(aarStrings.TrimSpace(value))
+    if (err != null) {
+      continue
+    }
+    switch (key) {
+      case "minCompileSdk": {
+        sdk.Major = n
+      }
+      case "minCompileMinorSdk": {
+        sdk.Minor = n
+      }
+    }
+  }
+  return sdk
+}
+
+func fileExists(path: string): bool {
+  var info, err = aarOs.Stat(path)
+  return err == null && !info.IsDir()
+}
+
+func dirExists(path: string): bool {
+  var info, err = aarOs.Stat(path)
+  return err == null && info.IsDir()
+}
+
+// --- AndroidManifest.xml model and merge ---
+const (
+  androidNS = "http://schemas.android.com/apk/res/android"
+  toolsNS   = "http://schemas.android.com/tools"
+)
+
+interface ManifestAttr {
+  Name: string // prefix:local, or local
+  Value: string
+}
+
+interface ManifestNode {
+  Name: string
+  Attrs: []ManifestAttr
+  NSDecls: []ManifestAttr // xmlns:prefix declarations (root only)
+  Children: []*ManifestNode
+  Text: string
+}
+
+func (n: *ManifestNode) attr(name: string): string {
+  for (var a of n.Attrs) {
+    if (a.Name == name) {
+      return a.Value
+    }
+  }
+  return ""
+}
+
+func (n: *ManifestNode) setAttr(name: string, value: string) {
+  for (var i in n.Attrs) {
+    if (n.Attrs[i].Name == name) {
+      n.Attrs[i].Value = value
+      return
+    }
+  }
+  n.Attrs = append(n.Attrs, ManifestAttr{Name: name, Value: value})
+}
+
+func (n: *ManifestNode) child(name: string): *ManifestNode {
+  for (var c of n.Children) {
+    if (c.Name == name) {
+      return c
+    }
+  }
+  return null
+}
+
+// parseManifest parses a manifest into a node tree preserving attribute
+// order. Namespace URIs become their conventional prefixes.
+func parseManifest(data: []byte): (*ManifestNode, error) {
+  var decoder = aarXml.NewDecoder(aarBytes.NewReader(data))
+  var prefixes = map[string]string{androidNS: "android", toolsNS: "tools"}
+  var stack: []*ManifestNode
+  var root: *ManifestNode
+  for (true) {
+    var token, err = decoder.Token()
+    if (err == aarIo.EOF) {
+      break
+    }
+    if (err != null) {
+      return null, error(`parse AndroidManifest.xml`, err)
+    }
+    var start, isStart = token.(aarXml.StartElement)
+    if (isStart) {
+      var node = &ManifestNode{Name: start.Name.Local}
+      for (var attr of start.Attr) {
+        switch (attr.Name.Space) {
+          case "xmlns": {
+            // Namespace declaration: remember the prefix so
+            // attributes in that namespace keep it, and keep
+            // the declaration for serialization.
+            prefixes[attr.Value] = attr.Name.Local
+            node.NSDecls = append(node.NSDecls, ManifestAttr{Name: "xmlns:" + attr.Name.Local, Value: attr.Value})
+          }
+          case "": {
+            node.Attrs = append(node.Attrs, ManifestAttr{Name: attr.Name.Local, Value: attr.Value})
+          }
+          default {
+            var prefix = prefixes[attr.Name.Space]
+            if (prefix == "") {
+              prefix = "ns" + aarStrconv.Itoa(len(prefixes))
+              prefixes[attr.Name.Space] = prefix
+            }
+            node.Attrs = append(node.Attrs, ManifestAttr{Name: prefix + ":" + attr.Name.Local, Value: attr.Value})
+          }
+        }
+      }
+      if (len(stack) > 0) {
+        var parent = stack[len(stack)-1]
+        parent.Children = append(parent.Children, node)
+      } else if (root == null) {
+        root = node
+      }
+      stack = append(stack, node)
+    }
+    var _, isEnd = token.(aarXml.EndElement)
+    if (isEnd) {
+      if (len(stack) > 0) {
+        stack = stack[:len(stack)-1]
+      }
+    }
+    var charData, isCharData = token.(aarXml.CharData)
+    if (isCharData) {
+      if (len(stack) > 0) {
+        var text = aarStrings.TrimSpace(string(charData))
+        if (text != "") {
+          stack[len(stack)-1].Text += text
+        }
+      }
+    }
+  }
+  if (root == null) {
+    return null, error(`empty AndroidManifest.xml`)
+  }
+  return root, null
+}
+
+func (n: *ManifestNode) writeXML(buf: *aarBytes.Buffer, indent: string) {
+  buf.WriteString(indent + "<" + n.Name)
+  for (var a of n.NSDecls) {
+    buf.WriteString(" " + a.Name + "=\"" + escapeXMLAttr(a.Value) + "\"")
+  }
+  for (var a of n.Attrs) {
+    buf.WriteString(" " + a.Name + "=\"" + escapeXMLAttr(a.Value) + "\"")
+  }
+  if (len(n.Children) == 0 && n.Text == "") {
+    buf.WriteString(" />\n")
+    return
+  }
+  buf.WriteString(">")
+  if (n.Text != "") {
+    buf.WriteString(escapeXMLText(n.Text))
+  }
+  if (len(n.Children) > 0) {
+    buf.WriteString("\n")
+    for (var child of n.Children) {
+      child.writeXML(buf, indent+"    ")
+    }
+    buf.WriteString(indent)
+  }
+  buf.WriteString("</" + n.Name + ">\n")
+}
+
+var xmlAttrEscaper = aarStrings.NewReplacer(
+  "&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;",
+)
+
+func escapeXMLAttr(s: string): string {
+  return xmlAttrEscaper.Replace(s)
+}
+
+func escapeXMLText(s: string): string {
+  return aarStrings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+}
+
+// mergeManifests merges library manifests into the app manifest.
+  //
+  // Rules (the app always wins):
+  //   - root attributes (package, versionCode/Name) come from the app;
+  //   - uses-sdk: minSdkVersion is the maximum of app and libraries (a
+  //     library cannot run below its own minimum), targetSdkVersion is
+  //     the app's when set;
+  //   - application attributes: app wins, libraries fill gaps (this is
+  //     how androidx.core's appComponentFactory reaches the final APK);
+  //   - application children (activity, service, receiver, provider,
+  //     meta-data, ...) and top-level permission/feature elements are
+  //     keyed by android:name: the first element wins for attributes it
+  //     sets, later elements with the same key fill attribute gaps and
+  //     merge their children (meta-data, intent-filter, ...) instead of
+  //     being dropped whole — several libraries declare the same
+  //     provider with different meta-data children, and every child
+  //     must survive the merge;
+  //   - ${applicationId} placeholders in library manifests expand to the
+  //     app package, and relative class names (.Foo) in library
+  //     manifests expand against the library package;
+  //   - tools:node="remove" in the app drops the matching library
+  //     element; other tools:* attributes are stripped;
+  //   - a library activity/service/receiver with an intent-filter but no
+  //     android:exported gets exported="false" so targetSdk 31+ builds
+  //     do not fail on old libraries.
+func mergeManifests(appData: []byte, libs: []*AarLibrary): ([]byte, error) {
+  var app, err = mergeManifestTree(appData, libs)
+  if (err != null) {
+    return null, err
+  }
+  var buf: aarBytes.Buffer
+  buf.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+  app.writeXML(&buf, "")
+  return buf.Bytes(), null
+}
+
+func mergeManifestTree(appData: []byte, libs: []*AarLibrary): (*ManifestNode, error) {
+  var app, err = parseManifest(appData)
+  if (err != null) {
+    return null, err
+  }
+  var appPackage = app.attr("package")
+  if (appPackage == "") {
+    return null, error(`app AndroidManifest.xml has no package attribute`)
+  }
+  // Collect app-side removals first.
+  var removed = map[string]bool{}
+  collectRemovals(app, removed)
+  stripToolsAttrs(app)
+  var libNSDecls: []ManifestAttr
+  var appSDK = app.child("uses-sdk")
+  var appApplication = app.child("application")
+  for (var lib of libs) {
+    if (len(lib.ManifestData) == 0) {
+      continue
+    }
+    var libRoot, err = parseManifest(lib.ManifestData)
+    if (err != null) {
+      return null, error(`${lib.Label}`, err)
+    }
+    prepareLibraryManifest(libRoot, lib.Package, appPackage)
+    libNSDecls = append(libNSDecls, libRoot.NSDecls...)
+    for (var child of libRoot.Children) {
+      switch (child.Name) {
+        case "uses-sdk": {
+          mergeUsesSDK(app, appSDK, child)
+          appSDK = app.child("uses-sdk")
+        }
+        case "application": {
+          if (appApplication == null) {
+            app.Children = append(app.Children, child)
+            appApplication = child
+            continue
+          }
+          for (var attr of child.Attrs) {
+            if (appApplication.attr(attr.Name) == "") {
+              appApplication.setAttr(attr.Name, attr.Value)
+            }
+          }
+          for (var element of child.Children) {
+            if (removed[elementKey(element)]) {
+              continue
+            }
+            {
+              var existing = findElement(appApplication.Children, element)
+              if (existing != null) {
+                mergeManifestElement(existing, element, removed)
+              } else {
+                appApplication.Children = append(appApplication.Children, element)
+              }
+            }
+          }
+        }
+        default {
+          if (removed[elementKey(child)]) {
+            continue
+          }
+          {
+            var existing = findElement(app.Children, child)
+            if (existing != null) {
+              // Same-key top-level elements (e.g. <queries>)
+              // merge their children instead of the first
+              // element replacing the library's whole.
+              mergeManifestElement(existing, child, removed)
+              continue
+            }
+          }
+          app.Children = append(app.Children, child)
+        }
+      }
+    }
+  }
+  // Exported defaults for merged components.
+  if (appApplication != null) {
+    for (var element of appApplication.Children) {
+      switch (element.Name) {
+        case "activity", "activity-alias", "service", "receiver": {
+          if (element.attr("android:exported") == "" && element.child("intent-filter") != null) {
+            element.setAttr("android:exported", "false")
+          }
+        }
+      }
+    }
+  }
+  // Namespace declarations: the app's win, libraries fill gaps
+  // (a library element may use a prefix only its manifest declared).
+  var declared = map[string]bool{"xmlns:tools": true}
+  var decls = []ManifestAttr{{Name: "xmlns:android", Value: androidNS}}
+  declared["xmlns:android"] = true
+  for (var decl of append(append([]ManifestAttr(null), app.NSDecls...), libNSDecls...)) {
+    if (!declared[decl.Name]) {
+      declared[decl.Name] = true
+      decls = append(decls, decl)
+    }
+  }
+  app.NSDecls = decls
+  return app, null
+}
+
+func elementKey(n: *ManifestNode): string {
+  return n.Name + "\x00" + n.attr("android:name")
+}
+
+func findElement(children: []*ManifestNode, want: *ManifestNode): *ManifestNode {
+  var key = elementKey(want)
+  for (var child of children) {
+    if (elementKey(child) == key) {
+      return child
+    }
+  }
+  return null
+}
+
+// mergeManifestElement folds src into dst, two elements that share the
+  // same key (element name + android:name). dst wins for attributes it
+  // already sets; src fills gaps. Children merge recursively by key, so
+  // meta-data declared by different libraries under the same provider
+  // all survive. Unkeyed children (intent-filter, intent) accumulate
+  // unless an identical one is already present.
+func mergeManifestElement(dst: *ManifestNode, src: *ManifestNode, removed: map[string]bool) {
+  for (var attr of src.Attrs) {
+    if (dst.attr(attr.Name) == "") {
+      dst.setAttr(attr.Name, attr.Value)
+    }
+  }
+  for (var child of src.Children) {
+    if (removed[elementKey(child)]) {
+      continue
+    }
+    if (child.attr("android:name") == "") {
+      if (!hasIdenticalChild(dst.Children, child)) {
+        dst.Children = append(dst.Children, child)
+      }
+      continue
+    }
+    {
+      var existing = findElement(dst.Children, child)
+      if (existing != null) {
+        mergeManifestElement(existing, child, removed)
+      } else {
+        dst.Children = append(dst.Children, child)
+      }
+    }
+  }
+}
+
+func hasIdenticalChild(children: []*ManifestNode, want: *ManifestNode): bool {
+  var wantBuf: aarBytes.Buffer
+  want.writeXML(&wantBuf, "")
+  for (var child of children) {
+    if (child.Name != want.Name) {
+      continue
+    }
+    var buf: aarBytes.Buffer
+    child.writeXML(&buf, "")
+    if (buf.String() == wantBuf.String()) {
+      return true
+    }
+  }
+  return false
+}
+
+func collectRemovals(n: *ManifestNode, removed: map[string]bool) {
+  var kept = n.Children[:0]
+  for (var child of n.Children) {
+    if (child.attr("tools:node") == "remove") {
+      removed[elementKey(child)] = true
+      continue
+    }
+    collectRemovals(child, removed)
+    kept = append(kept, child)
+  }
+  n.Children = kept
+}
+
+func stripToolsAttrs(n: *ManifestNode) {
+  var kept = n.Attrs[:0]
+  for (var a of n.Attrs) {
+    if (aarStrings.HasPrefix(a.Name, "tools:")) {
+      continue
+    }
+    kept = append(kept, a)
+  }
+  n.Attrs = kept
+  for (var child of n.Children) {
+    stripToolsAttrs(child)
+  }
+}
+
+func mergeUsesSDK(app: *ManifestNode, appSDK: *ManifestNode, libSDK: *ManifestNode) {
+  if (appSDK == null) {
+    var clone = *libSDK
+    clone.Attrs = append([]ManifestAttr(null), libSDK.Attrs...)
+    app.Children = append([]*ManifestNode{&clone}, app.Children...)
+    return
+  }
+  var libMin, _ = aarStrconv.Atoi(libSDK.attr("android:minSdkVersion"))
+  var appMin, _ = aarStrconv.Atoi(appSDK.attr("android:minSdkVersion"))
+  if (libMin > appMin) {
+    appSDK.setAttr("android:minSdkVersion", aarStrconv.Itoa(libMin))
+  }
+  if (appSDK.attr("android:targetSdkVersion") == "" && libSDK.attr("android:targetSdkVersion") != "") {
+    appSDK.setAttr("android:targetSdkVersion", libSDK.attr("android:targetSdkVersion"))
+  }
+}
+
+// prepareLibraryManifest expands placeholders and relative class names
+  // in a library manifest and strips build-only attributes.
+func prepareLibraryManifest(root: *ManifestNode, libPackage: string, appPackage: string) {
+  if (libPackage == "") {
+    libPackage = root.attr("package")
+  }
+  var walk: func(n: *ManifestNode)
+  walk = func(n: *ManifestNode) {
+    for (var i in n.Attrs) {
+      var value = aarStrings.ReplaceAll(n.Attrs[i].Value, "${applicationId}", appPackage)
+      n.Attrs[i].Value = value
+    }
+    switch (n.Name) {
+      case "application", "activity", "activity-alias", "service", "receiver", "provider", "instrumentation": {
+        {
+          var name = n.attr("android:name")
+          if (aarStrings.HasPrefix(name, ".") && libPackage != "") {
+            n.setAttr("android:name", libPackage+name)
+          }
+        }
+        {
+          var target = n.attr("android:targetActivity")
+          if (aarStrings.HasPrefix(target, ".") && libPackage != "") {
+            n.setAttr("android:targetActivity", libPackage+target)
+          }
+        }
+      }
+    }
+    for (var child of n.Children) {
+      // walk is assigned before any call; copy it to a local so
+      // the null checker can narrow the recursive reference.
+      var recurse = walk
+      if (recurse != null) {
+        recurse(child)
+      }
+    }
+  }
+  walk(root)
+  stripToolsAttrs(root)
+}
+
+// --- R class generation for libraries ---
+interface ResourceSymbol {
+  Type: string
+  Name: string
+  Value: string // initializer from the app R.java (int or int[] literal)
+  Array: bool
+}
+
+var (
+  rJavaClassPattern = aarRegexp.MustCompile(`public static final class (\w+) \{`)
+  // int[] (styleable) initializers span multiple lines inside braces.
+  // Release links use --non-final-ids so the resource shrinker can
+  // track R references; debug links keep final IDs. Accept both.
+  rJavaFieldPattern = aarRegexp.MustCompile(`(?s)public static (?:final )?(int\[\]|int) (\w+)\s*=\s*(\{.*?\}|[^;]+);`)
+  rTxtPattern       = aarRegexp.MustCompile(`^(int\[\]|int) (\w+) (\S+)`)
+)
+
+// parseAppRJava reads the R.java aapt2 generated for the app package:
+  // every resource symbol with its final ID.
+func parseAppRJava(data: []byte): map[string]ResourceSymbol {
+  var symbols = map[string]ResourceSymbol{}
+  var content = string(data)
+  var classes = rJavaClassPattern.FindAllStringSubmatchIndex(content, -1)
+  for (var i, class of classes) {
+    var typeName = content[class[2]:class[3]]
+    var start = class[1]
+    var end = len(content)
+    if (i+1 < len(classes)) {
+      end = classes[i+1][0]
+    }
+    for (var m of rJavaFieldPattern.FindAllStringSubmatch(content[start:end], -1)) {
+      var value = aarStrings.Join(aarStrings.Fields(m[3]), " ")
+      symbols[typeName+"/"+m[2]] = ResourceSymbol{
+        Type: typeName, Name: m[2], Value: value, Array: m[1] == "int[]",
+      }
+    }
+  }
+  return symbols
+}
+
+// parseRTxt reads an AAR R.txt: the symbols the library was compiled
+  // against (values are placeholders, final IDs come from the app link).
+func parseRTxt(data: []byte): []ResourceSymbol {
+  var symbols: []ResourceSymbol
+  for (var line of aarStrings.Split(string(data), "\n")) {
+    var m = rTxtPattern.FindStringSubmatch(aarStrings.TrimSpace(line))
+    if (m == null) {
+      continue
+    }
+    symbols = append(symbols, ResourceSymbol{Type: m[2], Name: m[3], Array: m[1] == "int[]"})
+  }
+  return symbols
+}
+
+// generateLibraryRJava emits an R.java for a library package containing
+  // exactly the symbols in its R.txt, with the final IDs from the app
+  // link. Library bytecode references these fields by package, so without
+  // this class the APK crashes with NoClassDefFoundError. Fields are
+  // non-final, matching library R semantics. Symbols missing from the
+  // final link (resource removed by configuration filtering) are
+  // reported so the caller can warn.
+func generateLibraryRJava(pkg: string, rTxt: []byte, appSymbols: map[string]ResourceSymbol): (string, []string) {
+  var byType = map[string][]ResourceSymbol{}
+  var missing: []string
+  for (var want of parseRTxt(rTxt)) {
+    var sym, ok = appSymbols[want.Type+"/"+want.Name]
+    if (!ok) {
+      missing = append(missing, want.Type+"/"+want.Name)
+      continue
+    }
+    byType[sym.Type] = append(byType[sym.Type], sym)
+  }
+  var types = make([]string, 0, len(byType))
+  for (var t in byType) {
+    types = append(types, t)
+  }
+  aarSort.Strings(types)
+  var buf: aarStrings.Builder
+  buf.WriteString("package " + pkg + ";\n\npublic final class R {\n")
+  for (var t of types) {
+    var fields = byType[t]
+    aarSort.Slice(fields, func(i: int, j: int): bool{ return fields[i].Name < fields[j].Name })
+    buf.WriteString("  public static final class " + t + " {\n")
+    for (var field of fields) {
+      var kind = "int"
+      if (field.Array) {
+        kind = "int[]"
+      }
+      buf.WriteString("    public static " + kind + " " + field.Name + " = " + field.Value + ";\n")
+    }
+    buf.WriteString("  }\n")
+  }
+  buf.WriteString("}\n")
+  return buf.String(), missing
+}

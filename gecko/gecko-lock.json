@@ -12,6 +12,14 @@
       "path": ".gecko/packages/github.com_fsnotify_fsnotify-0709d459@v1.10.1",
       "time": "2026-05-04T10:39:17Z"
     },
+    "github.com/google/go-cmp": {
+      "version": "v0.6.0",
+      "sum": "h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=",
+      "manifestSum": "h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=",
+      "indirect": true,
+      "path": ".gecko/packages/github.com_google_go-cmp-bbb46bc9@v0.6.0",
+      "time": "2023-08-31T17:32:40Z"
+    },
     "github.com/gorilla/websocket": {
       "version": "v1.5.3",
       "sum": "h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=",
@@ -26,6 +34,53 @@
       "path": ".gecko/packages/github.com_skip2_go-qrcode-b5372812@v0.0.0-20200617195104-da1b6568686e",
       "time": "2020-06-17T19:51:04Z"
     },
+    "github.com/yuin/goldmark": {
+      "version": "v1.4.13",
+      "sum": "h1:fVcFKWvrslecOb/tg+Cc05dkeYx540o0FuFt3nUVDoE=",
+      "manifestSum": "h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=",
+      "indirect": true,
+      "path": ".gecko/packages/github.com_yuin_goldmark-b218bd9c@v1.4.13",
+      "time": "2022-07-09T07:22:17Z"
+    },
+    "golang.org/x/crypto": {
+      "version": "v0.59.0",
+      "sum": "h1:xS2jhqYbzNrpvkWP2YTDf4TJwBy3ykR03i8vFDxEc7c=",
+      "manifestSum": "h1:veDyUwATGs3c+vN3VfTbzViMGXeTBk3WyhBOkn+F/4U=",
+      "indirect": true,
+      "path": ".gecko/packages/golang.org_x_crypto-a21cca9b@v0.59.0",
+      "time": "2026-11-11T07:23:42Z"
+    },
+    "golang.org/x/image": {
+      "version": "v0.49.0",
+      "sum": "h1:Qtqdy1fMtVp/Lg1555q6Xv/m6KmImY62ehi5b+qsbxI=",
+      "manifestSum": "h1:Z/n6QWDp5NMaE+pq/cGnoSYXTDNMrrvXbw32qa2azgM=",
+      "path": ".gecko/packages/golang.org_x_image-fff6e4a5@v0.49.0",
+      "time": "2026-12-09T16:41:12Z"
+    },
+    "golang.org/x/mod": {
+      "version": "v0.43.0",
+      "sum": "h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=",
+      "manifestSum": "h1:4ec1JnuyBz5+FIVhg86UsA39YG8BpnrZdJYSNHmGzHY=",
+      "indirect": true,
+      "path": ".gecko/packages/golang.org_x_mod-bb502977@v0.43.0",
+      "time": "2026-11-09T16:29:06Z"
+    },
+    "golang.org/x/net": {
+      "version": "v0.63.0",
+      "sum": "h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=",
+      "manifestSum": "h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=",
+      "indirect": true,
+      "path": ".gecko/packages/golang.org_x_net-46dc23c8@v0.63.0",
+      "time": "2026-11-17T18:09:36Z"
+    },
+    "golang.org/x/sync": {
+      "version": "v0.25.0",
+      "sum": "h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=",
+      "manifestSum": "h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=",
+      "indirect": true,
+      "path": ".gecko/packages/golang.org_x_sync-a210ede2@v0.25.0",
+      "time": "2026-10-15T16:17:03Z"
+    },
     "golang.org/x/sys": {
       "version": "v0.51.0",
       "sum": "h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=",
@@ -34,12 +89,36 @@
       "path": ".gecko/packages/golang.org_x_sys-d8cdfe35@v0.51.0",
       "time": "2026-12-02T16:01:19Z"
     },
+    "golang.org/x/telemetry": {
+      "version": "v0.0.0-20261116191925-e77a43154acb",
+      "sum": "h1:juaHO1dWannznOvpnfdTIjkqPDBsG9OcdkOBTBlcUCA=",
+      "manifestSum": "h1:frnW8knEsfI9dILitAKHe8/iQ1ycXgpvIjQ/xz9QFYk=",
+      "indirect": true,
+      "path": ".gecko/packages/golang.org_x_telemetry-56c0508e@v0.0.0-20261116191925-e77a43154acb",
+      "time": "2026-11-16T19:19:25Z"
+    },
     "golang.org/x/term": {
       "version": "v0.49.0",
       "sum": "h1:oW3KVlANijdXEC55bgoaNdUeP5RwPj3Wlfc+I41q3+U=",
       "manifestSum": "h1:98Ti7e/jKtf56IfbLHjzwo63eyvRZGwnEtVJcqzstEM=",
       "path": ".gecko/packages/golang.org_x_term-f05f3801@v0.49.0",
       "time": "2026-12-09T15:59:10Z"
+    },
+    "golang.org/x/text": {
+      "version": "v0.45.0",
+      "sum": "h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=",
+      "manifestSum": "h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=",
+      "indirect": true,
+      "path": ".gecko/packages/golang.org_x_text-48412653@v0.45.0",
+      "time": "2026-12-09T16:00:18Z"
+    },
+    "golang.org/x/tools": {
+      "version": "v0.53.0",
+      "sum": "h1:T3bIVp3zjHG9/aEiFk6BXxFh5/Vcbk7JA5hRq1cG8IU=",
+      "manifestSum": "h1:vg+Vrb7y5mTTtxZLTdbTK8G745wcaLcsCtgCWgQONCI=",
+      "indirect": true,
+      "path": ".gecko/packages/golang.org_x_tools-11931d27@v0.53.0",
+      "time": "2026-11-17T19:04:59Z"
     }
   }
 }

@@ -1,0 +1,904 @@
+package usecase
+
+
+
+
+import webappRuntimeBytes from "bytes"
+import webappRuntimeGzip from "compress/gzip"
+import webappRuntimeAes from "crypto/aes"
+import webappRuntimeCipher from "crypto/cipher"
+import webappRuntimeRand from "crypto/rand"
+import webappRuntimeSha256 from "crypto/sha256"
+import webappRuntimeHex from "encoding/hex"
+import webappRuntimeJson from "encoding/json"
+import webappRuntimeIo from "io"
+import webappRuntimeMath from "math"
+import webappRuntimeUrl from "net/url"
+import webappRuntimeOs from "os"
+import webappRuntimeFilepath from "path/filepath"
+import webappRuntimeRegexp from "regexp"
+import webappRuntimeSort from "sort"
+import webappRuntimeStrconv from "strconv"
+import webappRuntimeStrings from "strings"
+import webappRuntimeEntity from "tamk/entity"
+import webappRuntimeLogger from "tamk/logger"
+
+// WebApp runtime generation.
+//
+// Every WebApp build regenerates a small runtime source
+// (TamkWebRuntime.kt) into the build scratch directory and compiles
+// it together with the project sources. The project files are never
+// edited by a build. Generating the runtime per build is what makes
+// tamk.config authoritative again: web_url, web_mode and the other
+// package-affecting fields are read from the config on every build,
+// not baked into MainActivity.kt at creation time (the old behavior,
+// which made editing web_url and rebuilding keep opening the old
+// site). It also means an existing project picks up runtime fixes
+// (window insets, Custom Tab sign-in, encrypted local assets) on its
+// next build without being recreated: when MainActivity.kt still has
+// the template shape, the staged copy is wired to the runtime; a
+// hand-customized MainActivity keeps building, with a warning naming
+// the calls to add (see documentation/WEBAPP_TEMPLATES.md).
+//
+// webRuntimeVersion is part of the build cache key: bumping it
+// forces a rebuild when the generated runtime changes.
+const webRuntimeVersion = "3"
+
+// browserVersion is the pinned androidx.browser release that provides
+// Custom Tabs for WebApp sign-in. It is resolved through the same
+// Maven pipeline as the Compose graph, only for WebApp projects, so
+// XML/Compose/console builds never download it and keep working
+// offline exactly as before. The first WebApp build downloads it
+// once (like the first Compose build); later builds reuse the cache.
+const browserVersion = "1.10.0"
+
+// barColorLuminanceGap is how far apart (relative luminance) the
+// page theme-color and the real page background may be before the
+// theme-color stops describing the surface under the system bars.
+// A vivid accent theme-color over a near-black page (or a dark brand
+// color over a white page) is a highlight, not the background:
+// painting the bars with it cuts a bright band across the design.
+// Within the gap the theme-color wins, as the site intended.
+const barColorLuminanceGap = 0.18
+
+// chooseBarColor is the Go mirror of the generated runtime's bar
+// color choice, kept testable here like the guard mirrors: the real
+// page background wins when the theme-color diverges from it in
+// luminance by more than barColorLuminanceGap; otherwise the
+// theme-color wins. Either may be nil (absent); both nil keeps the
+// current bars. Colors are 0xRRGGBB.
+func chooseBarColor(themeColor: *uint32, pageBackground: *uint32): *uint32 {
+  if (pageBackground == null) {
+    return themeColor
+  }
+  if (themeColor == null) {
+    return pageBackground
+  }
+  if (webappRuntimeMath.Abs(relativeLuminance(*themeColor)-relativeLuminance(*pageBackground)) > barColorLuminanceGap) {
+    return pageBackground
+  }
+  return themeColor
+}
+
+// relativeLuminance mirrors the runtime's WCAG relative luminance.
+func relativeLuminance(rgb: uint32): float64 {
+  var channel = func(value: uint32): float64{
+    var c = float64(value) / 255.0
+    if (c <= 0.03928) {
+      return c / 12.92
+    }
+    return webappRuntimeMath.Pow((c+0.055)/1.055, 2.4)
+  }
+  return 0.2126*channel(rgb>>16&0xff) +
+  0.7152*channel(rgb>>8&0xff) +
+  0.0722*channel(rgb&0xff)
+}
+
+// barIconsDark mirrors the runtime's icon contrast choice: light
+// bars take dark icons, dark bars take light icons.
+func barIconsDark(rgb: uint32): bool {
+  return relativeLuminance(rgb) > 0.5
+}
+
+func webAppRoots(): []MavenCoordinate {
+  return []MavenCoordinate{
+    {Group: "androidx.browser", Artifact: "browser", Version: browserVersion},
+  }
+}
+
+// assetOriginHost is the virtual https origin local WebApp content is
+// served from at runtime. Local pages used to load from
+// file:///android_asset/, which cannot be intercepted reliably and
+// gives the page a file origin; serving the same files through
+// shouldInterceptRequest under a reserved host keeps relative
+// CSS/JS/image/font URLs, anchors and same-origin fetch/XHR working
+// while letting a release build ship the assets encrypted. The host
+// is neutral (it names no tool) and under the reserved .invalid TLD,
+// which never resolves: the origin exists only inside the intercept,
+// and a request that somehow escapes it cannot reach a real server.
+const assetOriginHost = "appassets.invalid"
+
+// encryptedAssetDir is where sealed local web assets land inside the
+// package (assets/<dir>/), with opaque blob names. Neutral on
+// purpose: the distribution package must not label its own layout.
+const encryptedAssetDir = "app-web"
+
+// authHosts are the sign-in hosts that must never load inside the
+// embedded WebView. Google blocks its OAuth authorization endpoint in
+// embedded user agents (disallowed_useragent; secure browser policy,
+// enforced since 2021-09-30) because the host app could inspect the
+// credentials. The supported route is a Custom Tab in the user's own
+// browser, which shares the browser session and shows the native
+// account list. The WebView user agent is never spoofed to evade the
+// block.
+var authHosts = []string{
+  "accounts.google.com",
+  "accounts.youtube.com",
+}
+
+// openInCustomTab is the navigation decision, mirrored into the
+// generated Kotlin runtime from this single source (authHosts) and
+// unit-tested here: Google sign-in/OAuth URLs open in a Custom Tab,
+// everything else stays in the WebView.
+func openInCustomTab(rawURL: string): bool {
+  var u, err = webappRuntimeUrl.Parse(rawURL)
+  if (err != null || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS)) {
+    return false
+  }
+  var host = webappRuntimeStrings.ToLower(u.Hostname())
+  for (var auth of authHosts) {
+    if (host == auth) {
+      return true
+    }
+  }
+  // Regional Google sign-in hosts: accounts.google.com.br,
+  // accounts.google.co.uk, accounts.google.de, ... The anchored
+  // shape keeps accounts.google.com.evil.example out.
+  if (regionalAuthHostRe.MatchString(host)) {
+    return true
+  }
+  // OAuth authorization endpoints on any Google host.
+  if ((host == "google.com" || webappRuntimeStrings.HasSuffix(host, ".google.com")) &&
+  webappRuntimeStrings.Contains(u.Path, "/o/oauth2/")) {
+    return true
+  }
+  return false
+}
+
+// configFingerprint hashes every tamk.config field that changes the
+// produced package, so editing any of them invalidates the build
+// cache even when no source file changed: type, name, version,
+// company, package, web_url, web_mode, auth_return_url, framework
+// and SDK levels. The
+// launcher icon lives under res/, which the project hash already
+// covers. The fields are length-prefixed so values cannot collide
+// across field boundaries.
+func configFingerprint(project: *webappRuntimeEntity.Project): string {
+  var fields = []string{
+    string(project.Type),
+    project.Name,
+    project.Version,
+    project.Company,
+    project.PackageName,
+    project.WebURL,
+    string(project.WebMode),
+    project.AuthReturnURL,
+    project.IconSource,
+    string(project.UIFramework),
+    webappRuntimeStrconv.Itoa(project.MinSDK),
+    webappRuntimeStrconv.Itoa(project.TargetSDK),
+  }
+  var hasher = webappRuntimeSha256.New()
+  for (var field of fields) {
+    print(hasher, `${len(field):d}:${field}` + "\x00")
+  }
+  return webappRuntimeHex.EncodeToString(hasher.Sum(null))
+}
+
+// effectiveWebURL is the URL the built app loads first, derived from
+// the current config on every build. External WebApps load web_url
+// as written. Internal WebApps load their entry page (web_url may
+// name it as file:///android_asset/<entry>) from the virtual asset
+// origin, where the runtime serves it plain in debug builds and
+// decrypted in release builds.
+func effectiveWebURL(project: *webappRuntimeEntity.Project): (string, error) {
+  if (project.WebMode == webappRuntimeEntity.WebContentExternal) {
+    var u, err = webappRuntimeUrl.Parse(project.WebURL)
+    if (err != null || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Host == "") {
+      return "", error(`invalid web_url ${quote(project.WebURL)} in tamk.config: an external WebApp needs an http(s) URL (edit tamk.config and rebuild)`)
+    }
+    return project.WebURL, null
+  }
+  var entry = "index.html"
+  {
+    var rest, ok = webappRuntimeStrings.CutPrefix(project.WebURL, "file:///android_asset/")
+    if (ok && rest != "") {
+      entry = rest
+    }
+  }
+  if (webappRuntimeStrings.Contains(entry, "..") || webappRuntimeStrings.HasPrefix(entry, "/")) {
+    return "", error(`invalid web_url ${quote(project.WebURL)} in tamk.config: the internal entry page must stay inside src/main/assets`)
+  }
+  return "https://" + assetOriginHost + "/" + entry, null
+}
+
+// stagedWebApp is the per-build staging result for a WebApp: where
+// the Kotlin sources and assets to package live, and whether the
+// runtime wiring is in place.
+interface StagedWebApp {
+  kotlinDir: string
+  assetsDir: string // "" when the project has no local assets
+  encrypted: bool
+  wired: bool
+}
+
+// stageWebApp prepares scratch copies of the WebApp sources and
+// assets for one build. The project tree is only read.
+func stageWebApp(project: *webappRuntimeEntity.Project, projectPath: string, scratch: string, debug: bool): (*StagedWebApp, error) {
+  var webURL, err = effectiveWebURL(project)
+  if (err != null) {
+    return null, err
+  }
+  var authReturnURL, errNext1 = ValidateAuthReturnURL(project.AuthReturnURL)
+  err = errNext1
+  if (err != null) {
+    return null, error(` (edit auth_return_url in tamk.config and rebuild)`, err)
+  }
+  var kotlinSrc = webappRuntimeFilepath.Join(projectPath, "src", "main", "kotlin")
+  var stagedKotlin = webappRuntimeFilepath.Join(scratch, "kotlin-src")
+  {
+    var err = webappRuntimeOs.MkdirAll(stagedKotlin, 0o755)
+    if (err != null) {
+      return null, err
+    }
+  }
+  if (dirExists(kotlinSrc)) {
+    {
+      var err = copyDirTree(kotlinSrc, stagedKotlin)
+      if (err != null) {
+        return null, error(`stage Kotlin sources`, err)
+      }
+    }
+  }
+  var assetsSrc = webappRuntimeFilepath.Join(projectPath, "src", "main", "assets")
+  var hasAssets = dirHasFiles(assetsSrc)
+  var encrypted = hasAssets && !debug
+  // Wire the staged MainActivity to the runtime. A template-shaped
+  // activity (current or from an older tamk) is patched in the
+  // staged copy only; a customized one is left alone and warned
+  // about, except that encrypted assets without the runtime would
+  // ship an app that cannot read its own pages, so that fails.
+  var wired = false
+  var activityPath = findMainActivity(stagedKotlin)
+  if (activityPath != "") {
+    var data, err = webappRuntimeOs.ReadFile(activityPath) // #nosec G304 -- staged copy inside the build scratch dir
+    if (err != null) {
+      return null, err
+    }
+    var patched, ok = wireMainActivity(string(data), webURL)
+    if (ok) {
+      wired = true
+      if (patched != string(data)) {
+        {
+          var err = webappRuntimeOs.WriteFile(activityPath, []byte(patched), 0o644)
+          if (err != null) {
+            return null, err
+          }
+        }
+      }
+    }
+  }
+  if (!wired) {
+    if (encrypted) {
+      return null, error(`MainActivity.kt does not call TamkWebRuntime, so the encrypted local assets could not be served at runtime: add the runtime calls shown in documentation/WEBAPP_TEMPLATES.md (wrapWithInsets, handleNavigation, intercept, applyPageTheme) or build with --debug`)
+    }
+    webappRuntimeLogger.Warn("MainActivity.kt does not match the tamk WebApp template, so web_url from tamk.config and the WebApp runtime (system-bar insets, Google sign-in in a Custom Tab) were not wired in; load TamkWebRuntime.WEB_URL and add the runtime calls shown in documentation/WEBAPP_TEMPLATES.md")
+  }
+  // Assets: plain in debug, encrypted blobs with opaque names in
+  // release. The key lives in secret/ next to the keystore so the
+  // dev-mode assets rebuild can re-encrypt with the same key the
+  // installed app carries; it is created on the first release
+  // build and never leaves the project.
+  var stagedAssets = ""
+  var key: []byte
+  if (hasAssets) {
+    if (debug) {
+      stagedAssets = assetsSrc
+    } else {
+      key, err = loadOrCreateWebAssetKey(projectPath)
+      if (err != null) {
+        return null, err
+      }
+      stagedAssets = webappRuntimeFilepath.Join(scratch, "web-assets")
+      {
+        var err = encryptWebAssets(assetsSrc, stagedAssets, key)
+        if (err != null) {
+          return null, error(`encrypt local web assets`, err)
+        }
+      }
+    }
+  }
+  var runtime = webRuntimeSource(project.PackageName, webURL, authReturnURL, project.WebMode == webappRuntimeEntity.WebContentExternal, encrypted, key)
+  {
+    var err = webappRuntimeOs.WriteFile(webappRuntimeFilepath.Join(stagedKotlin, "TamkWebRuntime.kt"), []byte(runtime), 0o644)
+    if (err != null) {
+      return null, err
+    }
+  }
+  return &StagedWebApp{
+    kotlinDir: stagedKotlin,
+    assetsDir: stagedAssets,
+    encrypted: encrypted,
+    wired:     wired,
+  }, null
+}
+
+// findMainActivity locates the staged MainActivity.kt, if any.
+func findMainActivity(kotlinDir: string): string {
+  var found = ""
+  _ = webappRuntimeFilepath.Walk(kotlinDir, func(path: string, info: webappRuntimeOs.FileInfo, err: error): error{
+      if (err == null && !info.IsDir() && info.Name() == "MainActivity.kt") {
+        found = path
+        return webappRuntimeFilepath.SkipAll
+      }
+      return null
+    })
+  return found
+}
+
+var regionalAuthHostRe = webappRuntimeRegexp.MustCompile(`^accounts\.google\.([a-z]{2,3}\.)?[a-z]{2,3}$`)
+
+var (
+  webURLLiteralRe   = webappRuntimeRegexp.MustCompile(`val webUrl = "(?:[^"\\]|\\.)*"`)
+  fileAccessRe      = webappRuntimeRegexp.MustCompile(`allowFileAccess = (?:true|false)`)
+  webViewClientRe   = webappRuntimeRegexp.MustCompile(`webViewClient = object : WebViewClient\(\) \{`)
+  assetFetchPathRe  = webappRuntimeRegexp.MustCompile(`val assetPath = "/android_asset/\$path"`)
+  kotlinStringEscap = webappRuntimeStrings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "\n", `\n`, "\r", `\r`)
+)
+
+// wireMainActivity patches a template-shaped MainActivity (staged
+// copy) so it loads the config URL through the runtime. It reports
+// false when the file does not have the template shape, leaving the
+// caller's customized activity untouched. The current template
+// already calls the runtime; for it only the URL literal (absent)
+// and file access are normalised, which is a no-op.
+func wireMainActivity(source: string, webURL: string): (string, bool) {
+  if (!webappRuntimeStrings.Contains(source, "class MainActivity") || !webappRuntimeStrings.Contains(source, "WebView")) {
+    return source, false
+  }
+  var patched = source
+  if (webappRuntimeStrings.Contains(patched, "TamkWebRuntime")) {
+    // Current template: the URL comes from the generated
+    // runtime, which this build regenerated from tamk.config.
+    patched = webURLLiteralRe.ReplaceAllLiteralString(patched,
+      `val webUrl = "`+kotlinStringEscap.Replace(webURL)+`"`)
+    patched = wireAuthReturn(patched)
+    patched = wireConsoleLogging(patched)
+    return patched, true
+  }
+  // Older template: every anchor must be present, otherwise the
+  // activity was customized and patching half of it would be worse
+  // than warning.
+  var anchors = []string{
+    "setContentView(webView)",
+    "object : WebViewClient()",
+    "injectDevBridge()",
+  }
+  for (var anchor of anchors) {
+    if (!webappRuntimeStrings.Contains(patched, anchor)) {
+      return source, false
+    }
+  }
+  if (!webURLLiteralRe.MatchString(patched)) {
+    return source, false
+  }
+  patched = webURLLiteralRe.ReplaceAllLiteralString(patched,
+    `val webUrl = "`+kotlinStringEscap.Replace(webURL)+`"`)
+  // Local content is served by the runtime interceptor now; the
+  // WebView itself gets no file access in either mode.
+  patched = fileAccessRe.ReplaceAllString(patched, "allowFileAccess = false")
+  patched = webappRuntimeStrings.Replace(patched, "setContentView(webView)",
+    "setContentView(TamkWebRuntime.wrapWithInsets(this, webView))", 1)
+  patched = webViewClientRe.ReplaceAllString(patched, `webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): Boolean {
+                    val url = request?.url ?: return false
+                    return TamkWebRuntime.handleNavigation(this@MainActivity, view, url)
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    return TamkWebRuntime.intercept(this@MainActivity, request)
+                }
+`)
+  patched = webappRuntimeStrings.Replace(patched, "injectDevBridge()",
+    "TamkWebRuntime.applyPageTheme(webView)\n                    injectDevBridge()", 1)
+  // The dev refresh fetch now goes to the virtual asset origin.
+  patched = assetFetchPathRe.ReplaceAllLiteralString(patched, `val assetPath = "/$path"`)
+  patched = wireAuthReturn(patched)
+  patched = wireConsoleLogging(patched)
+  return patched, true
+}
+
+// wireConsoleLogging routes the template's WebView console and
+// load-error logging through the runtime capture for 'tamk logs'.
+// The old template logged console at Log.d (compiled out of
+// release builds, so invisible exactly when debugging a shipped
+// app) and logged the full failing URL, query string included.
+// Anchored on the exact template lines and idempotent; a
+// customized activity keeps its own logging.
+func wireConsoleLogging(source: string): string {
+  var patched = source
+  patched = webappRuntimeStrings.Replace(patched,
+    `msg?.let { Log.d(TAG, "JS: $` + "{it.message()}" + `") }`,
+    `TamkWebRuntime.logConsole(msg)`, 1)
+  patched = webappRuntimeStrings.Replace(patched,
+    `Log.e(TAG, "Error loading $failingUrl: $description")`,
+    `TamkWebRuntime.logWebError(failingUrl, description)`, 1)
+  return patched
+}
+
+// wireAuthReturn adds the sign-in return handling to a
+// template-shaped MainActivity that predates it: the initial intent
+// and onNewIntent route through TamkWebRuntime.handleReturnIntent,
+// and onResume refreshes once after a Custom Tab sign-in. Each
+// patch is anchored and idempotent; an anchor that is missing (a
+// customized activity) simply leaves that piece for the warning
+// path to name, never a half-broken file.
+func wireAuthReturn(source: string): string {
+  var patched = source
+  if (!webappRuntimeStrings.Contains(patched, "handleReturnIntent")) {
+    patched = webappRuntimeStrings.Replace(patched,
+      "if (!TamkWebRuntime.handleNavigation(this, webView, Uri.parse(webUrl))) {",
+      "if (!TamkWebRuntime.handleReturnIntent(this, webView, intent) &&\n            !TamkWebRuntime.handleNavigation(this, webView, Uri.parse(webUrl))) {", 1)
+    if (webappRuntimeStrings.Contains(patched, "override fun onResume()")) {
+      patched = webappRuntimeStrings.Replace(patched, "    override fun onResume() {",
+        "    override fun onNewIntent(intent: android.content.Intent) {\n"+
+        "        super.onNewIntent(intent)\n"+
+        "        setIntent(intent)\n"+
+        "        TamkWebRuntime.handleReturnIntent(this, webView, intent)\n"+
+        "    }\n\n"+
+        "    override fun onResume() {", 1)
+    }
+  }
+  if (!webappRuntimeStrings.Contains(patched, "TamkWebRuntime.onResume") &&
+  webappRuntimeStrings.Contains(patched, "override fun onResume()")) {
+    patched = webappRuntimeStrings.Replace(patched,
+      "    override fun onResume() {\n        super.onResume()",
+      "    override fun onResume() {\n        super.onResume()\n        TamkWebRuntime.onResume(webView)", 1)
+  }
+  return patched
+}
+
+// webAssetKeyPath is where the per-project asset key lives: secret/,
+// beside the keystore, already excluded from the project hash and
+// from version control by the template .gitignore.
+func webAssetKeyPath(projectPath: string): string {
+  return webappRuntimeFilepath.Join(projectPath, "secret", "web-assets.key")
+}
+
+// loadOrCreateWebAssetKey returns the 32-byte AES key for local web
+// assets, creating secret/web-assets.key (0600) on first use. The
+// same key is embedded (split and obfuscated) in the generated
+// runtime, so rotating it means deleting the file and rebuilding;
+// the dev-mode assets rebuild reuses it to re-encrypt updated pages
+// for the already-installed app.
+func loadOrCreateWebAssetKey(projectPath: string): ([]byte, error) {
+  var path = webAssetKeyPath(projectPath)
+  {
+    var data, err = webappRuntimeOs.ReadFile(path)
+    if (err == null) {
+      if (len(data) != 32) {
+        return null, error(`${path} is corrupt (expected a 32-byte key): delete it and rebuild to generate a new one`)
+      }
+      return data, null
+    }
+  }
+  var key = make([]byte, 32)
+  {
+    var _, err = webappRuntimeIo.ReadFull(webappRuntimeRand.Reader, key)
+    if (err != null) {
+      return null, err
+    }
+  }
+  {
+    var err = webappRuntimeOs.MkdirAll(webappRuntimeFilepath.Dir(path), 0o700)
+    if (err != null) {
+      return null, err
+    }
+  }
+  {
+    var err = webappRuntimeOs.WriteFile(path, key, 0o600)
+    if (err != null) {
+      return null, error(`write ${path}`, err)
+    }
+  }
+  return key, null
+}
+
+// webAssetKeyFingerprint identifies the current asset key in the
+// build cache without storing the key itself.
+func webAssetKeyFingerprint(projectPath: string): string {
+  var data, err = webappRuntimeOs.ReadFile(webAssetKeyPath(projectPath)) // #nosec G304 -- fixed path inside the project secret dir
+  if (err != null) {
+    return "none"
+  }
+  var sum = webappRuntimeSha256.Sum256(data)
+  return webappRuntimeHex.EncodeToString(sum[:8])
+}
+
+// webAssetEntry is one row of the encrypted asset manifest.
+interface WebAssetEntry {
+  Blob: string `json:"b"`
+  MIME: string `json:"m"`
+}
+
+// encryptWebAssets writes every file under srcDir into destDir as an
+// AES-256-GCM blob with an opaque name under app-web/, plus an
+// encrypted manifest mapping the original relative path to its blob
+// and MIME type. Plaintext is gzip-compressed before encryption so
+// the package does not grow the way raw ciphertext would. Dotfiles
+// and dev-mode backups are not packaged.
+//
+// Honest limit: the app must decrypt these files to display them, so
+// anyone who runs the app (or reverse-engineers the obfuscated DEX
+// to recover the key) can recover the content. The goal is the same
+// as the signature guard: a decompiled APK must not hand over the
+// HTML/CSS/JS readable at a glance.
+func encryptWebAssets(srcDir: string, destDir: string, key: []byte): error {
+  var blobDir = webappRuntimeFilepath.Join(destDir, encryptedAssetDir)
+  {
+    var err = webappRuntimeOs.MkdirAll(blobDir, 0o755)
+    if (err != null) {
+      return err
+    }
+  }
+  var manifest = map[string]WebAssetEntry{}
+  var files: []string
+  var err = webappRuntimeFilepath.Walk(srcDir, func(path: string, info: webappRuntimeOs.FileInfo, err: error): error{
+      if (err != null) {
+        return err
+      }
+      if (info.Mode()&webappRuntimeOs.ModeSymlink != 0) {
+        webappRuntimeLogger.Warn(`Skipping symlinked web asset ${path}`)
+        return null
+      }
+      if (info.IsDir()) {
+        return null
+      }
+      var name = info.Name()
+      if (webappRuntimeStrings.HasPrefix(name, ".") || webappRuntimeStrings.HasSuffix(name, ".tamk_backup")) {
+        return null
+      }
+      files = append(files, path)
+      return null
+    })
+  if (err != null) {
+    return err
+  }
+  webappRuntimeSort.Strings(files)
+  // Each file seals independently on the io pool; the manifest
+  // is assembled afterwards in sorted order.
+  var entries = make([]WebAssetEntry, len(files))
+  var rels = make([]string, len(files))
+  {
+    var err = parallelFor(len(files), currentBuildLimits().io, func(i: int): error{
+        var rel, err = webappRuntimeFilepath.Rel(srcDir, files[i])
+        if (err != null) {
+          return err
+        }
+        rel = webappRuntimeFilepath.ToSlash(rel)
+        var plain, errNext1 = webappRuntimeOs.ReadFile(files[i]) // #nosec G304 -- path from walking the project's own assets
+        err = errNext1
+        if (err != null) {
+          return err
+        }
+        var blobName = webAssetBlobName(key, rel)
+        var sealed, errNext2 = sealWebAsset(key, plain)
+        err = errNext2
+        if (err != null) {
+          return err
+        }
+        {
+          var err = webappRuntimeOs.WriteFile(webappRuntimeFilepath.Join(blobDir, blobName), sealed, 0o644)
+          if (err != null) {
+            return err
+          }
+        }
+        rels[i] = rel
+        entries[i] = WebAssetEntry{Blob: blobName, MIME: webAssetMIME(rel)}
+        return null
+      })
+    if (err != null) {
+      return err
+    }
+  }
+  for (var i in files) {
+    manifest[rels[i]] = entries[i]
+  }
+  var manifestJSON, errNext2 = webappRuntimeJson.Marshal(manifest)
+  err = errNext2
+  if (err != null) {
+    return err
+  }
+  var sealed, errNext3 = sealWebAsset(key, manifestJSON)
+  err = errNext3
+  if (err != null) {
+    return err
+  }
+  return webappRuntimeOs.WriteFile(webappRuntimeFilepath.Join(blobDir, "manifest.bin"), sealed, 0o644)
+}
+
+// webAssetBlobName derives the opaque packaged name for an asset.
+// Keying the hash keeps the name from revealing which known file it
+// is (index.html hashes differently in every project).
+func webAssetBlobName(key: []byte, rel: string): string {
+  var hasher = webappRuntimeSha256.New()
+  hasher.Write(key)
+  hasher.Write([]byte{0})
+  hasher.Write([]byte(rel))
+  return webappRuntimeHex.EncodeToString(hasher.Sum(null)[:12]) + ".bin"
+}
+
+// sealWebAsset gzip-compresses then AES-256-GCM-encrypts one asset.
+// Layout: 12-byte random IV || ciphertext.
+func sealWebAsset(key: []byte, plain: []byte): ([]byte, error) {
+  var compressed: webappRuntimeBytes.Buffer
+  var gz = webappRuntimeGzip.NewWriter(&compressed)
+  {
+    var _, err = gz.Write(plain)
+    if (err != null) {
+      return null, err
+    }
+  }
+  {
+    var err = gz.Close()
+    if (err != null) {
+      return null, err
+    }
+  }
+  var block, err = webappRuntimeAes.NewCipher(key)
+  if (err != null) {
+    return null, err
+  }
+  var gcm, errNext4 = webappRuntimeCipher.NewGCM(block)
+  err = errNext4
+  if (err != null) {
+    return null, err
+  }
+  var iv = make([]byte, gcm.NonceSize())
+  {
+    var _, err = webappRuntimeIo.ReadFull(webappRuntimeRand.Reader, iv)
+    if (err != null) {
+      return null, err
+    }
+  }
+  return gcm.Seal(iv, iv, compressed.Bytes(), null), null
+}
+
+// openWebAsset reverses sealWebAsset. It exists for tests and for
+// verifying a packaged APK carries no readable web content.
+func openWebAsset(key: []byte, sealed: []byte): ([]byte, error) {
+  var block, err = webappRuntimeAes.NewCipher(key)
+  if (err != null) {
+    return null, err
+  }
+  var gcm, errNext5 = webappRuntimeCipher.NewGCM(block)
+  err = errNext5
+  if (err != null) {
+    return null, err
+  }
+  if (len(sealed) < gcm.NonceSize()) {
+    return null, error(`sealed asset too short`)
+  }
+  var compressed, errNext6 = gcm.Open(null, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], null)
+  err = errNext6
+  if (err != null) {
+    return null, err
+  }
+  var gz, errNext7 = webappRuntimeGzip.NewReader(webappRuntimeBytes.NewReader(compressed))
+  err = errNext7
+  if (err != null) {
+    return null, err
+  }
+  return webappRuntimeIo.ReadAll(gz)
+}
+
+// webAssetMIME maps an asset path to the content type the runtime
+// serves it with. The runtime carries the same table for debug
+// (plain) serving; encrypted serving reads it from the manifest.
+func webAssetMIME(rel: string): string {
+  switch (webappRuntimeStrings.ToLower(webappRuntimeFilepath.Ext(rel))) {
+    case ".html", ".htm": {
+      return "text/html"
+    }
+    case ".css": {
+      return "text/css"
+    }
+    case ".js", ".mjs": {
+      return "text/javascript"
+    }
+    case ".json": {
+      return "application/json"
+    }
+    case ".png": {
+      return "image/png"
+    }
+    case ".jpg", ".jpeg": {
+      return "image/jpeg"
+    }
+    case ".gif": {
+      return "image/gif"
+    }
+    case ".svg": {
+      return "image/svg+xml"
+    }
+    case ".webp": {
+      return "image/webp"
+    }
+    case ".ico": {
+      return "image/x-icon"
+    }
+    case ".woff": {
+      return "font/woff"
+    }
+    case ".woff2": {
+      return "font/woff2"
+    }
+    case ".ttf": {
+      return "font/ttf"
+    }
+    case ".otf": {
+      return "font/otf"
+    }
+    case ".mp3": {
+      return "audio/mpeg"
+    }
+    case ".mp4": {
+      return "video/mp4"
+    }
+    case ".webm": {
+      return "video/webm"
+    }
+    case ".txt": {
+      return "text/plain"
+    }
+    case ".xml": {
+      return "application/xml"
+    }
+    case ".wasm": {
+      return "application/wasm"
+    }
+    default {
+      return "application/octet-stream"
+    }
+  }
+}
+
+// syncManifestConfig makes the merged manifest follow tamk.config
+// for the fields that affect the package: versionName and SDK
+// levels are overwritten from the config on every build, the
+// application label follows the project name when it is a literal,
+// and WebApps gain the <queries> declarations Custom Tab provider
+// discovery needs under package-visibility rules. A package mismatch
+// is an error, not a silent rename: the Kotlin sources still declare
+// the old package, so the app would not launch.
+func syncManifestConfig(root: *ManifestNode, project: *webappRuntimeEntity.Project): error {
+  {
+    var pkg = root.attr("package")
+    if (pkg != "" && pkg != project.PackageName) {
+      return error(`package in tamk.config (${project.PackageName}) does not match AndroidManifest.xml (${pkg}): rename the manifest package and the Kotlin source directories together, or revert tamk.config`)
+    }
+  }
+  if (project.Version != "") {
+    root.setAttr("android:versionName", project.Version)
+  }
+  if (project.MinSDK > 0 || project.TargetSDK > 0) {
+    var sdk = root.child("uses-sdk")
+    if (sdk == null) {
+      sdk = &ManifestNode{Name: "uses-sdk"}
+      root.Children = append([]*ManifestNode{sdk}, root.Children...)
+    }
+    if (project.MinSDK > 0) {
+      sdk.setAttr("android:minSdkVersion", webappRuntimeStrconv.Itoa(project.MinSDK))
+    }
+    if (project.TargetSDK > 0) {
+      sdk.setAttr("android:targetSdkVersion", webappRuntimeStrconv.Itoa(project.TargetSDK))
+    }
+  }
+  {
+    var app = root.child("application")
+    if (app != null) {
+      {
+        var label = app.attr("android:label")
+        if (label != "" && !webappRuntimeStrings.HasPrefix(label, "@") && project.Name != "") {
+          app.setAttr("android:label", project.Name)
+        }
+      }
+    }
+  }
+  if (project.Type == webappRuntimeEntity.ProjectTypeWebApp) {
+    ensureCustomTabQueries(root)
+    {
+      var err = ensureAuthReturnFilter(root, project.AuthReturnURL)
+      if (err != null) {
+        return err
+      }
+    }
+  }
+  return null
+}
+
+// ensureCustomTabQueries adds the <queries> block that lets the app
+// discover a Custom Tabs provider (and a browser fallback) on
+// Android 11+ package-visibility rules.
+func ensureCustomTabQueries(root: *ManifestNode) {
+  for (var child of root.Children) {
+    if (child.Name != "queries") {
+      continue
+    }
+    for (var intent of child.Children) {
+      for (var el of intent.Children) {
+        if (el.Name == "action" && el.attr("android:name") == "android.support.customtabs.action.CustomTabsService") {
+          return
+        }
+      }
+    }
+  }
+  var queries = &ManifestNode{Name: "queries", Children: []*ManifestNode{
+      {Name: "intent", Children: []*ManifestNode{
+          {Name: "action", Attrs: []ManifestAttr{{Name: "android:name", Value: "android.support.customtabs.action.CustomTabsService"}}},
+        }},
+      {Name: "intent", Children: []*ManifestNode{
+          {Name: "action", Attrs: []ManifestAttr{{Name: "android:name", Value: "android.intent.action.VIEW"}}},
+          {Name: "data", Attrs: []ManifestAttr{{Name: "android:scheme", Value: "https"}}},
+        }},
+    }}
+  root.Children = append(root.Children, queries)
+}
+
+// stageResources copies res/ into the scratch directory and syncs
+// the app_name string with the project name from tamk.config, so
+// renaming the project in the config renames the installed app on
+// the next build. The project tree is only read.
+func stageResources(project: *webappRuntimeEntity.Project, projectPath: string, scratch: string): (string, error) {
+  var src = webappRuntimeFilepath.Join(projectPath, "res")
+  var staged = webappRuntimeFilepath.Join(scratch, "res")
+  {
+    var err = webappRuntimeOs.MkdirAll(staged, 0o755)
+    if (err != null) {
+      return "", err
+    }
+  }
+  if (dirExists(src)) {
+    {
+      var err = copyDirTree(src, staged)
+      if (err != null) {
+        return "", error(`stage resources`, err)
+      }
+    }
+  }
+  if (project.Name == "") {
+    return staged, null
+  }
+  var stringsPath = webappRuntimeFilepath.Join(staged, "values", "strings.xml")
+  var data, err = webappRuntimeOs.ReadFile(stringsPath) // #nosec G304 -- staged copy inside the build scratch dir
+  if (err != null) {
+    return staged, null
+  }
+  var re = webappRuntimeRegexp.MustCompile(`(<string name="app_name"[^>]*>)[^<]*(</string>)`)
+  var patched = re.ReplaceAllString(string(data), "${1}"+escapeXMLText(project.Name)+"${2}")
+  if (patched != string(data)) {
+    {
+      var err = webappRuntimeOs.WriteFile(stringsPath, []byte(patched), 0o644)
+      if (err != null) {
+        return "", err
+      }
+    }
+  }
+  return staged, null
+}

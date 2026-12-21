@@ -1,0 +1,21 @@
+package usecase
+
+
+
+
+import apkFinderFilepath from "path/filepath"
+
+// FindAPKInDir searches for APK files in the given directory.
+// It looks for *-release.apk first, then *-dev.apk.
+func FindAPKInDir(projectPath: string): (string, error) {
+  var patterns = []string{"*-release.apk", "*-dev.apk"}
+  for (var p of patterns) {
+    var matches, err = apkFinderFilepath.Glob(apkFinderFilepath.Join(projectPath, p))
+    if (err == null && len(matches) > 0) {
+      return matches[0], null
+    }
+  }
+  return "", error(`APK not found in ${projectPath}`)
+}
+
+export { FindAPKInDir }

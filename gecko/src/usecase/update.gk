@@ -1,0 +1,267 @@
+package usecase
+
+
+
+
+import updateContext from "context"
+import updateSha256 from "crypto/sha256"
+import updateHex from "encoding/hex"
+import updateIo from "io"
+import updateUrl from "net/url"
+import updateOs from "os"
+import updateExec from "os/exec"
+import updatePath from "path"
+import updateFilepath from "path/filepath"
+import updateRuntime from "runtime"
+import updateStrings from "strings"
+import updateTime from "time"
+import updateConfig from "tamk/config"
+import updateEntity from "tamk/entity"
+import updateRepository from "tamk/repository"
+import updateValueobject from "tamk/valueobject"
+import updateLogger from "tamk/logger"
+import updateProgress from "tamk/progress"
+
+interface UpdateUseCase {
+  cfg: *updateConfig.Config
+  updateRepo: *updateRepository.UpdateRepository
+}
+
+func NewUpdateUseCase(cfg: *updateConfig.Config, updateRepo: *updateRepository.UpdateRepository): *UpdateUseCase {
+  return &UpdateUseCase{
+    cfg:        cfg,
+    updateRepo: updateRepo,
+  }
+}
+
+func (uc: *UpdateUseCase) Check(ctx: updateContext.Context): (*updateEntity.UpdateInfo, error) {
+  updateLogger.Info("Checking for updates...")
+  var info, err = uc.updateRepo.CheckForUpdates(ctx, uc.cfg.Version)
+  if (err != null) {
+    return null, error(`update check failed`, err)
+  }
+  if (info != null && !isInstallableUpdate(info)) {
+    // Never offer a downgrade, the same version, or a
+    // prerelease, whatever the source said: a stale cache
+    // entry must not resurrect one the release list would
+    // have filtered out.
+    updateLogger.Debug(`Ignoring non-installable update ${info.CurrentVersion} -> ${info.LatestVersion}`)
+    return null, null
+  }
+  return info, null
+}
+
+// isInstallableUpdate reports whether info is a strictly newer,
+// stable release than the running version.
+func isInstallableUpdate(info: *updateEntity.UpdateInfo): bool {
+  var latest, err = updateValueobject.ParseVersion(updateStrings.TrimPrefix(info.LatestVersion, "v"))
+  if (err != null || latest.Prerelease != "") {
+    return false
+  }
+  var current, errNext1 = updateValueobject.ParseVersion(updateStrings.TrimPrefix(info.CurrentVersion, "v"))
+  err = errNext1
+  if (err != null) {
+    return false
+  }
+  return latest.GreaterThan(current)
+}
+
+func (uc: *UpdateUseCase) ShouldAutoInstall(info: *updateEntity.UpdateInfo): bool {
+  // Only critical (security) updates install without asking. A patch
+  // release is prompted like any other update.
+  return info.Level == updateEntity.UpdateLevelCritical
+}
+
+// ShouldPrompt reports whether an explicit update run asks before
+// installing. Every non-critical level prompts, patch and optional
+// included: the user ran `tamk update`, so silently doing nothing
+// for the most common release kind was the bug. Critical installs
+// without asking (ShouldAutoInstall).
+func (uc: *UpdateUseCase) ShouldPrompt(info: *updateEntity.UpdateInfo): bool {
+  return info != null && !uc.ShouldAutoInstall(info)
+}
+
+func (uc: *UpdateUseCase) PrintUpdateInfo(info: *updateEntity.UpdateInfo) {
+  var levelName = map[updateEntity.UpdateLevel]string{
+    updateEntity.UpdateLevelCritical: "CRITICAL",
+    updateEntity.UpdateLevelMajor:    "MAJOR",
+    updateEntity.UpdateLevelMinor:    "MINOR",
+    updateEntity.UpdateLevelPatch:    "PATCH",
+    updateEntity.UpdateLevelOptional: "OPTIONAL",
+  }
+  updateLogger.Info(`Update available: ${info.CurrentVersion} -> ${info.LatestVersion} (${levelName[info.Level]})`)
+  if (info.ReleaseNotes != "") {
+    updateLogger.Info(`Release notes: ${formatReleaseNotes(info.ReleaseNotes)}`)
+  }
+}
+
+func formatReleaseNotes(notes: string): string {
+  // Strip terminal escape/control sequences: release notes come from
+  // the network and must not drive the user's terminal.
+  var b: updateStrings.Builder
+  for (var r of notes) {
+    if (r == '\n' || r == '\t' || (r >= 0x20 && r != 0x7f)) {
+      b.WriteRune(r)
+    }
+  }
+  notes = b.String()
+  if (len(notes) > 500) {
+    return notes[:500] + "..."
+  }
+  return notes
+}
+
+// Install replaces the running executable with the release binary for
+// this platform, in place. The binary is the whole distribution
+// (templates and catalog are embedded), so an update touches exactly
+// one file: per-user state and overrides under TAMK_HOME are never
+// modified, wherever the executable was installed ($PREFIX/bin,
+// ~/.local/bin, %LocalAppData%\Programs\tamk, /usr/local/bin).
+//
+// The staged binary is verified before it replaces anything: the
+// release checksum file is checked when the release publishes one,
+// and the staged executable must run and report the expected version.
+func (uc: *UpdateUseCase) Install(ctx: updateContext.Context, info: *updateEntity.UpdateInfo): error {
+  if (info == null) {
+    return error(`no update info provided`)
+  }
+  if (info.DownloadURL == "") {
+    return error(`release ${info.LatestVersion} publishes no binary for ${updateRuntime.GOOS}/${updateRuntime.GOARCH}; install manually from https://github.com/TheKingDevs/tamk/releases`)
+  }
+  var exe, err = updateOs.Executable()
+  if (err != null) {
+    return error(`cannot locate the running executable`, err)
+  }
+  // Replace the real file behind a symlink, keeping the link (and
+  // therefore the PATH entry) intact.
+  {
+    var resolved, err = updateFilepath.EvalSymlinks(exe)
+    if (err == null) {
+      exe = resolved
+    }
+  }
+  var staging = updateFilepath.Join(updateFilepath.Dir(exe), ".tamk-update-new"+updateFilepath.Ext(exe))
+  defer updateOs.Remove(staging)
+  var downloadURL = info.DownloadURL
+  err = updateProgress.RunBytes(updateOs.Stderr, `Downloading update ${info.CurrentVersion} to ${info.LatestVersion}`, func(report: func(written: int64, total: int64)): error{
+      return uc.updateRepo.DownloadUpdate(ctx, downloadURL, staging, report)
+    })
+  if (err != null) {
+    return error(`update download failed`, err)
+  }
+  {
+    var err = uc.verifyChecksum(ctx, info, staging)
+    if (err != null) {
+      return err
+    }
+  }
+  {
+    var err = verifyStagedVersion(ctx, staging, info.LatestVersion)
+    if (err != null) {
+      return err
+    }
+  }
+  {
+    var err = swapExecutable(staging, exe)
+    if (err != null) {
+      return error(`failed to replace ${exe} (is its directory writable?)`, err)
+    }
+  }
+  updateLogger.Success(`Updated ${exe} to v${updateStrings.TrimPrefix(info.LatestVersion, "v")}; state and overrides in ${uc.cfg.TAMKHome} were not touched`)
+  return null
+}
+
+func (uc: *UpdateUseCase) verifyChecksum(ctx: updateContext.Context, info: *updateEntity.UpdateInfo, staging: string): error {
+  if (info.ChecksumURL == "") {
+    updateLogger.Warn("This release has no checksum file; relying on the secure connection and the version check")
+    return null
+  }
+  var sums, err = uc.updateRepo.FetchText(ctx, info.ChecksumURL)
+  if (err != null) {
+    return error(`failed to fetch release checksums`, err)
+  }
+  var u, errNext2 = updateUrl.Parse(info.DownloadURL)
+  err = errNext2
+  if (err != null) {
+    return error(`invalid download URL ${quote(info.DownloadURL)}`, err)
+  }
+  var asset = updatePath.Base(u.Path)
+  var want = ""
+  for (var line of updateStrings.Split(sums, "\n")) {
+    var fields = updateStrings.Fields(line)
+    if (len(fields) == 2 && updateStrings.TrimPrefix(fields[1], "*") == asset) {
+      want = updateStrings.ToLower(fields[0])
+      break
+    }
+  }
+  if (want == "") {
+    return error(`release checksums do not list ${asset}; refusing to install`)
+  }
+  var f, errNext3 = updateOs.Open(staging) // #nosec G304 -- staging is the update file this process just downloaded next to the executable
+  err = errNext3
+  if (err != null) {
+    return err
+  }
+  defer f.Close()
+  var h = updateSha256.New()
+  {
+    var _, err = updateIo.Copy(h, f)
+    if (err != null) {
+      return err
+    }
+  }
+  {
+    var got = updateHex.EncodeToString(h.Sum(null))
+    if (got != want) {
+      return error(`checksum mismatch for ${asset}: got ${got}, want ${want}; refusing to install`)
+    }
+  }
+  return null
+}
+
+// verifyStagedVersion runs the staged binary before it replaces the
+// working one, so a truncated or wrong-platform download is caught
+// while the old binary is still in place.
+func verifyStagedVersion(ctx: updateContext.Context, staging: string, latestVersion: string): error {
+  var ctxNext4, cancel = updateContext.WithTimeout(ctx, 30*updateTime.Second)
+  ctx = ctxNext4
+  defer cancel()
+  var out, err = updateExec.CommandContext(ctx, staging, "version").CombinedOutput()
+  if (err != null) {
+    return error(`downloaded binary does not run (${updateStrings.TrimSpace(string(out))})`, err)
+  }
+  var want = "v" + updateStrings.TrimPrefix(latestVersion, "v")
+  if (!updateStrings.Contains(string(out), want)) {
+    return error(`downloaded binary reports ${quote(updateStrings.TrimSpace(string(out)))}, want version ${want}; refusing to install`)
+  }
+  return null
+}
+
+// swapExecutable atomically replaces exe with the staged binary. On
+// Windows a running executable cannot be overwritten, so it is first
+// renamed aside (and restored if the swap fails); the leftover .old
+// file is removed on a best-effort basis.
+func swapExecutable(staging: string, exe: string): error {
+  if (updateRuntime.GOOS != "windows") {
+    return updateOs.Rename(staging, exe)
+  }
+  var old = exe + ".old"
+  _ = updateOs.Remove(old)
+  {
+    var err = updateOs.Rename(exe, old)
+    if (err != null) {
+      return err
+    }
+  }
+  {
+    var err = updateOs.Rename(staging, exe)
+    if (err != null) {
+      _ = updateOs.Rename(old, exe) // roll back to the working binary
+      return err
+    }
+  }
+  _ = updateOs.Remove(old)
+  return null
+}
+
+export { NewUpdateUseCase, Check, ShouldAutoInstall, ShouldPrompt, PrintUpdateInfo, Install, UpdateUseCase }

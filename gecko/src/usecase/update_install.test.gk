@@ -1,0 +1,208 @@
+package usecase
+
+
+
+
+import updateInstallTestContext from "context"
+import updateInstallTestSha256 from "crypto/sha256"
+import updateInstallTestHex from "encoding/hex"
+import updateInstallTestOs from "os"
+import updateInstallTestFilepath from "path/filepath"
+import updateInstallTestRuntime from "runtime"
+import updateInstallTestStrings from "strings"
+import updateInstallTestConfig from "tamk/config"
+import updateInstallTestEntity from "tamk/entity"
+import updateInstallTestUpdaterepo from "tamk/updaterepo"
+import { UpdateRepository as UpdateContract } from "tamk/repository"
+
+func TestUpdateUseCase_Install_NilInfo() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = updateInstallTestConfig.New()
+  var uc = NewUpdateUseCase(cfg, updateInstallTestUpdaterepo.UpdateRepositoryAsContract())
+  var err = uc.Install(updateInstallTestContext.Background(), null)
+  if (err == null || err.Error() != "no update info provided") {
+    t.Errorf("Install(nil) error = %v, want \"no update info provided\"", err)
+  }
+}
+
+// A release without a binary for this platform is an error, never a
+// fallback to another platform's asset or a source checkout.
+func TestUpdateUseCase_Install_NoAssetForPlatform() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = updateInstallTestConfig.New()
+  var uc = NewUpdateUseCase(cfg, updateInstallTestUpdaterepo.UpdateRepositoryAsContract())
+  var err = uc.Install(updateInstallTestContext.Background(), &updateInstallTestEntity.UpdateInfo{LatestVersion: "9.9.9"})
+  if (err == null || !updateInstallTestStrings.Contains(err.Error(), updateInstallTestRuntime.GOOS+"/"+updateInstallTestRuntime.GOARCH)) {
+    t.Errorf("Install without asset error = %v, want platform named", err)
+  }
+}
+
+class FakeUpdateRepo extends UpdateContract {
+  download: func(ctx: updateInstallTestContext.Context, url: string, dest: string): error
+  fetch: func(ctx: updateInstallTestContext.Context, url: string): (string, error)
+
+  constructor(download: func(ctx: updateInstallTestContext.Context, url: string, dest: string): error, fetch: func(ctx: updateInstallTestContext.Context, url: string): (string, error)) {
+    super()
+    this.download = download
+    this.fetch = fetch
+  }
+
+  CheckForUpdates(ctx: updateInstallTestContext.Context, current: string): (*updateInstallTestEntity.UpdateInfo, error) {
+    return null, null
+  }
+
+  DetectUpdateLevel(latest: string, current: string, notes: string): updateInstallTestEntity.UpdateLevel {
+    return updateInstallTestEntity.UpdateLevelOptional
+  }
+
+  DownloadUpdate(ctx: updateInstallTestContext.Context, url: string, dest: string, onProgress: func(written: int64, total: int64)): error {
+    return this.download(ctx, url, dest)
+  }
+
+  FetchText(ctx: updateInstallTestContext.Context, url: string): (string, error) {
+    return this.fetch(ctx, url)
+  }
+}
+
+// The checksum gate: a staged binary whose hash is not the published
+// one is refused before it can replace the working executable.
+func TestVerifyChecksum() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = updateInstallTestConfig.New()
+  var staging = updateInstallTestFilepath.Join(t.TempDir(), "tamk-new")
+  var content = []byte("fake binary")
+  {
+    var err = updateInstallTestOs.WriteFile(staging, content, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var sum = updateInstallTestSha256.Sum256(content)
+  var asset = "tamk-" + updateInstallTestRuntime.GOOS + "-" + updateInstallTestRuntime.GOARCH
+  var info = &updateInstallTestEntity.UpdateInfo{
+    DownloadURL: "https://github.com/TheKingDevs/tamk/releases/download/v9.9.9/" + asset,
+    ChecksumURL: "https://github.com/TheKingDevs/tamk/releases/download/v9.9.9/SHA256SUMS.txt",
+  }
+  var good = NewUpdateUseCase(cfg, new FakeUpdateRepo(null, func(ctx: updateInstallTestContext.Context, url: string): (string, error) {
+        return `${updateInstallTestHex.EncodeToString(sum[:])}  ${asset}
+`, null
+      }))
+  {
+    var err = good.verifyChecksum(updateInstallTestContext.Background(), info, staging)
+    if (err != null) {
+      t.Errorf("matching checksum rejected: %v", err)
+    }
+  }
+  var bad = NewUpdateUseCase(cfg, new FakeUpdateRepo(null, func(ctx: updateInstallTestContext.Context, url: string): (string, error) {
+        return `${updateInstallTestStrings.Repeat("0", 64)}  ${asset}
+`, null
+      }))
+  {
+    var err = bad.verifyChecksum(updateInstallTestContext.Background(), info, staging)
+    if (err == null) {
+      t.Error("mismatched checksum accepted")
+    }
+  }
+  var missing = NewUpdateUseCase(cfg, new FakeUpdateRepo(null, func(ctx: updateInstallTestContext.Context, url: string): (string, error) {
+        return `${updateInstallTestHex.EncodeToString(sum[:])}  other-asset
+`, null
+      }))
+  {
+    var err = missing.verifyChecksum(updateInstallTestContext.Background(), info, staging)
+    if (err == null) {
+      t.Error("checksum file without this asset accepted")
+    }
+  }
+}
+
+func TestSwapExecutable() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var exe = updateInstallTestFilepath.Join(dir, "tamk")
+  var staging = updateInstallTestFilepath.Join(dir, ".tamk-update-new")
+  {
+    var err = updateInstallTestOs.WriteFile(exe, []byte("old"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = updateInstallTestOs.WriteFile(staging, []byte("new"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = swapExecutable(staging, exe)
+    if (err != null) {
+      t.Fatalf("swapExecutable: %v", err)
+    }
+  }
+  var data, err = updateInstallTestOs.ReadFile(exe)
+  if (err != null || string(data) != "new") {
+    t.Errorf("executable after swap = %q, %v; want new", data, err)
+  }
+}
+
+class StubCheckRepo extends UpdateContract {
+  info: *updateInstallTestEntity.UpdateInfo
+
+  constructor(info: *updateInstallTestEntity.UpdateInfo) {
+    super()
+    this.info = info
+  }
+
+  CheckForUpdates(ctx: updateInstallTestContext.Context, current: string): (*updateInstallTestEntity.UpdateInfo, error) {
+    return this.info, null
+  }
+
+  DetectUpdateLevel(latest: string, current: string, notes: string): updateInstallTestEntity.UpdateLevel {
+    return updateInstallTestEntity.UpdateLevelPatch
+  }
+
+  DownloadUpdate(ctx: updateInstallTestContext.Context, url: string, dest: string, onProgress: func(written: int64, total: int64)): error {
+    return null
+  }
+
+  FetchText(ctx: updateInstallTestContext.Context, url: string): (string, error) {
+    return "", null
+  }
+
+  GetCachePath(): string {
+    return ""
+  }
+
+  ClearCache(): error {
+    return null
+  }
+}
+
+// Check never surfaces a downgrade, the same version, or a
+// prerelease, even when the source (a stale cache) offers one.
+func TestUpdateCheckFiltersDowngradeAndPrerelease() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = updateInstallTestConfig.New()
+  for (var latest of []string{"0.9.0", cfg.Version, "9.9.9-beta.1", "not-a-version"}) {
+    var uc = NewUpdateUseCase(cfg, new StubCheckRepo(&updateInstallTestEntity.UpdateInfo{
+          CurrentVersion: cfg.Version, LatestVersion: latest, Level: updateInstallTestEntity.UpdateLevelPatch,
+        }))
+    var info, err = uc.Check(updateInstallTestContext.Background())
+    if (err != null || info != null) {
+      t.Errorf("Check with latest %q = %v, %v; want no update", latest, info, err)
+    }
+  }
+  var uc = NewUpdateUseCase(cfg, new StubCheckRepo(&updateInstallTestEntity.UpdateInfo{
+        CurrentVersion: cfg.Version, LatestVersion: "9.9.9", Level: updateInstallTestEntity.UpdateLevelPatch,
+      }))
+  {
+    var info, err = uc.Check(updateInstallTestContext.Background())
+    if (err != null || info == null) {
+      t.Errorf("Check with newer stable = %v, %v; want the update", info, err)
+    }
+  }
+}

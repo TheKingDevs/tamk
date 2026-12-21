@@ -1,0 +1,237 @@
+package usecase
+
+
+
+
+import toolVersionsTestContext from "context"
+import toolVersionsTestSha256 from "crypto/sha256"
+import toolVersionsTestHex from "encoding/hex"
+import toolVersionsTestJson from "encoding/json"
+import toolVersionsTestOs from "os"
+import toolVersionsTestFilepath from "path/filepath"
+import toolVersionsTestStrings from "strings"
+import toolVersionsTestConfig from "tamk/config"
+import toolVersionsTestLogger from "tamk/logger"
+
+// AnonShapeAac13c is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeAac13c { tool: string
+  want: string
+}
+
+func TestToolOrigin() {
+  var t = newTestT()
+  defer t.finish()
+  var toolsDir = "/home/user/.tamk/tools/linux"
+  var home = "/home/user/.tamk"
+  var cases = []AnonShapeAac13c{
+    {"/usr/bin/aapt2", "PATH"},
+    {toolVersionsTestFilepath.Join(toolsDir, "build-tools", "aapt2"), "managed"},
+    {"/usr/lib/jvm/bin/java -cp " + toolVersionsTestFilepath.Join(toolsDir, "build-tools", "lib", "d8.jar") + " com.android.tools.r8.R8", "managed"},
+    {"/usr/lib/jvm/bin/java -cp /opt/sdk/lib/d8.jar com.android.tools.r8.R8", "PATH"},
+    {"/usr/lib/jvm/bin/java -jar " + toolVersionsTestFilepath.Join(home, "tools", "bundletool.jar"), "managed"},
+  }
+  for (var tc of cases) {
+    {
+      var got = toolOrigin(tc.tool, toolsDir, home)
+      if (got != tc.want) {
+        t.Errorf("toolOrigin(%q) = %q, want %q", tc.tool, got, tc.want)
+      }
+    }
+  }
+}
+
+func TestApksignerArgvTiered() {
+  var t = newTestT()
+  defer t.finish()
+  var jar = apksignerArgv("/opt/jdk/bin/java -jar /opt/sdk/lib/apksigner.jar")
+  var joined = toolVersionsTestStrings.Join(jar, " ")
+  if (!toolVersionsTestStrings.Contains(joined, "-XX:TieredStopAtLevel=1 -jar /opt/sdk/lib/apksigner.jar")) {
+    t.Errorf("apksigner jar argv = %q, want tiered flag before -jar", joined)
+  }
+  var native = apksignerArgv("/opt/sdk/apksigner")
+  if (len(native) != 1 || native[0] != "/opt/sdk/apksigner") {
+    t.Errorf("apksigner native argv = %q, want unchanged", native)
+  }
+  // R8/D8 keep the full JIT: toolArgv must not carry the flag.
+  if (toolVersionsTestStrings.Contains(toolVersionsTestStrings.Join(toolArgv("/opt/jdk/bin/java -cp /opt/sdk/lib/d8.jar com.android.tools.r8.R8"), " "), "TieredStopAtLevel")) {
+    t.Error("toolArgv gained the apksigner tiered flag")
+  }
+}
+
+func TestFinalizeR8Metadata() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var dexDir = toolVersionsTestFilepath.Join(dir, "dex")
+  {
+    var err = toolVersionsTestOs.MkdirAll(dexDir, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var dex = []byte("dex-bytes-after-strip")
+  {
+    var err = toolVersionsTestOs.WriteFile(toolVersionsTestFilepath.Join(dexDir, "classes.dex"), dex, 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var metadataPath = toolVersionsTestFilepath.Join(dir, "r8.json")
+  var raw = `{"options":{"isObfuscationEnabled":true},"dexFiles":[{"checksum":"stale","startup":false}],"stats":{"noObfuscationPercentage":12.5,"noOptimizationPercentage":20.0,"noShrinkingPercentage":30.0},"version":"9.2.4-dev"}`
+  {
+    var err = toolVersionsTestOs.WriteFile(metadataPath, []byte(raw), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = finalizeR8Metadata(metadataPath, dexDir)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var data, err = toolVersionsTestOs.ReadFile(metadataPath)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var metadata: map[string]any
+  {
+    var err = toolVersionsTestJson.Unmarshal(data, &metadata)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var sum = toolVersionsTestSha256.Sum256(dex)
+  var entries = metadata["dexFiles"].([]any)
+  {
+    var got = entries[0].(map[string]any)["checksum"]
+    if (got != toolVersionsTestHex.EncodeToString(sum[:])) {
+      t.Errorf("dex checksum = %v, want sha256 of the shipped DEX", got)
+    }
+  }
+  var stats = metadata["stats"].(map[string]any)
+  if (stats["noObfuscationPercentage"] != 12.5) {
+    t.Errorf("stats changed: %v", stats)
+  }
+  // Malformed stats are rejected, never embedded.
+  {
+    var err = toolVersionsTestOs.WriteFile(metadataPath, []byte(`{"stats":{"noObfuscationPercentage":12.5}}`), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = finalizeR8Metadata(metadataPath, dexDir)
+    if (err == null) {
+      t.Error("metadata without all percentages accepted")
+    }
+  }
+}
+
+// Tool names and versions are verbose-only detail: the normal build
+// log must not carry the tools line, and -V/--verbose must.
+func TestToolVersionsOnlyInVerboseLog() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var uc = &BuildProjectUseCase{cfg: &toolVersionsTestConfig.Config{ToolsDir: dir, TAMKHome: dir}}
+  var resolved = BuildTools{
+    aapt2:     toolVersionsTestFilepath.Join(dir, "aapt2"),
+    kotlinc:   toolVersionsTestFilepath.Join(dir, "kotlinc"),
+    r8:        toolVersionsTestFilepath.Join(dir, "r8"),
+    apksigner: toolVersionsTestFilepath.Join(dir, "apksigner"),
+    zipalign:  toolVersionsTestFilepath.Join(dir, "zipalign"),
+  }
+  defer toolVersionsTestLogger.Init(false)
+  var normal = captureLog(t, false)
+  uc.logToolVersions(toolVersionsTestContext.Background(), resolved, false, toolVersionsTestFilepath.Join(dir, "probe.json"))
+  if (toolVersionsTestStrings.Contains(normal.String(), "Tools:") || bannedLogTerms.MatchString(normal.String())) {
+    t.Errorf("normal log carries tool detail: %q", normal.String())
+  }
+  var verbose = captureLog(t, true)
+  uc.logToolVersions(toolVersionsTestContext.Background(), resolved, false, toolVersionsTestFilepath.Join(dir, "probe.json"))
+  if (!toolVersionsTestStrings.Contains(verbose.String(), "Tools:") ||
+  !toolVersionsTestStrings.Contains(verbose.String(), "kotlinc")) {
+    t.Errorf("verbose log missing tool detail: %q", verbose.String())
+  }
+}
+
+// A tool older than the supported minimum warns once in plain
+// language in the normal log (no tool names), with the detail
+// behind --verbose.
+func TestOutdatedToolWarnsCleanly() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var kotlinc = toolVersionsTestFilepath.Join(dir, "kotlinc")
+  var script = "#!/bin/sh\necho 'kotlinc-jvm 2.4.0 (JRE 21)' >&2\n"
+  {
+    var err = toolVersionsTestOs.WriteFile(kotlinc, []byte(script), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var uc = &BuildProjectUseCase{cfg: &toolVersionsTestConfig.Config{ToolsDir: dir, TAMKHome: dir}}
+  var resolved = BuildTools{
+    aapt2:     toolVersionsTestFilepath.Join(dir, "aapt2"),
+    kotlinc:   kotlinc,
+    r8:        toolVersionsTestFilepath.Join(dir, "r8"),
+    apksigner: toolVersionsTestFilepath.Join(dir, "apksigner"),
+    zipalign:  toolVersionsTestFilepath.Join(dir, "zipalign"),
+  }
+  defer toolVersionsTestLogger.Init(false)
+  var normal = captureLog(t, false)
+  uc.logToolVersions(toolVersionsTestContext.Background(), resolved, false, toolVersionsTestFilepath.Join(dir, "probe.json"))
+  if (!toolVersionsTestStrings.Contains(normal.String(), "older than tamk supports") ||
+  !toolVersionsTestStrings.Contains(normal.String(), "tamk setup")) {
+    t.Errorf("normal log missing the clean outdated warning: %q", normal.String())
+  }
+  if (bannedLogTerms.MatchString(normal.String())) {
+    t.Errorf("normal log names the outdated tool: %q", normal.String())
+  }
+  var verbose = captureLog(t, true)
+  uc.logToolVersions(toolVersionsTestContext.Background(), resolved, false, toolVersionsTestFilepath.Join(dir, "probe.json"))
+  if (!toolVersionsTestStrings.Contains(verbose.String(), "Outdated tools: kotlinc 2.4.0")) {
+    t.Errorf("verbose log missing outdated detail: %q", verbose.String())
+  }
+}
+
+// A managed copy that reports no version is present but does not
+// run: the build warns once in plain language and points at
+// setup. A PATH zipalign reporting unknown is benign (no version
+// flag, no source.properties in its package) and stays silent.
+func TestManagedUnknownVersionWarnsCleanly() {
+  var t = newTestT()
+  defer t.finish()
+  defer toolVersionsTestLogger.Init(false)
+  var entries = []ToolVersionEntry{
+    {label: "kotlinc", tool: "/tools/kotlinc/bin/kotlinc"},
+    {label: "zipalign", tool: "/usr/bin/zipalign"},
+  }
+  var normal = captureLog(t, false)
+  warnToolVersions(entries, []string{"unknown", "unknown"}, []string{"managed", "PATH"})
+  if (!toolVersionsTestStrings.Contains(normal.String(), "does not run on this device") ||
+  !toolVersionsTestStrings.Contains(normal.String(), "tamk setup")) {
+    t.Errorf("normal log missing the clean not-running warning: %q", normal.String())
+  }
+  if (bannedLogTerms.MatchString(normal.String())) {
+    t.Errorf("normal log names the broken tool: %q", normal.String())
+  }
+  var verbose = captureLog(t, true)
+  warnToolVersions(entries, []string{"unknown", "unknown"}, []string{"managed", "PATH"})
+  if (!toolVersionsTestStrings.Contains(verbose.String(), "Managed tools not reporting a version: kotlinc")) {
+    t.Errorf("verbose log missing the broken tool detail: %q", verbose.String())
+  }
+  if (toolVersionsTestStrings.Contains(verbose.String(), "zipalign")) {
+    t.Errorf("PATH zipalign unknown was reported: %q", verbose.String())
+  }
+  // PATH zipalign alone: complete silence in the normal log.
+  var silent = captureLog(t, false)
+  warnToolVersions(
+    []ToolVersionEntry{{label: "zipalign", tool: "/usr/bin/zipalign"}},
+    []string{"unknown"}, []string{"PATH"})
+  if (silent.Len() != 0) {
+    t.Errorf("PATH zipalign unknown warned: %q", silent.String())
+  }
+}

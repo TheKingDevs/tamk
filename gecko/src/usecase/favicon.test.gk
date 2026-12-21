@@ -1,0 +1,181 @@
+package usecase
+
+
+
+
+import faviconTestContext from "context"
+import faviconTestColor from "image/color"
+import faviconTestHttp from "net/http"
+import faviconTestHttptest from "net/http/httptest"
+import faviconTestUrl from "net/url"
+import faviconTestStrings from "strings"
+
+// AnonShape0cdee1 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape0cdee1 {
+  floor: string
+  targetValue: string
+  ok: bool
+
+}
+
+// A faithful site fixture: HTML declaring small icons and a manifest,
+// the manifest declaring the large one, and a /favicon.ico fallback.
+// The fetcher must return the largest usable icon (the manifest's).
+func TestFetchSiteIconPicksLargestDeclared() {
+  var t = newTestT()
+  defer t.finish()
+  var mux = faviconTestHttp.NewServeMux()
+  mux.HandleFunc("/", func(w: faviconTestHttp.ResponseWriter, r: *faviconTestHttp.Request) {
+      w.Header().Set("Content-Type", "text/html")
+      print(w, `<!doctype html><html><head>
+			<link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png">
+			<link rel="apple-touch-icon" sizes="180x180" href="/apple.png">
+			<link rel="manifest" href="/manifest.webmanifest">
+			<link rel="mask-icon" href="/mask.svg" color="#000000">
+		</head><body>site</body></html>`)
+    })
+  mux.HandleFunc("/manifest.webmanifest", func(w: faviconTestHttp.ResponseWriter, r: *faviconTestHttp.Request) {
+      w.Header().Set("Content-Type", "application/manifest+json")
+      print(w, `{"icons":[
+			{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},
+			{"src":"/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"},
+			{"src":"/icon-mono.png","sizes":"512x512","type":"image/png","purpose":"monochrome"}
+		]}`)
+    })
+  for (var path, size of map[string]int{
+    "/icon-32.png": 32, "/apple.png": 180,
+    "/icon-192.png": 192, "/icon-512.png": 512, "/icon-mono.png": 512,
+  }) {
+    var data = pngBytes(t, solidIcon(size, faviconTestColor.RGBA{30, 120, 200, 255}))
+    mux.HandleFunc(path, func(w: faviconTestHttp.ResponseWriter, r: *faviconTestHttp.Request) {
+        w.Header().Set("Content-Type", "image/png")
+        _, _ = w.Write(data)
+      })
+  }
+  var ico = icoWithPNGEntry(t, pngBytes(t, solidIcon(64, faviconTestColor.RGBA{0, 0, 0, 255})), 64)
+  mux.HandleFunc("/favicon.ico", func(w: faviconTestHttp.ResponseWriter, r: *faviconTestHttp.Request) {
+      _, _ = w.Write(ico)
+    })
+  var server = faviconTestHttptest.NewServer(mux)
+  defer server.Close()
+  var fetcher = &SiteIconFetcher{AllowPrivateHosts: true}
+  var img, source, err = fetcher.fetch(faviconTestContext.Background(), server.URL+"/")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  {
+    var got = img.Bounds().Dx()
+    if (got != 512) {
+      t.Errorf("icon edge = %d, want 512 (manifest icon)", got)
+    }
+  }
+  if (!faviconTestStrings.HasSuffix(source, "/icon-512.png")) {
+    t.Errorf("source = %s, want the manifest 512 icon", source)
+  }
+}
+
+// A site with no usable icon is an error the caller turns into a
+// default-artwork fallback; creation itself never breaks.
+func TestFetchSiteIconNoIconFails() {
+  var t = newTestT()
+  defer t.finish()
+  var server = faviconTestHttptest.NewServer(faviconTestHttp.HandlerFunc(func(w: faviconTestHttp.ResponseWriter, r: *faviconTestHttp.Request) {
+        if (r.URL.Path == "/") {
+          print(w, "<html><head><title>no icons</title></head></html>")
+          return
+        }
+        faviconTestHttp.NotFound(w, r)
+      }))
+  defer server.Close()
+  var fetcher = &SiteIconFetcher{AllowPrivateHosts: true}
+  {
+    var _, _, err = fetcher.fetch(faviconTestContext.Background(), server.URL+"/")
+    if (err == null) {
+      t.Error("site without icons succeeded, want error for fallback")
+    }
+  }
+}
+
+// An SVG-only site falls back too: SVG is never rasterized.
+func TestFetchSiteIconSVGOnlyFails() {
+  var t = newTestT()
+  defer t.finish()
+  var mux = faviconTestHttp.NewServeMux()
+  mux.HandleFunc("/", func(w: faviconTestHttp.ResponseWriter, r: *faviconTestHttp.Request) {
+      print(w, `<html><head><link rel="icon" type="image/svg+xml" href="/icon.svg"></head></html>`)
+    })
+  mux.HandleFunc("/icon.svg", func(w: faviconTestHttp.ResponseWriter, r: *faviconTestHttp.Request) {
+      print(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"></svg>`)
+    })
+  var server = faviconTestHttptest.NewServer(mux)
+  defer server.Close()
+  var fetcher = &SiteIconFetcher{AllowPrivateHosts: true}
+  {
+    var _, _, err = fetcher.fetch(faviconTestContext.Background(), server.URL+"/")
+    if (err == null) {
+      t.Error("SVG-only site succeeded, want error for fallback")
+    }
+  }
+}
+
+// The production fetcher refuses loopback/private targets (SSRF
+// guard), even when the project URL itself points at one.
+func TestFetchSiteIconRefusesPrivateAddress() {
+  var t = newTestT()
+  defer t.finish()
+  var server = faviconTestHttptest.NewServer(faviconTestHttp.HandlerFunc(func(w: faviconTestHttp.ResponseWriter, r: *faviconTestHttp.Request) {
+        print(w, "<html></html>")
+      }))
+  defer server.Close()
+  {
+    var _, _, err = FetchSiteIcon(faviconTestContext.Background(), server.URL+"/")
+    if (err == null) {
+      t.Error("loopback site icon fetched, want SSRF refusal")
+    }
+  }
+}
+
+// The scheme floor: https never downgrades to http, http may upgrade.
+func TestCheckSchemeFloor() {
+  var t = newTestT()
+  defer t.finish()
+  for (var tc of []AnonShape0cdee1{
+    {"https", "https://example.com/icon.png", true},
+    {"https", "http://example.com/icon.png", false},
+    {"http", "https://example.com/icon.png", true},
+    {"http", "http://example.com/icon.png", true},
+    {"https", "file:///etc/passwd", false},
+    {"http", "ftp://example.com/icon.png", false},
+  }) {
+    var target, err = faviconTestUrl.Parse(tc.targetValue)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    {
+      var err = checkSchemeFloor(tc.floor, target)
+      if ((err == null) != tc.ok) {
+        t.Errorf("floor %s target %s: err=%v, want ok=%v", tc.floor, tc.targetValue, err, tc.ok)
+      }
+    }
+  }
+}
+
+func TestParseIconSizes() {
+  var t = newTestT()
+  defer t.finish()
+  for (var sizes, want of map[string]int{
+    "16x16 32x32 48x48": 48,
+    "192x192":           192,
+    "any":               0,
+    "":                  0,
+    "512x512":           512,
+  }) {
+    {
+      var got = parseIconSizes(sizes)
+      if (got != want) {
+        t.Errorf("parseIconSizes(%q) = %d, want %d", sizes, got, want)
+      }
+    }
+  }
+}

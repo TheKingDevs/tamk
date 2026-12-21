@@ -1,0 +1,94 @@
+package usecase
+
+
+
+
+import runTestContext from "context"
+import runTestOs from "os"
+import runTestFilepath from "path/filepath"
+import runTestStrings from "strings"
+import runTestConfig from "tamk/config"
+import runTestTools from "tamk/tools"
+
+// `tamk run` promises Kotlin and Java. A lone .java file used to go
+// to kotlinc, which only accepts Java sources alongside Kotlin and
+// failed with javac's "no source files".
+func TestRunJavaFile() {
+  var t = newTestT()
+  defer t.finish()
+  if (findJavac() == "") {
+    t.Skip("no JDK on this machine")
+  }
+  var dir = t.TempDir()
+  var src = "public class Hi { public static void main(String[] args) { System.out.println(\"hello-java\"); } }\n"
+  {
+    var err = runTestOs.WriteFile(runTestFilepath.Join(dir, "Hi.java"), []byte(src), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var cfg = runTestConfig.New()
+  var uc = NewRunUseCase(runTestTools.New(runTestTools.ConfigFor(cfg)))
+  var out, err = uc.Execute(runTestContext.Background(), RunInput{ProjectPath: dir, FileName: "Hi.java"})
+  if (err != null) {
+    t.Fatalf("run Hi.java: %v", err)
+  }
+  if (out.ExitCode != 0) {
+    t.Errorf("exit code = %d, want 0", out.ExitCode)
+  }
+}
+
+func TestRunUnsupportedAndMissing() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  {
+    var err = runTestOs.WriteFile(runTestFilepath.Join(dir, "notes.txt"), []byte("x"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var cfg = runTestConfig.New()
+  var uc = NewRunUseCase(runTestTools.New(runTestTools.ConfigFor(cfg)))
+  {
+    var _, err = uc.Execute(runTestContext.Background(), RunInput{ProjectPath: dir, FileName: "notes.txt"})
+    if (err == null ||
+    !runTestStrings.Contains(err.Error(), "unsupported file type")) {
+      t.Errorf("run notes.txt error = %v, want unsupported file type", err)
+    }
+  }
+  {
+    var _, err = uc.Execute(runTestContext.Background(), RunInput{ProjectPath: dir, FileName: "Missing.kt"})
+    if (err == null ||
+    !runTestStrings.Contains(err.Error(), "file not found")) {
+      t.Errorf("run Missing.kt error = %v, want file not found", err)
+    }
+  }
+  {
+    var _, err = uc.Execute(runTestContext.Background(), RunInput{ProjectPath: dir, FileName: "../escape.kt"})
+    if (err == null ||
+    !runTestStrings.Contains(err.Error(), "inside the project")) {
+      t.Errorf("run ../escape.kt error = %v, want containment error", err)
+    }
+  }
+}
+
+// Piped `tamk libs list` output must stay plain: no ANSI escapes in
+// captured output.
+func TestPaintLibPlainWhenNotTerminal() {
+  var t = newTestT()
+  defer t.finish()
+  {
+    var got = paintLib("\033[36m", "gson")
+    if (runTestStrings.Contains(got, "\033") && !runTestStrings.Contains(got, "gson")) {
+      t.Errorf("paintLib = %q", got)
+    }
+    // In the test process stdout is not a terminal, so no escapes.
+  }
+  {
+    var got = paintLib("\033[36m", "gson")
+    if (got != "gson") {
+      t.Errorf("paintLib non-terminal = %q, want plain gson", got)
+    }
+  }
+}

@@ -1,0 +1,198 @@
+package usecase
+
+
+
+
+import projectBuildTestContext from "context"
+import projectBuildTestOs from "os"
+import projectBuildTestExec from "os/exec"
+import projectBuildTestFilepath from "path/filepath"
+import projectBuildTestEntity from "tamk/entity"
+import projectBuildTestTools from "tamk/tools"
+
+// AnonShape13d7d9 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape13d7d9 {
+  nameValue: string
+  currentProject: *projectBuildTestEntity.Project
+  env: string
+  want: string
+
+}
+
+func TestApkFilename() {
+  var t = newTestT()
+  defer t.finish()
+  var tests = []AnonShape13d7d9{
+    {
+      nameValue: "release build",
+      currentProject: &projectBuildTestEntity.Project{
+        Name:    "My App",
+        Version: "1.0.0",
+      },
+      env:  "release",
+      want: "my-app-1.0.0-release.apk",
+    },
+    {
+      nameValue: "dev build",
+      currentProject: &projectBuildTestEntity.Project{
+        Name:    "TestProject",
+        Version: "0.1.0",
+      },
+      env:  "dev",
+      want: "testproject-0.1.0-dev.apk",
+    },
+    {
+      nameValue: "single word name",
+      currentProject: &projectBuildTestEntity.Project{
+        Name:    "App",
+        Version: "2.0.0",
+      },
+      env:  "release",
+      want: "app-2.0.0-release.apk",
+    },
+  }
+  for (var tt of tests) {
+    t.Run(tt.nameValue, func(t: *TestT) {
+        var got = apkFilename(tt.currentProject, tt.env)
+        if (got != tt.want) {
+          t.Errorf("apkFilename() = %q, want %q", got, tt.want)
+        }
+      })
+  }
+}
+
+func TestValidateKeystorePassword_CorrectPassword() {
+  var t = newTestT()
+  defer t.finish()
+  var tmpDir = t.TempDir()
+  var keystorePath = projectBuildTestFilepath.Join(tmpDir, "test.keystore")
+  // Create a test keystore
+  var err = createTestKeystore(keystorePath, "correctpass")
+  if (err != null) {
+    t.Skipf("keytool not available: %v", err)
+  }
+  {
+    var err = validateKeystorePassword(projectBuildTestContext.Background(), "", keystorePath, "correctpass")
+    if (err != null) {
+      t.Errorf("validateKeystorePassword() with correct password returned error: %v", err)
+    }
+  }
+}
+
+func TestValidateKeystorePassword_WrongPassword() {
+  var t = newTestT()
+  defer t.finish()
+  var tmpDir = t.TempDir()
+  var keystorePath = projectBuildTestFilepath.Join(tmpDir, "test.keystore")
+  var err = createTestKeystore(keystorePath, "correctpass")
+  if (err != null) {
+    t.Skipf("keytool not available: %v", err)
+  }
+  {
+    var err = validateKeystorePassword(projectBuildTestContext.Background(), "", keystorePath, "wrongpass")
+    if (err == null) {
+      t.Error("validateKeystorePassword() with wrong password should return error")
+    }
+  }
+}
+
+func TestValidateKeystorePassword_EmptyPassword() {
+  var t = newTestT()
+  defer t.finish()
+  var tmpDir = t.TempDir()
+  var keystorePath = projectBuildTestFilepath.Join(tmpDir, "test.keystore")
+  var err = createTestKeystore(keystorePath, "correctpass")
+  if (err != null) {
+    t.Skipf("keytool not available: %v", err)
+  }
+  {
+    var err = validateKeystorePassword(projectBuildTestContext.Background(), "", keystorePath, "")
+    if (err == null) {
+      t.Error("validateKeystorePassword() with empty password should return error")
+    }
+  }
+}
+
+func TestValidateKeystorePassword_FileNotFound() {
+  var t = newTestT()
+  defer t.finish()
+  var err = validateKeystorePassword(projectBuildTestContext.Background(), "", "/nonexistent/path/keystore", "password")
+  if (err == null) {
+    t.Error("validateKeystorePassword() with nonexistent file should return error")
+  }
+}
+
+func TestAabFilename() {
+  var t = newTestT()
+  defer t.finish()
+  var tests = []AnonShape13d7d9{
+    {
+      nameValue: "release aab",
+      currentProject: &projectBuildTestEntity.Project{
+        Name:    "My App",
+        Version: "1.0.0",
+      },
+      env:  "release",
+      want: "my-app-1.0.0-release.aab",
+    },
+    {
+      nameValue: "debug aab",
+      currentProject: &projectBuildTestEntity.Project{
+        Name:    "TestProject",
+        Version: "0.1.0",
+      },
+      env:  "debug",
+      want: "testproject-0.1.0-debug.aab",
+    },
+  }
+  for (var tt of tests) {
+    t.Run(tt.nameValue, func(t: *TestT) {
+        var got = aabFilename(tt.currentProject, tt.env)
+        if (got != tt.want) {
+          t.Errorf("aabFilename() = %q, want %q", got, tt.want)
+        }
+      })
+  }
+}
+
+func TestFailedResult() {
+  var t = newTestT()
+  defer t.finish()
+  var result = failedResult(projectBuildTestEntity.BuildPhaseAAPT2Compile, "test error message")
+  if (result.Success) {
+    t.Error("failedResult() should return Success=false")
+  }
+  if (result.Phase != projectBuildTestEntity.BuildPhaseAAPT2Compile) {
+    t.Errorf("Phase = %q, want %q", result.Phase, projectBuildTestEntity.BuildPhaseAAPT2Compile)
+  }
+  if (result.ErrorMsg == "") {
+    t.Error("ErrorMsg should not be empty")
+  }
+}
+
+// createTestKeystore creates a test keystore using keytool.
+func createTestKeystore(path: string, password: string): error {
+  var keytoolPath, err = projectBuildTestTools.ResolveKeytool("")
+  if (err != null) {
+    return err
+  }
+  var cmd = projectBuildTestExec.Command(keytoolPath, "-genkeypair",
+    "-alias", "test",
+    "-keyalg", "RSA",
+    "-keysize", "2048",
+    "-validity", "1",
+    "-keystore", path,
+    "-storepass:env", "TAMK_TEST_KS_PASS",
+    "-keypass:env", "TAMK_TEST_KS_PASS",
+    "-dname", "CN=Test, OU=Test, O=Test, L=Test, ST=Test, C=US",
+  )
+  cmd.Env = append(projectBuildTestOs.Environ(), "TAMK_TEST_KS_PASS="+password)
+  {
+    var err = cmd.Run()
+    if (err != null) {
+      return err
+    }
+  }
+  return null
+}

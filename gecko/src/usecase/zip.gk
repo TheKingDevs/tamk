@@ -1,0 +1,340 @@
+package usecase
+
+
+
+
+import zipZip from "archive/zip"
+import zipIo from "io"
+import zipOs from "os"
+import zipFilepath from "path/filepath"
+import zipSort from "sort"
+import zipStrings from "strings"
+import zipTime from "time"
+
+// AnonShape385d3c is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape385d3c { from: string
+  to: string
+}
+
+func zipDir(src: string, dest: string): error {
+  var f, err = zipOs.Create(dest)
+  if (err != null) {
+    return err
+  }
+  var w = zipZip.NewWriter(f)
+  var walkErr = zipFilepath.WalkDir(src, func(path: string, d: zipOs.DirEntry, err: error): error{
+      if (err != null) {
+        return err
+      }
+      if (path == src) {
+        return null
+      }
+      // Never follow symlinks: a link inside the project must not pull
+      // files from outside it into the repackaged APK/AAB.
+      if (d.Type()&zipOs.ModeSymlink != 0) {
+        return null
+      }
+      var rel, _ = zipFilepath.Rel(src, path)
+      if (d.IsDir()) {
+        var _, err = w.Create(rel + "/")
+        return err
+      }
+      var header = &zipZip.FileHeader{
+        Name:   rel,
+        Method: zipZip.Store,
+      }
+      header.Modified = zipTime.Now()
+      var fw, headerErr = w.CreateHeader(header)
+      if (headerErr != null) {
+        return headerErr
+      }
+      var fh, errNext1 = zipOs.Open(path) // #nosec G122 -- symlinks are skipped earlier in this walk
+      err = errNext1
+      if (err != null) {
+        return err
+      }
+      _, err = zipIo.Copy(fw, fh)
+      fh.Close()
+      return err
+    })
+  if (walkErr != null) {
+    w.Close()
+    f.Close()
+    return walkErr
+  }
+  {
+    var err = w.Close()
+    if (err != null) {
+      f.Close()
+      return err
+    }
+  }
+  return f.Close()
+}
+
+// extractZipFile extracts src into destDir in-process, rejecting entries
+// that would escape destDir (zip-slip) and never materializing symlinks.
+// It replaces the external `unzip` dependency.
+func extractZipFile(src: string, destDir: string): error {
+  var reader, err = zipZip.OpenReader(src)
+  if (err != null) {
+    return err
+  }
+  defer reader.Close()
+  var cleanDest = zipFilepath.Clean(destDir)
+  {
+    var err = zipOs.MkdirAll(cleanDest, 0o755)
+    if (err != null) {
+      return err
+    }
+  }
+  var total: int64
+  for (var f of reader.File) {
+    var target = zipFilepath.Join(cleanDest, f.Name) // #nosec G305 -- containment against cleanDest is checked immediately below
+    if (target != cleanDest && !zipStrings.HasPrefix(target, cleanDest+string(zipOs.PathSeparator))) {
+      return error(`zip entry ${quote(f.Name)} escapes destination`)
+    }
+    if (f.Mode()&zipOs.ModeSymlink != 0) {
+      continue
+    }
+    if (f.FileInfo().IsDir()) {
+      {
+        var err = zipOs.MkdirAll(target, 0o755)
+        if (err != null) {
+          return err
+        }
+      }
+      continue
+    }
+    {
+      var err = zipOs.MkdirAll(zipFilepath.Dir(target), 0o755)
+      if (err != null) {
+        return err
+      }
+    }
+    var rc, err = f.Open()
+    if (err != null) {
+      return err
+    }
+    var out, errNext2 = zipOs.OpenFile(target, zipOs.O_CREATE|zipOs.O_WRONLY|zipOs.O_TRUNC, 0o644)
+    err = errNext2
+    if (err != null) {
+      rc.Close()
+      return err
+    }
+    var written, copyErr = zipIo.Copy(out, zipIo.LimitReader(rc, 1<<30))
+    rc.Close()
+    var closeErr = out.Close()
+    if (copyErr != null) {
+      return copyErr
+    }
+    if (closeErr != null) {
+      return closeErr
+    }
+    total += written
+    if (total > 2<<30) {
+      return error(`extracted zip exceeds size limit`)
+    }
+  }
+  return null
+}
+
+// copyDirTree copies src into dest recursively, skipping symlinks.
+// It replaces the external `cp -r` dependency. Files copy on the
+// bounded io pool; directories are created first, in walk order.
+func copyDirTree(src: string, dest: string): error {
+  type fileCopy AnonShape385d3c
+  var files: []fileCopy
+  var err = zipFilepath.WalkDir(src, func(path: string, d: zipOs.DirEntry, err: error): error{
+      if (err != null) {
+        return err
+      }
+      if (d.Type()&zipOs.ModeSymlink != 0) {
+        return null
+      }
+      var rel, relErr = zipFilepath.Rel(src, path)
+      if (relErr != null) {
+        return relErr
+      }
+      var target = zipFilepath.Join(dest, rel)
+      if (d.IsDir()) {
+        return zipOs.MkdirAll(target, 0o755)
+      }
+      files = append(files, fileCopy{path, target})
+      return null
+    })
+  if (err != null) {
+    return err
+  }
+  return parallelFor(len(files), currentBuildLimits().io, func(i: int): error{
+      var in, err = zipOs.Open(files[i].from) // #nosec G304 -- paths from walking the project's own tree
+      if (err != null) {
+        return err
+      }
+      var out, errNext3 = zipOs.OpenFile(files[i].to, zipOs.O_CREATE|zipOs.O_WRONLY|zipOs.O_TRUNC, 0o644)
+      err = errNext3
+      if (err != null) {
+        in.Close()
+        return err
+      }
+      var _, copyErr = zipIo.Copy(out, in)
+      in.Close()
+      var closeErr = out.Close()
+      if (copyErr != null) {
+        return copyErr
+      }
+      return closeErr
+    })
+}
+
+// addFileToZip inserts filePath into the zip at zipPath under its base
+// name, replacing any existing entry with that name. It replaces the
+// external `zip -j` dependency.
+func addFileToZip(zipPath: string, filePath: string): error {
+  var reader, err = zipZip.OpenReader(zipPath)
+  if (err != null) {
+    return err
+  }
+  defer reader.Close()
+  var tmp, errNext4 = zipOs.CreateTemp(zipFilepath.Dir(zipPath), ".tamk-zip-*")
+  err = errNext4
+  if (err != null) {
+    return err
+  }
+  var tmpName = tmp.Name()
+  defer zipOs.Remove(tmpName)
+  var writer = zipZip.NewWriter(tmp)
+  var base = zipFilepath.Base(filePath)
+  for (var f of reader.File) {
+    if (f.Name == base) {
+      continue
+    }
+    {
+      var err = writer.Copy(f)
+      if (err != null) {
+        writer.Close()
+        tmp.Close()
+        return err
+      }
+    }
+  }
+  var header = &zipZip.FileHeader{Name: base, Method: zipZip.Store}
+  header.Modified = zipTime.Now()
+  var entry, errNext5 = writer.CreateHeader(header)
+  err = errNext5
+  if (err != null) {
+    writer.Close()
+    tmp.Close()
+    return err
+  }
+  var in, errNext6 = zipOs.Open(filePath)
+  err = errNext6
+  if (err != null) {
+    writer.Close()
+    tmp.Close()
+    return err
+  }
+  var _, copyErr = zipIo.Copy(entry, in)
+  in.Close()
+  if (copyErr != null) {
+    writer.Close()
+    tmp.Close()
+    return copyErr
+  }
+  {
+    var err = writer.Close()
+    if (err != null) {
+      tmp.Close()
+      return err
+    }
+  }
+  {
+    var err = tmp.Close()
+    if (err != null) {
+      return err
+    }
+  }
+  return zipOs.Rename(tmpName, zipPath)
+}
+
+// addEntriesToZip inserts files into the zip at explicit entry names
+// (DEX files, lib/<abi>/*.so), replacing existing entries with the
+// same name, in a single rewrite.
+func addEntriesToZip(zipPath: string, entries: map[string]string): error {
+  if (len(entries) == 0) {
+    return null
+  }
+  var reader, err = zipZip.OpenReader(zipPath)
+  if (err != null) {
+    return err
+  }
+  defer reader.Close()
+  var tmp, errNext7 = zipOs.CreateTemp(zipFilepath.Dir(zipPath), ".tamk-zip-*")
+  err = errNext7
+  if (err != null) {
+    return err
+  }
+  var tmpName = tmp.Name()
+  defer zipOs.Remove(tmpName)
+  var writer = zipZip.NewWriter(tmp)
+  for (var f of reader.File) {
+    {
+      var _, replaced = entries[f.Name]
+      if (replaced) {
+        continue
+      }
+    }
+    {
+      var err = writer.Copy(f)
+      if (err != null) {
+        writer.Close()
+        tmp.Close()
+        return err
+      }
+    }
+  }
+  var names = make([]string, 0, len(entries))
+  for (var name in entries) {
+    names = append(names, name)
+  }
+  zipSort.Strings(names)
+  for (var name of names) {
+    var header = &zipZip.FileHeader{Name: name, Method: zipZip.Store}
+    header.Modified = zipTime.Now()
+    var entry, err = writer.CreateHeader(header)
+    if (err != null) {
+      writer.Close()
+      tmp.Close()
+      return err
+    }
+    var in, errNext8 = zipOs.Open(entries[name]) // #nosec G304 -- entry files are build outputs and extracted library files
+    err = errNext8
+    if (err != null) {
+      writer.Close()
+      tmp.Close()
+      return err
+    }
+    var _, copyErr = zipIo.Copy(entry, in)
+    in.Close()
+    if (copyErr != null) {
+      writer.Close()
+      tmp.Close()
+      return copyErr
+    }
+  }
+  {
+    var err = writer.Close()
+    if (err != null) {
+      tmp.Close()
+      return err
+    }
+  }
+  {
+    var err = tmp.Close()
+    if (err != null) {
+      return err
+    }
+  }
+  return zipOs.Rename(tmpName, zipPath)
+}

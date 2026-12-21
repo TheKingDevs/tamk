@@ -1,0 +1,337 @@
+package usecase
+
+
+
+
+import aarTestZip from "archive/zip"
+import aarTestOs from "os"
+import aarTestFilepath from "path/filepath"
+import aarTestStrings from "strings"
+
+func writeAAR(t: *TestT, path: string, entries: map[string]string) {
+  t.Helper()
+  var f, err = aarTestOs.Create(path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var w = aarTestZip.NewWriter(f)
+  for (var name, content of entries) {
+    var entry, err = w.Create(name)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    {
+      var _, err = entry.Write([]byte(content))
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+  }
+  {
+    var err = w.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = f.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+}
+
+func TestExtractAAR() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var aarPath = aarTestFilepath.Join(dir, "lib-1.0.aar")
+  writeAAR(t, aarPath, map[string]string{
+      "AndroidManifest.xml":   `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib"><uses-sdk android:minSdkVersion="24"/></manifest>`,
+      "classes.jar":           "fake-jar",
+      "libs/inner.jar":        "inner",
+      "res/values/values.xml": `<resources><string name="lib_name">Lib</string></resources>`,
+      "assets/data.txt":       "asset",
+      "jni/arm64-v8a/libx.so": "so",
+      "R.txt":                 "int string lib_name 0x0\n",
+      "proguard.txt":          "-keep class com.example.lib.** { *; }\n",
+      "lint.jar":              "must-not-extract",
+      "META-INF/com/android/build/gradle/aar-metadata.properties": "minCompileSdk=37\nminCompileMinorSdk=1\n",
+    })
+  var lib, err = extractAAR(aarPath, aarTestFilepath.Join(dir, "extracted"), "com.example:lib:1.0")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (lib.Package != "com.example.lib") {
+    t.Errorf("Package = %q", lib.Package)
+  }
+  if (lib.MinCompileSDK != (CompileSDK{Major: 37, Minor: 1})) {
+    t.Errorf("MinCompileSDK = %s, want 37.1 (minor must not be dropped)", lib.MinCompileSDK)
+  }
+  if (len(lib.ClassesJars) != 2) {
+    t.Errorf("ClassesJars = %v, want classes.jar + libs/inner.jar", lib.ClassesJars)
+  }
+  if (lib.ResDir == "" || lib.AssetsDir == "" || lib.JNIDir == "") {
+    t.Errorf("ResDir/AssetsDir/JNIDir = %q/%q/%q", lib.ResDir, lib.AssetsDir, lib.JNIDir)
+  }
+  {
+    var _, err = aarTestOs.Stat(aarTestFilepath.Join(dir, "extracted", "lint.jar"))
+    if (!aarTestOs.IsNotExist(err)) {
+      t.Error("lint.jar was extracted; it must never reach the APK")
+    }
+    // Second extraction reuses the cache.
+  }
+  var lib2, errNext1 = extractAAR(aarPath, aarTestFilepath.Join(dir, "extracted"), "com.example:lib:1.0")
+  err = errNext1
+  if (err != null || lib2.Package != lib.Package) {
+    t.Errorf("cached extraction = %+v, %v", lib2, err)
+  }
+}
+
+func TestExtractAARRejectsZipSlip() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var aarPath = aarTestFilepath.Join(dir, "evil.aar")
+  writeAAR(t, aarPath, map[string]string{
+      "res/../../evil.txt": "evil",
+      "classes.jar":        "x",
+    })
+  {
+    var _, err = extractAAR(aarPath, aarTestFilepath.Join(dir, "out"), "evil")
+    if (err == null) {
+      t.Fatal("zip-slip AAR extracted without error")
+    }
+  }
+  {
+    var _, err = aarTestOs.Stat(aarTestFilepath.Join(dir, "evil.txt"))
+    if (!aarTestOs.IsNotExist(err)) {
+      t.Error("zip-slip entry escaped the extraction directory")
+    }
+  }
+}
+
+const appManifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.app" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="App" android:theme="@style/AppTheme">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <meta-data android:name="app.key" android:value="app" />
+    </application>
+</manifest>`
+
+func TestMergeManifests() {
+  var t = newTestT()
+  defer t.finish()
+  var lib = &AarLibrary{
+    Label:   "androidx.core:core:1.20.0",
+    Package: "androidx.core",
+    ManifestData: []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="androidx.core">
+    <uses-sdk android:minSdkVersion="24" />
+    <permission android:name="${"$"}{applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" android:protectionLevel="signature" />
+    <uses-permission android:name="${"$"}{applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:appComponentFactory="androidx.core.app.CoreComponentFactory" android:label="LibLabel">
+        <provider android:name=".content.FileProvider" android:authorities="${"$"}{applicationId}.fileprovider" android:exported="false" />
+        <activity android:name=".LibActivity">
+            <intent-filter><action android:name="com.example.LIB" /></intent-filter>
+        </activity>
+        <meta-data android:name="app.key" android:value="lib" />
+        <meta-data android:name="lib.key" android:value="lib" />
+    </application>
+</manifest>`),
+  }
+  var merged, err = mergeManifests([]byte(appManifest), []*AarLibrary{lib})
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var out = string(merged)
+  var checks = []string{
+    `package="com.example.app"`,     // app package wins
+    `android:minSdkVersion="24"`,    // raised to library minimum
+    `android:targetSdkVersion="36"`, // app target kept
+    `android:label="App"`,           // app label wins
+    `android:appComponentFactory="androidx.core.app.CoreComponentFactory"`, // lib fills gap
+    `com.example.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`,             // placeholder expanded
+    `android:name="androidx.core.content.FileProvider"`,                    // relative name expanded
+    `android:authorities="com.example.app.fileprovider"`,
+    `android:name="androidx.core.LibActivity"`,
+    `android:exported="false"`, // default for intent-filter activity
+    `android:name="lib.key"`,
+  }
+  for (var want of checks) {
+    if (!aarTestStrings.Contains(out, want)) {
+      t.Errorf("merged manifest missing %q\n%s", want, out)
+    }
+  }
+  if (aarTestStrings.Contains(out, "LibLabel")) {
+    t.Error("library label overrode app label")
+  }
+  if (aarTestStrings.Count(out, "android.permission.INTERNET") != 1) {
+    t.Error("duplicate uses-permission after merge")
+  }
+  if (aarTestStrings.Count(out, `android:name="app.key"`) != 1 || !aarTestStrings.Contains(out, `android:value="app"`)) {
+    t.Error("app meta-data must win over library meta-data")
+  }
+  if (aarTestStrings.Contains(out, "${applicationId}")) {
+    t.Error("unexpanded placeholder in merged manifest")
+  }
+}
+
+func TestMergeManifestsToolsRemove() {
+  var t = newTestT()
+  defer t.finish()
+  var app = aarTestStrings.Replace(appManifest, `<meta-data android:name="app.key" android:value="app" />`,
+    `<meta-data android:name="app.key" android:value="app" />
+        <provider android:name="com.example.lib.Provider" tools:node="remove" />`, 1)
+  app = aarTestStrings.Replace(app, `xmlns:android="http://schemas.android.com/apk/res/android"`,
+    `xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"`, 1)
+  var lib = &AarLibrary{
+    Label:   "lib",
+    Package: "com.example.lib",
+    ManifestData: []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib">
+    <application><provider android:name=".Provider" android:authorities="com.example.lib.p" /></application>
+</manifest>`),
+  }
+  var merged, err = mergeManifests([]byte(app), []*AarLibrary{lib})
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (aarTestStrings.Contains(string(merged), "com.example.lib.Provider")) {
+    t.Errorf("tools:node=remove did not drop library provider\n%s", merged)
+  }
+  if (aarTestStrings.Contains(string(merged), "tools:")) {
+    t.Errorf("tools attributes leaked into merged manifest\n%s", merged)
+  }
+}
+
+// Several libraries declare the same provider, each carrying its own
+// meta-data children. Dropping the later provider whole loses those
+// children and breaks the app at startup, so same-key elements must
+// merge their children instead.
+func TestMergeManifestsSharedProviderMetaData() {
+  var t = newTestT()
+  defer t.finish()
+  var provider = func(meta: string): []byte{
+    return []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="lib">
+    <application>
+        <provider android:name="androidx.startup.InitializationProvider"
+            android:authorities="${"$"}{applicationId}.androidx-startup" android:exported="false">
+            ` + meta + `
+        </provider>
+    </application>
+</manifest>`)
+  }
+  var libs = []*AarLibrary{
+    {Label: "lib-a", Package: "lib", ManifestData: provider(
+        `<meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" android:value="androidx.startup" />`)},
+    {Label: "lib-b", Package: "lib", ManifestData: provider(
+        `<meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup" />
+            <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" android:value="duplicate" />`)},
+  }
+  var merged, err = mergeManifests([]byte(appManifest), libs)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var out = string(merged)
+  if (aarTestStrings.Count(out, "androidx.startup.InitializationProvider") != 1) {
+    t.Errorf("shared provider must appear once\n%s", out)
+  }
+  for (var want of []string{
+    "androidx.emoji2.text.EmojiCompatInitializer",
+    "androidx.lifecycle.ProcessLifecycleInitializer",
+  }) {
+    if (aarTestStrings.Count(out, want) != 1) {
+      t.Errorf("merged manifest must carry %q exactly once\n%s", want, out)
+    }
+  }
+  if (aarTestStrings.Contains(out, `android:value="duplicate"`)) {
+    t.Errorf("first meta-data must win over later duplicate\n%s", out)
+  }
+}
+
+// Release links use --non-final-ids (so the resource shrinker can
+// track R references); the parser must accept non-final fields too.
+func TestParseAppRJavaNonFinalIDs() {
+  var t = newTestT()
+  defer t.finish()
+  var appR = []byte("package com.example.app;\npublic final class R {\n" +
+    "  public static final class layout {\n" +
+    "    public static int activity_main=0x7f020000;\n  }\n}\n")
+  var symbols = parseAppRJava(appR)
+  var sym, ok = symbols["layout/activity_main"]
+  if (!ok || sym.Value != "0x7f020000") {
+    t.Fatalf("symbols = %v, want layout/activity_main=0x7f020000", symbols)
+  }
+}
+
+func TestGenerateLibraryRJava() {
+  var t = newTestT()
+  defer t.finish()
+  var appR = []byte(`package com.example.app;
+public final class R {
+  public static final class string {
+    public static final int app_name=0x7f010000;
+    public static final int lib_name=0x7f010001;
+  }
+  public static final class styleable {
+    public static final int[] LibStyle={
+      0x7f020000, 0x7f020001
+    };
+    public static final int LibStyle_libAttr=0;
+  }
+}
+`)
+  var symbols = parseAppRJava(appR)
+  if (len(symbols) != 4) {
+    t.Fatalf("parseAppRJava found %d symbols: %v", len(symbols), symbols)
+  }
+  var rTxt = []byte("int string lib_name 0x0\nint[] styleable LibStyle { 0x0, 0x0 }\nint styleable LibStyle_libAttr 0\nint string missing_name 0x0\n")
+  var source, missing = generateLibraryRJava("com.example.lib", rTxt, symbols)
+  if (len(missing) != 1 || missing[0] != "string/missing_name") {
+    t.Errorf("missing = %v, want [string/missing_name]", missing)
+  }
+  for (var want of []string{
+    "package com.example.lib;",
+    "public static int lib_name = 0x7f010001;",
+    "public static int[] LibStyle = { 0x7f020000, 0x7f020001 };",
+    "public static int LibStyle_libAttr = 0;",
+  }) {
+    if (!aarTestStrings.Contains(source, want)) {
+      t.Errorf("generated R.java missing %q\n%s", want, source)
+    }
+  }
+  if (aarTestStrings.Contains(source, "app_name")) {
+    t.Error("library R.java contains app-only symbol")
+  }
+}
+
+func TestLinkArgsOverlayOrder() {
+  var t = newTestT()
+  defer t.finish()
+  var env = &BuildEnvironment{}
+  var args = env.linkArgs(false, "/sdk/android.jar", "/proj/AndroidManifest.xml", "/proj/app.apk",
+    "/proj/gen", "/proj/res.zip", []string{"/lib/deep.zip", "/lib/direct.zip"}, []string{"/proj/assets", "/lib/assets"}, "/proj/aapt2-rules.pro", "/proj/tamk-res.zip", true)
+  var joined = aarTestStrings.Join(args, " ")
+  // App overlay last (wins), direct library before app, transitive first.
+  var deep = aarTestStrings.Index(joined, "-R /lib/deep.zip")
+  var direct = aarTestStrings.Index(joined, "-R /lib/direct.zip")
+  var app = aarTestStrings.Index(joined, "-R /proj/res.zip")
+  if (deep < 0 || deep >= direct || direct >= app) {
+    t.Errorf("overlay order wrong: %s", joined)
+  }
+  if (!aarTestStrings.Contains(joined, "-A /proj/assets") || !aarTestStrings.Contains(joined, "-A /lib/assets")) {
+    t.Errorf("assets dirs missing: %s", joined)
+  }
+  var proto = env.linkArgs(true, "/sdk", "/m", "/o", "/g", "/r.zip", null, null, "", "", true)
+  if (proto[1] != "--proto-format") {
+    t.Errorf("proto link args = %v", proto)
+  }
+}

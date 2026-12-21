@@ -1,0 +1,1938 @@
+package usecase
+
+
+
+
+import projectBuildZip from "archive/zip"
+import projectBuildBytes from "bytes"
+import projectBuildContext from "context"
+import projectBuildSha256 from "crypto/sha256"
+import projectBuildHex from "encoding/hex"
+import projectBuildIo from "io"
+import projectBuildOs from "os"
+import projectBuildExec from "os/exec"
+import projectBuildFilepath from "path/filepath"
+import projectBuildSort from "sort"
+import projectBuildStrconv from "strconv"
+import projectBuildStrings from "strings"
+import projectBuildTime from "time"
+import projectBuildBundled from "tamk/bundled"
+import projectBuildConfig from "tamk/config"
+import projectBuildEntity from "tamk/entity"
+import projectBuildRepository from "tamk/repository"
+import projectBuildTools from "tamk/tools"
+import projectBuildTamkerrors from "tamk/tamkerrors"
+import projectBuildLogger from "tamk/logger"
+import projectBuildProgress from "tamk/progress"
+
+func artifactFilename(project: *projectBuildEntity.Project, env: string, ext: string): string {
+  // Defense in depth (config Load already validates): the artifact name
+  // must always be a plain file name, never a path.
+  var slug = projectBuildStrings.ToLower(projectBuildStrings.ReplaceAll(project.Name, " ", "-"))
+  slug = projectBuildStrings.Map(func(r: rune): rune{
+      if ((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+        return r
+      }
+      return '-'
+    }, slug)
+  var version = projectBuildStrings.Map(func(r: rune): rune{
+      if ((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-') {
+        return r
+      }
+      return '-'
+    }, project.Version)
+  return projectBuildFilepath.Base(`${slug}-${version}-${env}.${ext}`)
+}
+
+func apkFilename(project: *projectBuildEntity.Project, env: string): string {
+  return artifactFilename(project, env, "apk")
+}
+
+func aabFilename(project: *projectBuildEntity.Project, env: string): string {
+  return artifactFilename(project, env, "aab")
+}
+
+// toolArgv turns a tool reference into argv. Tool managers return either a
+// plain executable path, "<java> -jar <jar>", or "<java> -cp <jar> <class>"
+// (R8 shares the d8.jar artifact, whose manifest main class is D8, so R8 is
+// launched by class name). Splitting on the separators (instead of
+// whitespace) keeps paths containing spaces intact.
+func toolArgv(tool: string): []string {
+  {
+    var java, rest, ok = projectBuildStrings.Cut(tool, " -classpath ")
+    if (ok) {
+      {
+        var i = projectBuildStrings.LastIndex(rest, " ")
+        if (i >= 0) {
+          return []string{java, javaHeapArg(), "-classpath", rest[:i], rest[i+1:]}
+        }
+      }
+    }
+  }
+  {
+    var java, rest, ok = projectBuildStrings.Cut(tool, " -cp ")
+    if (ok) {
+      // The class name is the final token and never contains spaces;
+      // the jar path before it may.
+      {
+        var i = projectBuildStrings.LastIndex(rest, " ")
+        if (i >= 0) {
+          return []string{java, javaHeapArg(), "-cp", rest[:i], rest[i+1:]}
+        }
+      }
+    }
+  }
+  {
+    var java, jar, ok = projectBuildStrings.Cut(tool, " -jar ")
+    if (ok) {
+      return []string{java, javaHeapArg(), "-jar", jar}
+    }
+  }
+  return []string{tool}
+}
+
+// javaHeapArg sizes the heap for jar-based build tools (R8/D8 above
+// all). The JVM default is 25% of RAM: on a 4 GB phone that is a
+// 1 GiB heap for an R8 Compose run measured at ~1.3 GB RSS, which
+// means GC thrashing or an OOM/LMKD kill minutes into the build.
+// Half the RAM, capped at 2 GiB so a weak device is not pushed into
+// the low-memory killer, floored at 512 MiB.
+func javaHeapArg(): string {
+  return `-Xmx${javaHeapMB(totalRAMMB()):d}m`
+}
+
+func javaHeapMB(totalMB: int): int {
+  if (totalMB <= 0) {
+    return 2048
+  }
+  var heap = totalMB / 2
+  if (heap > 2048) {
+    heap = 2048
+  }
+  if (heap < 512) {
+    heap = 512
+  }
+  return heap
+}
+
+// totalRAMMB reads MemTotal from /proc/meminfo (Linux and Android).
+// It returns 0 where that is unavailable; callers then use the cap.
+func totalRAMMB(): int {
+  var data, err = projectBuildOs.ReadFile("/proc/meminfo")
+  if (err != null) {
+    return 0
+  }
+  for (var line of projectBuildStrings.Split(string(data), "\n")) {
+    if (projectBuildStrings.HasPrefix(line, "MemTotal:")) {
+      var fields = projectBuildStrings.Fields(line)
+      if (len(fields) >= 2) {
+        var kb, err = projectBuildStrconv.Atoi(fields[1])
+        if (err == null) {
+          return kb / 1024
+        }
+      }
+    }
+  }
+  return 0
+}
+
+// buildDexArgs assembles D8/R8 arguments. Library jars are program inputs,
+// not --lib references: --lib only tells the dexer the classes exist, it
+// does not put them in the DEX, which produced APKs that referenced the
+// Kotlin runtime without shipping it. Only android.jar (provided by the
+// platform at runtime) stays a --lib.
+//
+// Release (the default) is R8 in full mode: --release with the generated
+// keep rules, mapping written outside the package, and resource
+// shrinking over the aapt2-linked package. Debug is D8 with debug info
+// and no shrinking or renaming, only when explicitly requested.
+func buildDexArgs(debug: bool, sdkPath: string, outputDir: string, minAPI: string, pgConf: string, mapOutput: string, metadataOutput: string, resourceIn: string, resourceOut: string, classFiles: []string, libJars: []string): []string {
+  var args = []string{"--lib", sdkPath, "--output", outputDir, "--min-api", minAPI}
+  if (debug) {
+    args = append(args, "--debug")
+  } else {
+    // Generic SourceFile instead of the default r8-map-id string;
+    // debug info is stripped from the DEX after R8 (dex_strip.go).
+    args = append(args, "--release", "--source-file-template", "SourceFile")
+    if (pgConf != "") {
+      args = append(args, "--pg-conf", pgConf)
+    }
+    if (mapOutput != "") {
+      args = append(args, "--pg-map-output", mapOutput)
+    }
+    if (metadataOutput != "") {
+      // R8 build metadata (r8.json): the optimization stats
+      // Play reads from the bundle. Only requested when the
+      // resolved R8 supports the option (probed with the
+      // version log) and an AAB target will carry it.
+      args = append(args, "--build-metadata-output", metadataOutput)
+    }
+    if (resourceIn != "" && resourceOut != "") {
+      args = append(args, "--android-resources", resourceIn, resourceOut)
+    }
+  }
+  args = append(args, classFiles...)
+  args = append(args, libJars...)
+  return args
+}
+
+// kotlinStdlibJar locates kotlin-stdlib.jar in the Kotlin distribution that
+// provides kotlinc (<dist>/bin/kotlinc, <dist>/lib/kotlin-stdlib.jar).
+// Package layouts link the compiler into a shared bin directory (the
+// Termux kotlin package links $PREFIX/bin/kotlinc into
+// $PREFIX/opt/kotlin/bin), so the link must be resolved first: relative
+// to the unresolved link the candidate is $PREFIX/lib/kotlin-stdlib.jar,
+// which does not exist, and the stdlib silently stayed out of the DEX —
+// the APK built, installed, and crashed on launch with
+// NoClassDefFoundError for kotlin/jvm/internal/Intrinsics.
+func kotlinStdlibJar(kotlincPath: string): string {
+  {
+    var resolved, err = projectBuildFilepath.EvalSymlinks(kotlincPath)
+    if (err == null) {
+      kotlincPath = resolved
+    }
+  }
+  var binDir = projectBuildFilepath.Dir(kotlincPath)
+  var candidates = []string{
+    projectBuildFilepath.Join(projectBuildFilepath.Dir(binDir), "lib", "kotlin-stdlib.jar"),
+    projectBuildFilepath.Join(binDir, "..", "share", "kotlin", "lib", "kotlin-stdlib.jar"),
+    projectBuildFilepath.Join(binDir, "..", "lib", "kotlin", "lib", "kotlin-stdlib.jar"),
+  }
+  for (var candidate of candidates) {
+    {
+      var _, err = projectBuildOs.Stat(candidate)
+      if (err == null) {
+        return projectBuildFilepath.Clean(candidate)
+      }
+    }
+  }
+  return ""
+}
+
+// dexInputJars returns the jars that must be dexed into the APK: every
+// library jar, plus the Kotlin standard library from the compiler
+// distribution when the user has not installed one explicitly. Kotlin code
+// always references the runtime (Intrinsics, Metadata), so an APK without
+// it crashes on launch; a missing stdlib is a build error, never a silent
+// omission.
+func dexInputJars(installed: []string, kotlincPath: string): ([]string, error) {
+  var jars = append([]string(null), installed...)
+  for (var jar of jars) {
+    if (projectBuildStrings.HasPrefix(projectBuildFilepath.Base(jar), "kotlin-stdlib")) {
+      return jars, null
+    }
+  }
+  var stdlib = kotlinStdlibJar(kotlincPath)
+  if (stdlib == "") {
+    return null, error(`the Kotlin standard library was not found next to the compiler (${kotlincPath}); the app would crash on launch without it — run 'tamk setup' to repair the build tools`)
+  }
+  return append(jars, stdlib), null
+}
+
+// jarsFingerprint hashes jar paths and contents so installing, removing or
+// replacing a library invalidates the incremental build cache. The project
+// hash alone only covers project sources, so a new library used to report
+// "Nothing changed" and keep the old APK.
+func jarsFingerprint(jars: []string): string {
+  var sorted = append([]string(null), jars...)
+  projectBuildSort.Strings(sorted)
+  // Hash each jar on the io pool (a Compose graph is ~60 jars),
+  // then combine in sorted order: same input, same fingerprint,
+  // regardless of completion order.
+  var sums = make([]string, len(sorted))
+  _ = parallelFor(len(sorted), currentBuildLimits().io, func(i: int): error{
+      var f, err = projectBuildOs.Open(sorted[i]) // #nosec G304 -- jar paths come from the installed-libs directory listing
+      if (err != null) {
+        sums[i] = "missing"
+        return null
+      }
+      defer f.Close()
+      var hasher = projectBuildSha256.New()
+      _, _ = projectBuildIo.Copy(hasher, f)
+      sums[i] = projectBuildHex.EncodeToString(hasher.Sum(null))
+      return null
+    })
+  var hasher = projectBuildSha256.New()
+  for (var i, jar of sorted) {
+    hasher.Write([]byte(projectBuildFilepath.Base(jar)))
+    hasher.Write([]byte{0})
+    hasher.Write([]byte(sums[i]))
+    hasher.Write([]byte{0})
+  }
+  return projectBuildHex.EncodeToString(hasher.Sum(null))
+}
+
+// dexFiles lists the DEX outputs in a directory (classes.dex,
+// classes2.dex, ... when the method count forces multidex).
+func dexFiles(dir: string): []string {
+  var matches, _ = projectBuildFilepath.Glob(projectBuildFilepath.Join(dir, "classes*.dex"))
+  projectBuildSort.Strings(matches)
+  return matches
+}
+
+// serviceEntries maps META-INF/services registrations from the dexer
+// output directory to package entry names. Only services are
+// packaged: licenses, version files, proguard rules and Kotlin
+// builtins the dexer copies out of library jars stay out.
+func serviceEntries(dexDir: string): map[string]string {
+  var entries = map[string]string{}
+  var servicesDir = projectBuildFilepath.Join(dexDir, "META-INF", "services")
+  var files, err = projectBuildOs.ReadDir(servicesDir)
+  if (err != null) {
+    return entries
+  }
+  for (var f of files) {
+    if (f.IsDir()) {
+      continue
+    }
+    entries["META-INF/services/"+f.Name()] = projectBuildFilepath.Join(servicesDir, f.Name())
+  }
+  return entries
+}
+
+// resolveKeystorePath finds the keystore: project-local first, then fallback to config.
+// extractMinSdkVersion reads the minSdkVersion from AndroidManifest.xml.
+func extractMinSdkVersion(manifestPath: string): string {
+  var data, err = projectBuildOs.ReadFile(manifestPath)
+  if (err != null) {
+    return "21"
+  }
+  var content = string(data)
+  var idx = projectBuildStrings.Index(content, "minSdkVersion")
+  if (idx == -1) {
+    return "21"
+  }
+  var rest = content[idx:]
+  var start = projectBuildStrings.IndexAny(rest, "\"")
+  if (start == -1) {
+    return "21"
+  }
+  rest = rest[start+1:]
+  var end = projectBuildStrings.IndexAny(rest, "\"")
+  if (end == -1) {
+    return "21"
+  }
+  var value = rest[:end]
+  // The value is passed to aapt2/d8 as an argument; only digits pass.
+  for (var r of value) {
+    if (r < '0' || r > '9') {
+      return "21"
+    }
+  }
+  if (value == "") {
+    return "21"
+  }
+  return value
+}
+
+func resolveKeystorePath(projectPath: string, cfgKeystore: string): string {
+  var keystorePath = projectBuildFilepath.Join(projectPath, "secret", "project.keystore")
+  {
+    var _, err = projectBuildOs.Stat(keystorePath)
+    if (projectBuildOs.IsNotExist(err)) {
+      return cfgKeystore
+    }
+  }
+  return keystorePath
+}
+
+// validateKeystorePassword verifies the keystore password before build starts.
+// Returns nil if valid, error if invalid or keystore not found.
+func validateKeystorePassword(ctx: projectBuildContext.Context, toolsDir: string, keystorePath: string, password: string): error {
+  {
+    var _, err = projectBuildOs.Stat(keystorePath)
+    if (projectBuildOs.IsNotExist(err)) {
+      return error(`keystore not found at ${keystorePath}`, projectBuildTamkerrors.ErrKeystoreNotFound)
+    }
+  }
+  if (password == "") {
+    return error(`keystore password required: enter it at the prompt, or pass --password`)
+  }
+  // Resolve keytool through the JDK resolver: a missing JDK is not
+  // a wrong password and must not be reported as one.
+  var keytoolPath, err = projectBuildTools.ResolveKeytool(toolsDir)
+  if (err != null) {
+    return err
+  }
+  // Use keytool to verify password by listing keystore contents.
+  // Bounded so a hung keytool cannot stall the build forever.
+  var ctxNext1, cancel = projectBuildContext.WithTimeout(ctx, 30*projectBuildTime.Second)
+  ctx = ctxNext1
+  defer cancel()
+  var cmd = projectBuildExec.CommandContext(ctx, keytoolPath, "-list", // #nosec G204 -- keytool resolved by the JDK resolver, fixed argv, password via env
+    "-keystore", keystorePath,
+    "-storepass:env", "TAMK_KS_PASS",
+    "-noprompt",
+  )
+  cmd.Env = append(projectBuildOs.Environ(), "TAMK_KS_PASS="+password)
+  var output, errNext2 = cmd.CombinedOutput()
+  err = errNext2
+  if (err != null) {
+    projectBuildLogger.Debug(`Keystore validation failed: ${stageCause(output, err)}`)
+    return projectBuildTamkerrors.ErrKeystoreInvalidPass
+  }
+  // Verify we actually got a valid response
+  if (!projectBuildStrings.Contains(string(output), "Keystore type") && !projectBuildStrings.Contains(string(output), "Entry count")) {
+    projectBuildLogger.Debug(`Keystore validation failed: unexpected output: ${string(output)}`)
+    return projectBuildTamkerrors.ErrKeystoreInvalidPass
+  }
+  return null
+}
+
+// validateProjectPassword checks a password against the project's
+// keystore without building anything, so a dev session can settle
+// its password once at start instead of failing on the first edit.
+func (uc: *BuildProjectUseCase) validateProjectPassword(ctx: projectBuildContext.Context, projectPath: string, password: string): error {
+  var keystorePath = resolveKeystorePath(projectPath, uc.cfg.Keystore)
+  return validateKeystorePassword(ctx, uc.cfg.ToolsDir, keystorePath, password)
+}
+
+interface BuildProjectUseCase {
+  cfg: *projectBuildConfig.Config
+  buildRepo: *projectBuildRepository.BuildRepository
+  projRepo: *projectBuildRepository.ProjectRepository
+  tools: *projectBuildTools.ToolManager
+  // siteIconFetcher overrides the site icon fetcher in tests
+  // (local fixtures); nil means the production fetcher with the
+  // SSRF guard on.
+  SiteIconFetcher: *SiteIconFetcher
+}
+
+func NewBuildProjectUseCase(cfg: *projectBuildConfig.Config, buildRepo: *projectBuildRepository.BuildRepository, projRepo: *projectBuildRepository.ProjectRepository): *BuildProjectUseCase {
+  var toolMgr = projectBuildTools.New(projectBuildTools.ConfigFor(cfg))
+  return &BuildProjectUseCase{
+    cfg:       cfg,
+    buildRepo: buildRepo,
+    projRepo:  projRepo,
+    tools:     toolMgr,
+  }
+}
+
+// checkBuildable rejects project kinds the APK pipeline cannot build, with
+// the command that does work, before keystore or tool checks run.
+func checkBuildable(project: *projectBuildEntity.Project, projectPath: string): error {
+  if (project.Type == projectBuildEntity.ProjectTypeConsole) {
+    return error(`console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'`)
+  }
+  return null
+}
+
+// buildToolNames lists the external tools a build needs: the JDK,
+// the native packaging tools, the Kotlin compiler and the dexer/
+// signer jars. Release builds dex with R8, debug builds with D8;
+// AAB targets additionally need bundletool. zipalign is part of
+// every APK build, so it is preflighted too instead of being
+// discovered after signing.
+func buildToolNames(debug: bool, targets: []projectBuildEntity.BuildTarget): []string {
+  var names = []string{"keytool", "java", "aapt2", "zipalign", "kotlinc", "apksigner"}
+  if (debug) {
+    names = append(names, "d8")
+  } else {
+    names = append(names, "d8", "r8")
+  }
+  for (var target of targets) {
+    if (target == projectBuildEntity.BuildTargetAAB) {
+      names = append(names, "bundletool")
+    }
+  }
+  return names
+}
+
+// MissingBuildTools returns the build tools that cannot be resolved
+// right now, in catalog order. It only resolves paths — no
+// downloads, no installs — so callers can offer to fix the list
+// MissingBuildTools lists the build tools this build needs that
+// are not usable on this device, so the CLI can offer to install
+// them before asking for the keystore password.
+func (uc: *BuildProjectUseCase) MissingBuildTools(ctx: projectBuildContext.Context, debug: bool, targets: []projectBuildEntity.BuildTarget): []projectBuildTools.MissingTool {
+  return projectBuildTools.CheckMissing(ctx, uc.tools, buildToolNames(debug, targets))
+}
+
+// DownloadMissingBuildTools downloads the named tools tamk can fetch
+// into the managed tools directory (see tools.DownloadMissingTools).
+func (uc: *BuildProjectUseCase) DownloadMissingBuildTools(ctx: projectBuildContext.Context, names: []string): error {
+  return uc.tools.DownloadMissingTools(ctx, names)
+}
+
+// PreflightBuildToolsFor fails with one short, actionable block
+// when build tools are missing, for explicit targets.
+func (uc: *BuildProjectUseCase) PreflightBuildToolsFor(ctx: projectBuildContext.Context, debug: bool, targets: []projectBuildEntity.BuildTarget): error {
+  {
+    var missing = uc.MissingBuildTools(ctx, debug, targets)
+    if (len(missing) > 0) {
+      return error(`${projectBuildTools.MissingGuidance(missing)}`)
+    }
+  }
+  return null
+}
+
+// projectUsesCompose detects Compose sources in projects created before the
+// framework was recorded in tamk.config.
+func projectUsesCompose(projectPath: string): bool {
+  var found = false
+  var kotlinDir = projectBuildFilepath.Join(projectPath, "src", "main", "kotlin")
+  _ = projectBuildFilepath.Walk(kotlinDir, func(path: string, info: projectBuildOs.FileInfo, err: error): error{
+      if (err != null || info.IsDir() || !projectBuildStrings.HasSuffix(path, ".kt")) {
+        return null
+      }
+      var data, errNext3 = projectBuildOs.ReadFile(path) // #nosec G304,G122 -- path comes from walking the project's own kotlin sources
+      err = errNext3
+      if (err == null && projectBuildStrings.Contains(string(data), "androidx.compose")) {
+        found = true
+        return projectBuildFilepath.SkipAll
+      }
+      return null
+    })
+  return found
+}
+
+interface BuildInput {
+  ProjectPath: string
+  Password: string
+  Targets: []projectBuildEntity.BuildTarget
+  Guardian: bool // Enable Guardian security protection (security templates; never rewrites project assets)
+  // Debug builds a debuggable, unobfuscated APK for the developer's
+  // own device. It is never the default: without it, every build is
+  // a hardened distribution (release) build.
+  Debug: bool
+  // Optimize is kept for CLI compatibility. Release builds are
+  // always optimized and obfuscated now, so the flag is a no-op.
+  Optimize: bool
+  // Parallel skips the build governor: this build runs even when
+  // other builds are already running on the device. The default
+  // queues heavy builds so several at once do not freeze it.
+  Parallel: bool
+}
+
+// buildEnvName is the artifact suffix for the build mode.
+func buildEnvName(debug: bool): string {
+  if (debug) {
+    return "debug"
+  }
+  return "release"
+}
+
+func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, input: BuildInput): (*projectBuildEntity.BuildResult, error) {
+  // R8 full mode over a large library graph (Compose) takes
+  // minutes, and APK+AAB share one compile (see buildPlan).
+  var ctxTimeout, cancel = projectBuildContext.WithTimeout(ctx, 30*projectBuildTime.Minute)
+  defer cancel()
+  if (!uc.projRepo.Exists(ctxTimeout, input.ProjectPath)) {
+    return null, error(`no project found at ${input.ProjectPath}`)
+  }
+  var project, err = uc.projRepo.Load(ctxTimeout, input.ProjectPath)
+  if (err != null) {
+    return null, error(`failed to load project`, err)
+  }
+  {
+    var err = checkBuildable(project, input.ProjectPath)
+    if (err != null) {
+      return null, err
+    }
+  }
+  if (input.Password != "" && len(input.Password) < 6) {
+    return null, error(`keystore password too short (minimum 6 characters)`)
+  }
+  // Tool preflight before password validation, hashing and library
+  // downloads: a missing JDK/aapt2/kotlinc must fail in seconds
+  // with the install command, not after minutes of preparation.
+  {
+    var err = uc.PreflightBuildToolsFor(ctxTimeout, input.Debug, input.Targets)
+    if (err != null) {
+      return null, err
+    }
+    // A site icon follows web_url: editing the URL in tamk.config
+    // and rebuilding fetches the new site's icon before hashing, so
+    // the new artwork is what gets packaged (and cached). Local,
+    // default and unrecorded icons are never touched.
+  }
+  uc.refreshSiteIconIfURLChanged(ctxTimeout, project, input.ProjectPath)
+  // Validate keystore password before starting build
+  var keystorePath = resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
+  {
+    var err = validateKeystorePassword(ctxTimeout, uc.cfg.ToolsDir, keystorePath, input.Password)
+    if (err != null) {
+      return null, err
+    }
+  }
+  var projectHash, errNext4 = uc.buildRepo.CalculateProjectHash(ctxTimeout, input.ProjectPath)
+  err = errNext4
+  if (err != null) {
+    return null, error(`failed to calculate hash`, err)
+  }
+  // Resolve/download libraries before hashing: the cache key must
+  // cover everything that changes the artifact, not just project
+  // sources. First Compose build downloads the pinned graph here;
+  // later builds reuse the cache and stay offline.
+  var env, errNext5 = uc.prepareBuildEnvironment(ctxTimeout, project, input.ProjectPath)
+  err = errNext5
+  if (err != null) {
+    return null, err
+  }
+  // The expected signer is embedded in release builds, so it is part
+  // of the cache key: swapping the keystore must rebuild.
+  var fingerprints: []string
+  if (!input.Debug) {
+    fingerprints, err = keystoreCertFingerprints(ctxTimeout, uc.cfg.ToolsDir, keystorePath, input.Password)
+    if (err != null) {
+      return null, err
+    }
+  }
+  var envName = buildEnvName(input.Debug)
+  // The cache key covers the config fields that change the
+  // package (web_url above all: editing it in tamk.config and
+  // rebuilding must not report "Nothing changed" with the old
+  // site inside) and, for WebApps, the asset key identity.
+  var currentHash = projectHash + ":" + env.fingerprint() +
+  `:mode=${envName}:guardian=${input.Guardian}:hardening=${hardeningVersion}:signer=${fingerprintKey(fingerprints)}:config=${configFingerprint(project)}`
+  if (project.Type == projectBuildEntity.ProjectTypeWebApp && !input.Debug) {
+    // Create the asset key before hashing when local assets
+    // will be encrypted, so the first build's cache key already
+    // names the key it used instead of forcing one extra
+    // rebuild on the second invocation.
+    if (dirHasFiles(projectBuildFilepath.Join(input.ProjectPath, "src", "main", "assets"))) {
+      {
+        var _, err = loadOrCreateWebAssetKey(input.ProjectPath)
+        if (err != null) {
+          return null, err
+        }
+      }
+    }
+    currentHash += ":webkey=" + webAssetKeyFingerprint(input.ProjectPath)
+  }
+  var mustRecompile, errNext6 = uc.buildRepo.MustRecompile(ctxTimeout, input.ProjectPath, currentHash)
+  err = errNext6
+  if (err == null && !mustRecompile) {
+    var allExist = true
+    var targets = input.Targets
+    if (len(targets) == 0) {
+      targets = []projectBuildEntity.BuildTarget{projectBuildEntity.BuildTargetAPK}
+    }
+    for (var t of targets) {
+      switch (t) {
+        case projectBuildEntity.BuildTargetAPK: {
+          var p = projectBuildFilepath.Join(input.ProjectPath, apkFilename(project, envName))
+          {
+            var _, err = projectBuildOs.Stat(p)
+            if (err != null) {
+              allExist = false
+              projectBuildLogger.Warn(`The previous APK (${projectBuildConfig.DisplayPath(p)}) is missing, building it again`)
+            }
+          }
+        }
+        case projectBuildEntity.BuildTargetAAB: {
+          var p = projectBuildFilepath.Join(input.ProjectPath, aabFilename(project, envName))
+          {
+            var _, err = projectBuildOs.Stat(p)
+            if (err != null) {
+              allExist = false
+              projectBuildLogger.Warn(`The previous app bundle (${projectBuildConfig.DisplayPath(p)}) is missing, building it again`)
+            }
+          }
+        }
+      }
+    }
+    if (allExist) {
+      projectBuildLogger.Info("Nothing changed: your app is already up to date")
+      var result = &projectBuildEntity.BuildResult{Success: true}
+      for (var t of targets) {
+        switch (t) {
+          case projectBuildEntity.BuildTargetAPK: {
+            result.APKPath = projectBuildFilepath.Join(input.ProjectPath, apkFilename(project, envName))
+          }
+          case projectBuildEntity.BuildTargetAAB: {
+            result.AABPath = projectBuildFilepath.Join(input.ProjectPath, aabFilename(project, envName))
+          }
+        }
+      }
+      return result, null
+    }
+  }
+  // Apply Guardian security if enabled
+  if (input.Guardian) {
+    applyGuardian(project, input.ProjectPath)
+  }
+  // Governor: the heavy stage (kotlinc/R8/aapt2) is what freezes
+  // a device when several builds run at once, so it is admitted
+  // by slot and queued fairly; hashing, downloads and cache hits
+  // above never wait. --parallel / TAMK_FORCE_PARALLEL=1 opts out.
+  if (!input.Parallel && !forceParallelBuilds()) {
+    var governor = newBuildGovernor(uc.cfg.TAMKHome, currentBuildLimits())
+    var lease, err = governor.acquire(ctxTimeout, project.Name)
+    if (err != null) {
+      return null, err
+    }
+    defer lease.release()
+  }
+  var result = uc.executeBuild(ctxTimeout, project, input, env, fingerprints)
+  if (result.Success) {
+    {
+      var err = uc.buildRepo.SaveCache(ctxTimeout, input.ProjectPath, &projectBuildEntity.BuildCache{Hash: currentHash})
+      if (err != null) {
+        projectBuildLogger.Debug(`Failed to save build cache: ${err}`)
+      }
+    }
+  }
+  return result, null
+}
+
+// applyGuardian turns on the Guardian security configuration for
+// one build. It never writes to the project tree.
+func applyGuardian(project: *projectBuildEntity.Project, projectPath: string) {
+  project.Security = projectBuildEntity.SecurityConfigForLevel(projectBuildEntity.SecurityLevelStandard)
+  projectBuildLogger.Step("Applying extra protection...")
+  // Guardian does not encrypt project assets. The previous
+  // implementation overwrote src/main/assets/** in place
+  // with ciphertext and nothing in the shipped app could
+  // decrypt it back: the user's sources were destroyed and
+  // the packaged assets were unreadable. Encrypting only a
+  // staging copy would fix the source loss but still ship
+  // assets no runtime can read, so asset encryption stays
+  // off until a runtime decryptor exists for these project
+  // types. WebApp local assets are the exception: the
+  // release pipeline encrypts a staged copy and the WebApp
+  // runtime decrypts it (see webapp_runtime.go); project
+  // sources are never written either way.
+  if (project.Type == projectBuildEntity.ProjectTypeWebApp) {
+    projectBuildLogger.Debug("WebApp local assets are encrypted by the distribution build from a staged copy; project sources are never modified")
+  } else if (dirHasFiles(projectBuildFilepath.Join(projectPath, "src", "main", "assets"))) {
+    projectBuildLogger.Warn("Guardian: app files are packaged as-is; asset encryption is not applied to this project type because the app has no runtime decryption for them yet")
+  }
+}
+
+// AssetsOnlyBuild repackages the current local web assets into a
+// dev APK based on the last full build, without recompiling code.
+// Only an internal WebApp has local assets to swap: external
+// WebApps and other kinds fail with the command that does work.
+// When the base APK is a distribution build, its assets are
+// encrypted, so the swapped-in assets are re-encrypted with the
+// project key (secret/web-assets.key) the installed runtime
+// carries; a debug base gets plain assets, matching its runtime.
+func (uc: *BuildProjectUseCase) AssetsOnlyBuild(ctx: projectBuildContext.Context, input: BuildInput): (*projectBuildEntity.BuildResult, error) {
+  var ctxTimeout, cancel = projectBuildContext.WithTimeout(ctx, 5*projectBuildTime.Minute)
+  defer cancel()
+  var project, err = uc.projRepo.Load(ctxTimeout, input.ProjectPath)
+  if (err != null) {
+    return null, error(`failed to load project`, err)
+  }
+  if (project.Type != projectBuildEntity.ProjectTypeWebApp) {
+    return null, error(`assets-only rebuild is for internal WebApp projects; run 'tamk build' for a ${project.Type} project`)
+  }
+  if (project.WebMode == projectBuildEntity.WebContentExternal) {
+    return null, error(`external WebApp has no local assets to rebuild: edit web_url in tamk.config and run 'tamk build' to update the app`)
+  }
+  var assetsDir = projectBuildFilepath.Join(input.ProjectPath, "src", "main", "assets")
+  {
+    var _, err = projectBuildOs.Stat(projectBuildFilepath.Join(assetsDir, "index.html"))
+    if (err != null) {
+      return null, error(`internal WebApp has no src/main/assets/index.html: create it, then run 'tamk build' once before dev rebuilds`)
+    }
+  }
+  {
+    var _, err = uc.tools.Keytool(ctxTimeout)
+    if (err != null) {
+      return null, err
+    }
+  }
+  var apksignerPath, errNext7 = uc.tools.ApkSigner(ctxTimeout)
+  err = errNext7
+  if (err != null) {
+    return null, error(`the signing tool is not available, run 'tamk setup'`, err)
+  }
+  var keystorePath = resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
+  {
+    var err = validateKeystorePassword(ctxTimeout, uc.cfg.ToolsDir, keystorePath, input.Password)
+    if (err != null) {
+      return null, err
+    }
+  }
+  var devAPKName = apkFilename(project, "dev")
+  var baseAPK = ""
+  for (var candidate of []string{
+    apkFilename(project, "release"),
+    apkFilename(project, "debug"),
+    devAPKName,
+  }) {
+    var path = projectBuildFilepath.Join(input.ProjectPath, candidate)
+    {
+      var _, err = projectBuildOs.Stat(path)
+      if (err == null) {
+        baseAPK = path
+        break
+      }
+    }
+  }
+  if (baseAPK == "") {
+    return null, error(`no built APK to base the dev rebuild on: run 'tamk build' once first`, projectBuildTamkerrors.ErrAPKBaseNotFound)
+  }
+  var devAPK = projectBuildFilepath.Join(input.ProjectPath, devAPKName)
+  var extractDir = projectBuildFilepath.Join(input.ProjectPath, "assets", "cache", "extract")
+  projectBuildOs.RemoveAll(extractDir)
+  {
+    var err = projectBuildOs.MkdirAll(extractDir, 0o755)
+    if (err != null) {
+      return null, error(`failed to create extract dir`, err)
+    }
+  }
+  defer projectBuildOs.RemoveAll(extractDir)
+  {
+    var err = extractZipFile(baseAPK, extractDir)
+    if (err != null) {
+      return null, error(`failed to extract APK`, err)
+    }
+  }
+  var encrypted = apkHasEncryptedWebAssets(baseAPK)
+  var oldAssets = projectBuildFilepath.Join(extractDir, "assets")
+  projectBuildOs.RemoveAll(oldAssets)
+  {
+    var err = stageDevAssets(input.ProjectPath, assetsDir, oldAssets, encrypted)
+    if (err != null) {
+      return null, err
+    }
+    // The old signature must not ride along into the repackaged APK.
+  }
+  projectBuildOs.RemoveAll(projectBuildFilepath.Join(extractDir, "META-INF"))
+  var unsignedDevAPK = devAPK + ".unsigned"
+  projectBuildOs.Remove(unsignedDevAPK)
+  {
+    var err = zipDir(extractDir, unsignedDevAPK)
+    if (err != null) {
+      return null, error(`failed to repackage APK`, err)
+    }
+  }
+  defer projectBuildOs.Remove(unsignedDevAPK)
+  // Align before signing when zipalign is available, like the
+  // full pipeline; signing is the step that must not be skipped.
+  var signInput = unsignedDevAPK
+  {
+    var zipalignPath, err = uc.tools.Zipalign(ctxTimeout)
+    if (err == null) {
+      var aligned = devAPK + ".aligned"
+      projectBuildOs.Remove(aligned)
+      {
+        var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctxTimeout, zipalignPath, "-f", "-p", "4", unsignedDevAPK, aligned))
+        if (err == null) {
+          signInput = aligned
+          defer projectBuildOs.Remove(aligned)
+        } else {
+          projectBuildLogger.Debug(`aligning the dev APK failed, signing unaligned: ${stageCause(out, err)}`)
+        }
+      }
+    }
+  }
+  var signArgs = apksignerArgv(apksignerPath)
+  signArgs = append(signArgs, "sign",
+    "--ks", keystorePath,
+    "--ks-pass", "env:TAMK_KS_PASS",
+    "--out", devAPK+".signed",
+    signInput,
+  )
+  var signCmd = projectBuildExec.CommandContext(ctxTimeout, signArgs[0], signArgs[1:]...)
+  signCmd.Env = append(projectBuildOs.Environ(), "TAMK_KS_PASS="+input.Password)
+  {
+    var err = uc.executeCommand(signCmd)
+    if (err != null) {
+      return null, error(`failed to sign APK`, err)
+    }
+  }
+  {
+    var err = projectBuildOs.Rename(devAPK+".signed", devAPK)
+    if (err != null) {
+      return null, error(`failed to finalize signed APK`, err)
+    }
+  }
+  projectBuildLogger.Debug("Incremental assets build complete")
+  return &projectBuildEntity.BuildResult{Success: true, APKPath: devAPK}, null
+}
+
+// apkHasEncryptedWebAssets reports whether a packaged APK carries
+// the encrypted web asset manifest, i.e. it is a distribution build
+// whose runtime decrypts local pages.
+func apkHasEncryptedWebAssets(apkPath: string): bool {
+  var reader, err = projectBuildZip.OpenReader(apkPath)
+  if (err != null) {
+    return false
+  }
+  defer reader.Close()
+  for (var f of reader.File) {
+    // The legacy directory name is still recognized so a base
+    // APK built before the neutral rename is detected as a
+    // distribution build (its runtime expects the old path, so
+    // dev mode needs one full build to move it over).
+    if (f.Name == "assets/"+encryptedAssetDir+"/manifest.bin" ||
+    f.Name == "assets/tamk-web/manifest.bin") {
+      return true
+    }
+  }
+  return false
+}
+
+// stageDevAssets writes the current local assets into the extracted
+// APK tree in the form its runtime expects.
+func stageDevAssets(projectPath: string, assetsDir: string, destAssets: string, encrypted: bool): error {
+  if (!encrypted) {
+    {
+      var err = copyDirTree(assetsDir, destAssets)
+      if (err != null) {
+        return error(`failed to copy assets`, err)
+      }
+    }
+    return null
+  }
+  var keyPath = webAssetKeyPath(projectPath)
+  var key, err = projectBuildOs.ReadFile(keyPath) // #nosec G304 -- fixed path inside the project secret dir
+  if (err != null || len(key) != 32) {
+    return error(`the base APK has encrypted web assets but ${keyPath} is missing or corrupt: run 'tamk build' once to regenerate the key and the APK`)
+  }
+  {
+    var err = encryptWebAssets(assetsDir, destAssets, key)
+    if (err != null) {
+      return error(`failed to encrypt assets for the dev APK`, err)
+    }
+  }
+  return null
+}
+
+// buildTools holds resolved tool paths for one build.
+interface BuildTools {
+  aapt2: string
+  kotlinc: string
+  d8: string
+  r8: string
+  apksigner: string
+  zipalign: string
+  sdk: string
+}
+
+// buildPlan carries the per-build hardening state shared by the APK
+// and AAB targets: mode, scratch directory, hardened manifest,
+// injected resources, guard sources and expected signer.
+interface BuildPlan {
+  debugBuild: bool
+  scratch: string
+  dexDir: string
+  // compiled/shrunkProto let APK and AAB targets share one
+  // compile+R8 pass: both link the same proto resources, so the
+  // DEX and the shrunk resources are identical for both.
+  compiled: bool
+  shrunkProto: string
+  manifestPath: string
+  injectedResZip: string
+  guardSrcDir: string
+  logSrcDir: string
+  fingerprints: []string
+  // componentRenames maps application-package manifest classes
+  // to the illegible names the shipped manifest declares; R8 is
+  // forced to them with -applymapping and the mapping is checked
+  // after the release pass.
+  componentRenames: map[string]string
+  // r8MetadataPath is where R8 writes its build metadata
+  // (r8.json) when the resolved R8 supports it and an AAB target
+  // will embed it; empty otherwise.
+  r8MetadataPath: string
+}
+
+func (uc: *BuildProjectUseCase) executeBuild(ctx: projectBuildContext.Context, project: *projectBuildEntity.Project, input: BuildInput, env: *BuildEnvironment, fingerprints: []string): *projectBuildEntity.BuildResult {
+  var projPath = input.ProjectPath
+  var resZip = projectBuildFilepath.Join(projPath, "res.zip")
+  if (input.Debug) {
+    projectBuildLogger.Warn("Debug build: for your own device only — never distribute it")
+  } else {
+    projectBuildLogger.Step("Building the release version of your app...")
+    projectBuildLogger.Debug("Distribution build: R8 full-mode obfuscation, resource shrinking and signature check")
+  }
+  // Determine targets
+  var targets = input.Targets
+  if (len(targets) == 0) {
+    targets = []projectBuildEntity.BuildTarget{projectBuildEntity.BuildTargetAPK}
+  }
+  var wantAPK = false
+  var wantAAB = false
+  for (var t of targets) {
+    switch (t) {
+      case projectBuildEntity.BuildTargetAPK: {
+        wantAPK = true
+      }
+      case projectBuildEntity.BuildTargetAAB: {
+        wantAAB = true
+      }
+    }
+  }
+  // Resolve tool paths via ToolManager
+  var aapt2Path, err = uc.tools.AAPT2(ctx)
+  if (err != null) {
+    return failedResult(projectBuildEntity.BuildPhaseAAPT2Compile, err.Error())
+  }
+  var kotlincPath, errNext8 = uc.tools.KotlinCompiler(ctx)
+  err = errNext8
+  if (err != null) {
+    return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, err.Error())
+  }
+  var d8Path, errNext9 = uc.tools.D8(ctx)
+  err = errNext9
+  if (err != null) {
+    return failedResult(projectBuildEntity.BuildPhaseD8, err.Error())
+  }
+  // Release builds always run R8; debug builds use D8.
+  var r8Path: string
+  if (!input.Debug) {
+    r8Path, err = uc.tools.R8(ctx)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+    }
+  }
+  var apksignerPath, errNext10 = uc.tools.ApkSigner(ctx)
+  err = errNext10
+  if (err != null) {
+    return failedResult(projectBuildEntity.BuildPhaseApkSign, err.Error())
+  }
+  // Libraries declare the compile SDK they need in AAR metadata
+  // (Compose: 37.1); the embedded android.jar is API 30, so a
+  // newer platform jar is downloaded and cached when required.
+  var sdkPath, errNext11 = uc.tools.SDKJar()
+  err = errNext11
+  if (err != null) {
+    return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+  }
+  if (env.sdk.after(CompileSDK{Major: 30})) {
+    sdkPath, err = ensurePlatformJar(ctx, uc.cfg, env.sdk)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+    }
+  }
+  var zipalignPath = ""
+  if (wantAPK) {
+    zipalignPath, err = uc.tools.Zipalign(ctx)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseZipalign, err.Error())
+    }
+  }
+  var buildTools = BuildTools{aapt2: aapt2Path, kotlinc: kotlincPath, d8: d8Path, r8: r8Path, apksigner: apksignerPath, zipalign: zipalignPath, sdk: sdkPath}
+  // Neutral scratch name: proto-format resources (the AAB) carry
+  // source paths, so the scratch directory name ships in the
+  // bundle and must not label the tool.
+  var scratch = projectBuildFilepath.Join(projPath, ".build-scratch")
+  {
+    var err = projectBuildOs.MkdirAll(scratch, 0o755)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+    }
+    // Probe the resolved tool versions and origins: the same
+    // sources produce different DEX under different R8 versions.
+    // The detail is debug-only; the normal log stays clean, with
+    // one plain warning when a tool is older than supported.
+  }
+  var r8MetadataSupported = uc.logToolVersions(ctx, buildTools, input.Debug,
+    projectBuildFilepath.Join(scratch, "r8-metadata-probe.json"))
+  // Resources are staged so the app name follows tamk.config on
+  // every build; the project tree is only read.
+  var stagedRes, errNext12 = stageResources(project, projPath, scratch)
+  err = errNext12
+  if (err != null) {
+    return failedResult(projectBuildEntity.BuildPhaseAAPT2Compile, err.Error())
+  }
+  var assetsDir = projectBuildFilepath.Join(projPath, "src", "main", "assets")
+  var kotlinDir = projectBuildFilepath.Join(projPath, "src", "main", "kotlin")
+  // Three independent preparations run together: app resources
+  // (aapt2), library resources (aapt2 pool) and, for WebApps,
+  // staging sources/assets with the runtime generated from the
+  // current tamk.config (start URL, insets, Custom Tab sign-in,
+  // encrypted local assets in release). None reads another's
+  // output; linking below is the first join point. Errors keep
+  // the serial precedence: app resources, staging, libraries.
+  projectBuildLogger.Step("Preparing resources...")
+  var staged: *StagedWebApp
+  var libResZips: []string
+  var stageErrs = make([]error, 3)
+  _ = parallelFor(3, 3, func(i: int): error{
+      switch (i) {
+        case 0: {
+          {
+            var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, aapt2Path, "compile", "--dir",
+                stagedRes, "-o", resZip))
+            if (err != null) {
+              stageErrs[0] = error(`${stageCause(out, err)}`)
+            }
+          }
+        }
+        case 1: {
+          if (project.Type == projectBuildEntity.ProjectTypeWebApp) {
+            staged, stageErrs[1] = stageWebApp(project, projPath, scratch, input.Debug)
+          }
+        }
+        case 2: {
+          libResZips, stageErrs[2] = env.compileLibraryResources(ctx, aapt2Path, uc.executeOutput)
+        }
+      }
+      return null
+    })
+  if (stageErrs[0] != null) {
+    return failedResult(projectBuildEntity.BuildPhaseAAPT2Compile, stageErrs[0].Error())
+  }
+  if (stageErrs[1] != null) {
+    return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, stageErrs[1].Error())
+  }
+  if (staged != null) {
+    kotlinDir = staged.kotlinDir
+    assetsDir = staged.assetsDir
+    if (staged.encrypted) {
+      projectBuildLogger.Debug("Local web assets encrypted (AES-256-GCM, opaque names); --debug keeps them readable")
+    }
+  }
+  // XML projects created before the insetsController ordering fix
+  // carry a MainActivity that crashes on API 30+; stage a fixed
+  // copy instead of editing the project (see xml_activity.go).
+  {
+    var stagedDir, err = stageXMLKotlinSources(project, projPath, scratch)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, err.Error())
+    } else if (stagedDir != "") {
+      kotlinDir = stagedDir
+    }
+    // Library resources and the merged, hardened manifest are shared
+    // by APK/AAB. The manifest the user wrote is never edited: the
+    // hardened copy lives in the scratch directory.
+    if (stageErrs[2] != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAAPT2Compile, stageErrs[2].Error())
+    }
+    var plan = &BuildPlan{debugBuild: input.Debug, scratch: scratch, dexDir: projectBuildFilepath.Join(scratch, "dex"), fingerprints: fingerprints}
+    if (wantAAB && !input.Debug) {
+      if (r8MetadataSupported) {
+        plan.r8MetadataPath = projectBuildFilepath.Join(scratch, "r8.json")
+      } else {
+        projectBuildLogger.Warn("The app bundle will not include the optimization report the store reads; run 'tamk setup' to update the build tools")
+      }
+    }
+    var manifestTree, errNext13 = env.mergedManifestTree(projPath)
+    err = errNext13
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+    }
+    // Version, SDK levels, label and Custom Tab queries follow
+    // tamk.config, not the values baked in at creation time.
+    {
+      var err = syncManifestConfig(manifestTree, project)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+      }
+    }
+    var inject, warnings, guard = hardenManifest(manifestTree, project.PackageName, input.Debug)
+    plan.componentRenames = guard.componentRenames
+    for (var warning of warnings) {
+      projectBuildLogger.Warn(warning)
+    }
+    plan.manifestPath = projectBuildFilepath.Join(scratch, "AndroidManifest.xml")
+    var manifestBuf: projectBuildBytes.Buffer
+    manifestBuf.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+    manifestTree.writeXML(&manifestBuf, "")
+    {
+      var err = projectBuildOs.WriteFile(plan.manifestPath, manifestBuf.Bytes(), 0o644)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+      }
+    }
+    if (len(inject) > 0) {
+      var resDir, err = writeInjectedResources(scratch, inject)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseAAPT2Compile, err.Error())
+      }
+      plan.injectedResZip = projectBuildFilepath.Join(scratch, "tamk-res.zip")
+      {
+        var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, aapt2Path, "compile", "--dir",
+            resDir, "-o", plan.injectedResZip))
+        if (err != null) {
+          return stageFailure(projectBuildEntity.BuildPhaseAAPT2Compile, out, err)
+        }
+      }
+    }
+    if (!input.Debug) {
+      var guardSrcDir, err = writeGuardSource(scratch, project.PackageName, fingerprints, guard)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+      }
+      plan.guardSrcDir = guardSrcDir
+    }
+    // Structured logging is generated into debug and release alike:
+    // 'tamk logs' reads the same tag and file either way.
+    var logSrcDir, errNext14 = writeAppLogSource(scratch, project.PackageName)
+    err = errNext14
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, err.Error())
+    }
+    plan.logSrcDir = logSrcDir
+    // If Guardian is enabled, copy security templates to project. A
+    // missing or unreadable template fails the build: shipping an APK
+    // the user believes is Guardian-protected, without the protection,
+    // is worse than not shipping it.
+    if (input.Guardian) {
+      {
+        var err = uc.injectSecurityTemplates(project, projPath)
+        if (err != null) {
+          return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, err.Error())
+        }
+      }
+    }
+    var result = &projectBuildEntity.BuildResult{Success: true}
+    // Build APK target
+    if (wantAPK) {
+      var r = uc.buildAPK(ctx, project, input, env, buildTools, plan, resZip, libResZips, assetsDir, kotlinDir)
+      if (!r.Success) {
+        return r
+      }
+      result.APKPath = r.APKPath
+    }
+    // Build AAB target
+    if (wantAAB) {
+      var r = uc.buildAAB(ctx, project, input, env, buildTools, plan, resZip, libResZips, assetsDir, kotlinDir)
+      if (!r.Success) {
+        return r
+      }
+      result.AABPath = r.AABPath
+    }
+    // Cleanup shared temp files
+    projectBuildOs.Remove(resZip)
+    projectBuildOs.RemoveAll(scratch)
+    if (!input.Debug) {
+      projectBuildLogger.Info(`Keep the mapping files with this release and never put them in the app: ${projectBuildConfig.DisplayPath(mappingDir(projPath))}`)
+    }
+    if (result.APKPath != "") {
+      projectBuildLogger.Success(`APK ready: ${projectBuildConfig.DisplayPath(result.APKPath)}`)
+    }
+    if (result.AABPath != "") {
+      projectBuildLogger.Success(`AAB ready: ${projectBuildConfig.DisplayPath(result.AABPath)}`)
+    }
+    return result
+  }
+  // optimizeResources shortens resource paths inside the package
+  // (res/layout/activity_main.xml becomes a short opaque path) and
+  // collapses resource entry names in the table to a single opaque
+  // value. Code that looks resources up by name with getIdentifier()
+  // must exempt them in a resources.cfg in the project root
+  // (type/name#no_collapse). Works on binary APK and proto (AAB)
+  // packages alike.
+}
+
+func (uc: *BuildProjectUseCase) optimizeResources(ctx: projectBuildContext.Context, buildTools: BuildTools, projPath: string, inPath: string, outPath: string): error {
+  projectBuildLogger.Debug("Optimizing resources (AAPT2)...")
+  {
+    var err = projectBuildOs.MkdirAll(mappingDir(projPath), 0o755)
+    if (err != null) {
+      return err
+    }
+  }
+  var args = []string{"optimize",
+    "--shorten-resource-paths",
+    "--collapse-resource-names",
+    "--deduplicate-entry-values",
+    "--save-obfuscation-map", projectBuildFilepath.Join(mappingDir(projPath), "resources-obfuscation-map.txt")}
+  {
+    var cfg = projectBuildFilepath.Join(projPath, "resources.cfg")
+    if (fileExists(cfg)) {
+      args = append(args, "--resources-config-path", cfg)
+    }
+  }
+  args = append(args, "-o", outPath, inPath)
+  {
+    var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, buildTools.aapt2, args...))
+    if (err != null) {
+      return error(`${stageCause(out, err)}`)
+    }
+  }
+  return null
+}
+
+func (uc: *BuildProjectUseCase) buildAPK(ctx: projectBuildContext.Context, project: *projectBuildEntity.Project, input: BuildInput, env: *BuildEnvironment, buildTools: BuildTools, plan: *BuildPlan, resZip: string, libResZips: []string, assetsDir: string, kotlinDir: string): *projectBuildEntity.BuildResult {
+  var projPath = input.ProjectPath
+  var apkPath = projectBuildFilepath.Join(projPath, "app.apk")
+  var unsignedPath = projectBuildFilepath.Join(projPath, "app-unsigned.apk")
+  var finalPath = projectBuildFilepath.Join(projPath, apkFilename(project, buildEnvName(input.Debug)))
+  var objDir = projectBuildFilepath.Join(projPath, "obj")
+  var zipalignPath = buildTools.zipalign
+  projectBuildLogger.Debug("Linking resources (AAPT2)...")
+  var genDir = projectBuildFilepath.Join(projPath, "gen")
+  {
+    var err = projectBuildOs.MkdirAll(genDir, 0o755)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+    }
+  }
+  var aaptRules = projectBuildFilepath.Join(plan.scratch, "aapt2-rules.pro")
+  // The R8 resource shrinker consumes proto-format resources, so a
+  // release APK links in proto format, shrinks, then converts back
+  // to the binary format Android installs. Debug links binary
+  // directly and skips shrinking.
+  var linkOutput = apkPath
+  if (!input.Debug) {
+    linkOutput = projectBuildFilepath.Join(plan.scratch, "linked-proto.apk")
+  }
+  var linkArgs = env.linkArgs(!input.Debug, buildTools.sdk, plan.manifestPath, linkOutput, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
+  {
+    var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, buildTools.aapt2, linkArgs...))
+    if (err != null) {
+      return stageFailure(projectBuildEntity.BuildPhaseAAPT2Link, out, err)
+    }
+  }
+  {
+    var err = env.generateLibraryRClasses(project, genDir)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+    }
+  }
+  var shrunkPath = projectBuildFilepath.Join(plan.scratch, "shrunk-proto.apk")
+  var r = uc.compileAndDex(ctx, project, input, env, buildTools, plan, objDir, genDir, kotlinDir, aaptRules, linkOutput, shrunkPath)
+  if (!r.Success) {
+    return r
+  }
+  projectBuildLogger.Step("Packaging the app...")
+  if (!input.Debug) {
+    projectBuildLogger.Debug("Converting shrunk resources to binary format (AAPT2)...")
+    {
+      var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, buildTools.aapt2, "convert",
+          "--output-format", "binary", "-o", apkPath, shrunkPath))
+      if (err != null) {
+        return stageFailure(projectBuildEntity.BuildPhaseAAPT2Link, out, err)
+      }
+    }
+  }
+  projectBuildLogger.Debug("Packaging DEX into APK...")
+  var entries = env.jniEntries()
+  for (var dex of dexFiles(plan.dexDir)) {
+    entries[projectBuildFilepath.Base(dex)] = dex
+  }
+  // ServiceLoader registrations R8 rewrote to the obfuscated names
+  // (e.g. the coroutines Main dispatcher factory). Without them the
+  // renamed implementations are undiscoverable at runtime.
+  for (var entry, src of serviceEntries(plan.dexDir)) {
+    entries[entry] = src
+  }
+  {
+    var err = addEntriesToZip(apkPath, entries)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhasePackageDEX, err.Error())
+    }
+  }
+  if (!input.Debug) {
+    var optimizedPath = projectBuildFilepath.Join(plan.scratch, "optimized.apk")
+    {
+      var err = uc.optimizeResources(ctx, buildTools, projPath, apkPath, optimizedPath)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhasePackageDEX, err.Error())
+      }
+    }
+    {
+      var err = projectBuildOs.Rename(optimizedPath, apkPath)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhasePackageDEX, err.Error())
+      }
+    }
+  }
+  projectBuildLogger.Debug("Aligning (zipalign)...")
+  // -p page-aligns native libraries so they can be mapped directly.
+  {
+    var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", apkPath, unsignedPath))
+    if (err != null) {
+      return stageFailure(projectBuildEntity.BuildPhaseZipalign, out, err)
+    }
+  }
+  var keystorePath = resolveKeystorePath(projPath, uc.cfg.Keystore)
+  projectBuildLogger.Step("Signing the app...")
+  var signArgs = apksignerArgv(buildTools.apksigner)
+  signArgs = append(signArgs, "sign",
+    "--ks", keystorePath,
+    "--ks-pass", "env:TAMK_KS_PASS",
+    "--out", finalPath,
+    unsignedPath,
+  )
+  var signCmd = projectBuildExec.CommandContext(ctx, signArgs[0], signArgs[1:]...)
+  signCmd.Env = append(projectBuildOs.Environ(), "TAMK_KS_PASS="+input.Password)
+  {
+    var out, err = uc.executeOutput(signCmd)
+    if (err != null) {
+      return stageFailure(projectBuildEntity.BuildPhaseApkSign, out, err)
+    }
+  }
+  {
+    var err = assertNoMappingInPackage(finalPath)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseApkSign, err.Error())
+    }
+  }
+  if (!input.Debug) {
+    {
+      var err = uc.verifySignedCertificate(ctx, buildTools.apksigner, finalPath, plan.fingerprints)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseApkSign, err.Error())
+      }
+    }
+  }
+  projectBuildOs.RemoveAll(objDir)
+  projectBuildOs.Remove(apkPath)
+  projectBuildOs.Remove(unsignedPath)
+  {
+    var _, err = projectBuildOs.Stat(genDir)
+    if (err == null) {
+      projectBuildOs.RemoveAll(genDir)
+    }
+  }
+  return &projectBuildEntity.BuildResult{Success: true, APKPath: finalPath}
+}
+
+func (uc: *BuildProjectUseCase) buildAAB(ctx: projectBuildContext.Context, project: *projectBuildEntity.Project, input: BuildInput, env: *BuildEnvironment, buildTools: BuildTools, plan: *BuildPlan, resZip: string, libResZips: []string, assetsDir: string, kotlinDir: string): *projectBuildEntity.BuildResult {
+  var projPath = input.ProjectPath
+  var protoAPK = projectBuildFilepath.Join(projPath, "base.apk")
+  var moduleDir = projectBuildFilepath.Join(projPath, "assets", "cache", "aab-module")
+  var moduleZip = projectBuildFilepath.Join(projPath, "module.zip")
+  var aabPath = projectBuildFilepath.Join(projPath, "bundle.aab")
+  var finalPath = projectBuildFilepath.Join(projPath, aabFilename(project, buildEnvName(input.Debug)))
+  var objDir = projectBuildFilepath.Join(projPath, "obj")
+  projectBuildLogger.Debug("Linking resources in proto format (AAPT2)...")
+  var genDir = projectBuildFilepath.Join(projPath, "gen")
+  {
+    var err = projectBuildOs.MkdirAll(genDir, 0o755)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+    }
+  }
+  var aaptRules = projectBuildFilepath.Join(plan.scratch, "aapt2-rules.pro")
+  var linkArgs = env.linkArgs(true, buildTools.sdk, plan.manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
+  {
+    var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, buildTools.aapt2, linkArgs...))
+    if (err != null) {
+      return stageFailure(projectBuildEntity.BuildPhaseAAPT2Link, out, err)
+    }
+  }
+  {
+    var err = env.generateLibraryRClasses(project, genDir)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
+    }
+  }
+  var shrunkPath = projectBuildFilepath.Join(plan.scratch, "shrunk-proto.apk")
+  var r = uc.compileAndDex(ctx, project, input, env, buildTools, plan, objDir, genDir, kotlinDir, aaptRules, protoAPK, shrunkPath)
+  if (!r.Success) {
+    return r
+  }
+  if (!input.Debug) {
+    var optimizedPath = projectBuildFilepath.Join(plan.scratch, "optimized-proto.apk")
+    {
+      var err = uc.optimizeResources(ctx, buildTools, projPath, shrunkPath, optimizedPath)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhasePackageDEX, err.Error())
+      }
+    }
+    {
+      var err = projectBuildOs.Rename(optimizedPath, protoAPK)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+      }
+    }
+  }
+  // Build AAB module structure manually and sign directly,
+  // avoiding bundletool which requires complex proto-APK restructuring.
+  // An AAB is a ZIP with internal structure:
+  //   base/manifest/AndroidManifest.xml
+  //   base/dex/classes.dex
+  //   base/resources.pb
+  //   base/res/...
+  //   base/assets/...
+  projectBuildLogger.Step("Packaging the app bundle...")
+  projectBuildOs.RemoveAll(moduleDir)
+  var baseDir = projectBuildFilepath.Join(moduleDir, "base")
+  {
+    var err = projectBuildOs.MkdirAll(projectBuildFilepath.Join(baseDir, "manifest"), 0o755)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+    }
+  }
+  {
+    var err = projectBuildOs.MkdirAll(projectBuildFilepath.Join(baseDir, "dex"), 0o755)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+    }
+    // Extract proto APK into module dir
+  }
+  {
+    var err = extractZipFile(protoAPK, baseDir)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+    }
+    // Rearrange AndroidManifest into manifest/
+  }
+  var manifestSrc = projectBuildFilepath.Join(baseDir, "AndroidManifest.xml")
+  var manifestDst = projectBuildFilepath.Join(baseDir, "manifest", "AndroidManifest.xml")
+  {
+    var _, err = projectBuildOs.Stat(manifestSrc)
+    if (err == null) {
+      {
+        var err = projectBuildOs.Rename(manifestSrc, manifestDst)
+        if (err != null) {
+          return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+        }
+      }
+    }
+    // Move every DEX (multidex included) into dex/
+  }
+  for (var dexSrc of dexFiles(plan.dexDir)) {
+    var dexDst = projectBuildFilepath.Join(baseDir, "dex", projectBuildFilepath.Base(dexSrc))
+    {
+      var err = copyFileAtomic(dexSrc, dexDst)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+      }
+    }
+  }
+  // ServiceLoader registrations go to base/root/, the AAB location
+  // for files that land at the generated APK root.
+  for (var entry, src of serviceEntries(plan.dexDir)) {
+    var dest = projectBuildFilepath.Join(baseDir, "root", projectBuildFilepath.FromSlash(entry))
+    {
+      var err = copyFileAtomic(src, dest)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+      }
+    }
+  }
+  // Native libraries from AARs go to base/lib/<abi>/.
+  for (var entry, src of env.jniEntries()) {
+    var dest = projectBuildFilepath.Join(baseDir, projectBuildFilepath.FromSlash(entry))
+    {
+      var err = copyFileAtomic(src, dest)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+      }
+    }
+  }
+  // Zip module content (baseDir) into module.zip for bundletool
+  projectBuildOs.Remove(moduleZip)
+  {
+    var err = zipDir(baseDir, moduleZip)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+    }
+    // Build AAB via bundletool
+  }
+  projectBuildLogger.Debug("Building Android App Bundle...")
+  projectBuildOs.Remove(aabPath)
+  var bundletoolPath, err = uc.tools.Bundletool(ctx)
+  if (err != null) {
+    return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+  }
+  var btArgs = toolArgv(bundletoolPath)
+  btArgs = append(btArgs, "build-bundle",
+    "--modules", moduleZip,
+    "--output", aabPath,
+  )
+  var btCmd = projectBuildExec.CommandContext(ctx, btArgs[0], btArgs[1:]...)
+  {
+    var out, err = uc.executeOutput(btCmd)
+    if (err != null) {
+      return stageFailure(projectBuildEntity.BuildPhaseAABBuild, out, err)
+    }
+    // Embed only the R8 stats (r8.json: percentages, no names) where
+    // Play reads them. mapping.txt stays outside the package.
+  }
+  if (plan.r8MetadataPath != "" && fileExists(plan.r8MetadataPath)) {
+    {
+      var err = addEntriesToZip(aabPath, map[string]string{r8MetadataEntry: plan.r8MetadataPath})
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseAABBuild, `embed the optimization report in the app bundle: ${err}`)
+      }
+    }
+  }
+  var keystorePath = resolveKeystorePath(projPath, uc.cfg.Keystore)
+  projectBuildLogger.Step("Signing the app bundle...")
+  var minSdk = extractMinSdkVersion(plan.manifestPath)
+  var signArgs = apksignerArgv(buildTools.apksigner)
+  signArgs = append(signArgs, "sign",
+    "--ks", keystorePath,
+    "--ks-pass", "env:TAMK_KS_PASS",
+    "--min-sdk-version", minSdk,
+    "--out", finalPath,
+    aabPath,
+  )
+  var signCmd = projectBuildExec.CommandContext(ctx, signArgs[0], signArgs[1:]...)
+  signCmd.Env = append(projectBuildOs.Environ(), "TAMK_KS_PASS="+input.Password)
+  {
+    var out, err = uc.executeOutput(signCmd)
+    if (err != null) {
+      return stageFailure(projectBuildEntity.BuildPhaseApkSign, out, err)
+    }
+  }
+  {
+    var err = assertNoMappingInPackage(finalPath)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseApkSign, err.Error())
+    }
+  }
+  projectBuildOs.RemoveAll(objDir)
+  projectBuildOs.Remove(protoAPK)
+  projectBuildOs.Remove(aabPath)
+  projectBuildOs.Remove(moduleZip)
+  projectBuildOs.RemoveAll(moduleDir)
+  {
+    var _, err = projectBuildOs.Stat(genDir)
+    if (err == null) {
+      projectBuildOs.RemoveAll(genDir)
+    }
+  }
+  return &projectBuildEntity.BuildResult{Success: true, AABPath: finalPath}
+}
+
+// compileAndDex compiles Kotlin sources and converts to DEX. Shared
+// between APK and AAB builds. Release runs R8 in full mode over the
+// classes and the linked resources (resourceIn -> resourceOut);
+// debug runs D8 with debug information and no shrinking.
+func (uc: *BuildProjectUseCase) compileAndDex(ctx: projectBuildContext.Context, project: *projectBuildEntity.Project, input: BuildInput, env: *BuildEnvironment, buildTools: BuildTools, plan: *BuildPlan, objDir: string, genDir: string, kotlinDir: string, aaptRules: string, resourceIn: string, resourceOut: string): *projectBuildEntity.BuildResult {
+  var projPath = input.ProjectPath
+  var debug = input.Debug
+  if (plan.compiled) {
+    if (!debug && plan.shrunkProto != "" && resourceOut != "") {
+      var data, err = projectBuildOs.ReadFile(plan.shrunkProto) // #nosec G304 -- scratch file written by this build
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+      }
+      {
+        var err = projectBuildOs.WriteFile(resourceOut, data, 0o644)
+        if (err != null) {
+          return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+        }
+      }
+    }
+    return &projectBuildEntity.BuildResult{Success: true}
+  }
+  var phase = projectBuildEntity.BuildPhaseR8
+  if (debug) {
+    phase = projectBuildEntity.BuildPhaseD8
+  }
+  // Start from a clean object dir and no stale DEX: classes from deleted
+  // sources (or a previous multidex split) must not leak into the APK.
+  _ = projectBuildOs.RemoveAll(objDir)
+  _ = projectBuildOs.RemoveAll(plan.dexDir)
+  {
+    var err = projectBuildOs.MkdirAll(plan.dexDir, 0o755)
+    if (err != null) {
+      return failedResult(phase, err.Error())
+    }
+    // Legacy builds wrote the DEX into the project root; never let a
+    // stale one be packaged again.
+  }
+  for (var stale of dexFiles(projPath)) {
+    _ = projectBuildOs.Remove(stale)
+  }
+  {
+    var err = projectBuildOs.MkdirAll(objDir, 0o755)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, err.Error())
+    }
+    // Generated R.java files must become bytecode: kotlinc reads Java
+    // sources for symbols but emits no .class for them, and library
+    // bytecode references R fields by package at runtime.
+  }
+  var rCompiled, err = compileRClasses(ctx, genDir, objDir, buildTools.sdk, uc.executeOutput)
+  if (err != null) {
+    return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, err.Error())
+  }
+  if (!rCompiled && len(env.aarLibs) > 0) {
+    return failedResult(projectBuildEntity.BuildPhaseKotlinCompile,
+      "a JDK 21 is required to compile the library resources; install it and set JAVA_HOME or put it on the PATH")
+  }
+  var classpathParts = []string{buildTools.sdk, objDir}
+  classpathParts = append(classpathParts, env.classesJars()...)
+  var classpath = projectBuildStrings.Join(classpathParts, string(projectBuildOs.PathListSeparator))
+  var kotlinArgs = []string{kotlinDir}
+  if (plan.guardSrcDir != "") {
+    kotlinArgs = append(kotlinArgs, plan.guardSrcDir)
+  }
+  if (plan.logSrcDir != "") {
+    kotlinArgs = append(kotlinArgs, plan.logSrcDir)
+  }
+  if (!rCompiled) {
+    // No javac: kotlinc still needs R symbols; app R fields are
+    // final constants and inline into the app bytecode.
+    kotlinArgs = append(kotlinArgs, genDir)
+  }
+  kotlinArgs = append(kotlinArgs, "-cp", classpath, "-d", objDir)
+  if (env.compose) {
+    var pluginJar = composeCompilerPluginJar(buildTools.kotlinc)
+    if (pluginJar == "") {
+      return failedResult(projectBuildEntity.BuildPhaseKotlinCompile,
+        "the Compose compiler support was not found next to the Kotlin compiler; run 'tamk setup' to repair the build tools")
+    }
+    kotlinArgs = append(kotlinArgs, "-Xplugin="+pluginJar)
+  }
+  if (env.compose || len(env.aarLibs) > 0) {
+    // AndroidX libraries are compiled for JVM 17; app bytecode
+    // inlining their inline functions must target the same level.
+    // The dexer desugars for the manifest minSdk.
+    kotlinArgs = append(kotlinArgs, "-jvm-target", "17")
+  }
+  if (!debug) {
+    // No SMAP/source-debug extension (it embeds file names and line
+    // mappings), no parameter-name assertions, assertions off.
+    kotlinArgs = append(kotlinArgs,
+      "-Xno-source-debug-extension",
+      "-Xno-param-assertions",
+      "-Xno-call-assertions",
+      "-Xno-receiver-assertions",
+      "-Xassertions=always-disable",
+    )
+  }
+  var kotlinCmd = withJDKEnv(projectBuildExec.CommandContext(ctx, buildTools.kotlinc, kotlinArgs...), uc.cfg.ToolsDir)
+  {
+    var out, err = uc.executeWithLoading("Compiling code", kotlinCmd)
+    if (err != null) {
+      projectBuildLogger.Debug(`Kotlin compile output: ${stageCause(out, err)}`)
+      return stageFailure(projectBuildEntity.BuildPhaseKotlinCompile, out, err)
+    }
+  }
+  var classFiles: []string
+  projectBuildFilepath.Walk(objDir, func(path: string, info: projectBuildOs.FileInfo, err: error): error{
+      if (err == null && !info.IsDir() && projectBuildStrings.HasSuffix(path, ".class")) {
+        classFiles = append(classFiles, path)
+      }
+      return null
+    })
+  if (len(classFiles) == 0) {
+    return failedResult(phase, "compiling produced no code to package")
+  }
+  var libJars, errNext15 = dexInputJars(env.classesJars(), buildTools.kotlinc)
+  err = errNext15
+  if (err != null) {
+    return failedResult(phase, err.Error())
+  }
+  var minSdk = extractMinSdkVersion(plan.manifestPath)
+  var pgConf, mapOutput = "", ""
+  if (!debug) {
+    var mapDir = mappingDir(projPath)
+    {
+      var err = projectBuildOs.MkdirAll(mapDir, 0o755)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+      }
+    }
+    var dictionaryPath = projectBuildFilepath.Join(plan.scratch, "obfuscation-dictionary.txt")
+    {
+      var err = projectBuildOs.WriteFile(dictionaryPath, []byte(obfuscationDictionary()), 0o600)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+      }
+    }
+    var rules = releaseKeepRules(project.PackageName, dictionaryPath,
+      projectBuildFilepath.Join(mapDir, "seeds.txt"), projectBuildFilepath.Join(mapDir, "usage.txt"))
+    if (aaptRules != "") {
+      {
+        var data, err = projectBuildOs.ReadFile(aaptRules)
+        if (err == null && len(data) > 0) {
+          var renamedTargets = map[string]bool{}
+          for (var target of plan.componentRenames) {
+            renamedTargets[target] = true
+          }
+          rules += "\n# Rules generated by aapt2 from the manifest and resources\n" +
+          neutralizeAaptKeepRules(string(data), project.PackageName, renamedTargets) + "\n"
+        }
+      }
+    }
+    rules += env.consumerKeepRules()
+    rules += projectCustomRules(projPath)
+    if (len(plan.componentRenames) > 0) {
+      // The manifest already declares these components under
+      // illegible names; force R8 to rename the classes to
+      // exactly those names so manifest and DEX agree.
+      var applyPath = projectBuildFilepath.Join(plan.scratch, "component-mapping.txt")
+      {
+        var err = projectBuildOs.WriteFile(applyPath, []byte(applyMappingRules(plan.componentRenames)), 0o600)
+        if (err != null) {
+          return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+        }
+      }
+      rules += "\n-applymapping " + applyPath + "\n"
+    }
+    pgConf = projectBuildFilepath.Join(plan.scratch, "r8-rules.pro")
+    {
+      var err = projectBuildOs.WriteFile(pgConf, []byte(rules), 0o600)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+      }
+      // Keep an auditable copy of the exact rules next to the mapping.
+    }
+    _ = projectBuildOs.WriteFile(projectBuildFilepath.Join(mapDir, "r8-rules.pro"), []byte(rules), 0o644)
+    mapOutput = projectBuildFilepath.Join(mapDir, "mapping.txt")
+  }
+  var args = buildDexArgs(debug, buildTools.sdk, plan.dexDir, minSdk, pgConf, mapOutput, plan.r8MetadataPath,
+    resourceIn, resourceOut, classFiles, libJars)
+  if (!debug) {
+    var r8Args = append(toolArgv(buildTools.r8), args...)
+    var r8Cmd = projectBuildExec.CommandContext(ctx, r8Args[0], r8Args[1:]...)
+    {
+      var out, err = uc.executeWithLoading("Optimizing and protecting code", r8Cmd)
+      if (err != null) {
+        return stageFailure(projectBuildEntity.BuildPhaseR8, out, err)
+      }
+    }
+  } else {
+    var d8Args = append(toolArgv(buildTools.d8), args...)
+    var d8Cmd = projectBuildExec.CommandContext(ctx, d8Args[0], d8Args[1:]...)
+    {
+      var out, err = uc.executeWithLoading("Preparing code", d8Cmd)
+      if (err != null) {
+        return stageFailure(projectBuildEntity.BuildPhaseD8, out, err)
+      }
+    }
+  }
+  if (len(dexFiles(plan.dexDir)) == 0) {
+    return failedResult(phase, "optimizing produced no code to package")
+  }
+  if (!debug) {
+    for (var dex of dexFiles(plan.dexDir)) {
+      {
+        var err = stripDexDebugInfo(dex)
+        if (err != null) {
+          return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+        }
+      }
+    }
+    {
+      var err = assertNoReadableGeneratedNames(plan.dexDir, resourceOut)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+      }
+    }
+    {
+      var err = verifyComponentRenames(mapOutput, plan.componentRenames)
+      if (err != null) {
+        return failedResult(projectBuildEntity.BuildPhaseR8, err.Error())
+      }
+    }
+    plan.shrunkProto = resourceOut
+    if (plan.r8MetadataPath != "") {
+      {
+        var err = finalizeR8Metadata(plan.r8MetadataPath, plan.dexDir)
+        if (err != null) {
+          // Never embed malformed or invented stats: drop
+          // the metadata and say so.
+          projectBuildLogger.Warn("The optimization report could not be included in the app bundle")
+          projectBuildLogger.Debug(`R8 build metadata unusable: ${err}`)
+          _ = projectBuildOs.Remove(plan.r8MetadataPath)
+          plan.r8MetadataPath = ""
+        }
+      }
+    }
+  }
+  plan.compiled = true
+  return &projectBuildEntity.BuildResult{Success: true}
+}
+
+// securityTemplates are the Guardian sources injected into a project
+// when --guardian is requested. Every one of them must resolve
+// through the same override-then-embedded path as project templates.
+var securityTemplates = []string{
+  "GuardianBridge.kt.tmpl",
+  "RASPSecurityModule.kt.tmpl",
+  "CertificatePinner.kt.tmpl",
+  "IntegrityVerifier.kt.tmpl",
+  "StringObfuscator.kt.tmpl",
+}
+
+// injectSecurityTemplates copies the Guardian security templates into
+// the project sources. Any template that cannot be loaded or written
+// is an error: the previous implementation skipped missing templates
+// at debug level and still reported all of them injected, so a build
+// could claim Guardian protection it did not contain.
+func (uc: *BuildProjectUseCase) injectSecurityTemplates(project: *projectBuildEntity.Project, projPath: string): error {
+  var securityDir = projectBuildFilepath.Join(projPath, "src", "main", "kotlin",
+    projectBuildStrings.ReplaceAll(project.PackageName, ".", "/"), "security")
+  {
+    var err = projectBuildOs.MkdirAll(securityDir, 0o755)
+    if (err != null) {
+      return error(`failed to create security directory ${securityDir}`, err)
+    }
+  }
+  var injected = 0
+  for (var tmpl of securityTemplates) {
+    var data, override, err = projectBuildBundled.Load(uc.cfg.TAMKHome, "security/kotlin", tmpl)
+    if (err != null) {
+      return error(`guardian security template ${tmpl}`, err)
+    }
+    if (override != "") {
+      projectBuildLogger.Debug(`Using security template override ${override}`)
+    }
+    var content = projectBuildStrings.ReplaceAll(string(data), "{{PACKAGE}}", project.PackageName)
+    var outName = projectBuildStrings.TrimSuffix(tmpl, ".tmpl")
+    {
+      var err = projectBuildOs.WriteFile(projectBuildFilepath.Join(securityDir, outName), []byte(content), 0o644)
+      if (err != null) {
+        return error(`failed to write security template ${outName}`, err)
+      }
+    }
+    injected++
+  }
+  projectBuildLogger.Debug(`Guardian security templates injected to ${securityDir}: ${injected:d} templates`)
+  return null
+}
+
+func (uc: *BuildProjectUseCase) executeCommand(cmd: *projectBuildExec.Cmd): error {
+  cmd.Stdout = projectBuildOs.Stderr
+  cmd.Stderr = projectBuildOs.Stderr
+  return cmd.Run()
+}
+
+func (uc: *BuildProjectUseCase) executeOutput(cmd: *projectBuildExec.Cmd): ([]byte, error) {
+  return cmd.CombinedOutput()
+}
+
+// executeWithLoading runs a long, silent build stage (Kotlin
+// compile, R8, D8) behind the loading spinner: the stage output is
+// captured exactly as executeOutput does and only surfaces on
+// failure, while the terminal shows the stage name and real elapsed
+// time instead of a frozen screen. Fast stages keep their plain
+// logger.Step lines; a spinner there would just flicker.
+func (uc: *BuildProjectUseCase) executeWithLoading(label: string, cmd: *projectBuildExec.Cmd): ([]byte, error) {
+  var out: []byte
+  var err = projectBuildProgress.Run(projectBuildOs.Stderr, label, func(): error{
+      var runErr: error
+      out, runErr = cmd.CombinedOutput()
+      return runErr
+    })
+  return out, err
+}
+
+// stageCause is the one cause every build stage reports: the
+// tool's own output when it said something, and the exec error
+// itself when it did not. A tool that cannot even start (an
+// interpreter this device does not have, a missing executable
+// bit) produces no output at all, and reporting only that empty
+// output once turned every such failure into "build failed while
+// compiling code: " with nothing after the colon — no cause, no
+// path, no exit status, nothing to act on. The error carries all
+// three, so it is the cause whenever the output is empty.
+func stageCause(out: []byte, err: error): string {
+  {
+    var cause = projectBuildStrings.TrimSpace(string(out))
+    if (cause != "") {
+      return cause
+    }
+  }
+  if (err != null) {
+    return err.Error()
+  }
+  return "the tool produced no output and reported no error; run 'tamk setup' to repair the build tools"
+}
+
+// stageFailure is failedResult with stageCause, so no stage can
+// report an empty cause by forgetting the error half.
+func stageFailure(phase: projectBuildEntity.BuildPhase, out: []byte, err: error): *projectBuildEntity.BuildResult {
+  return failedResult(phase, stageCause(out, err))
+}
+
+func failedResult(phase: projectBuildEntity.BuildPhase, msg: string): *projectBuildEntity.BuildResult {
+  // No logging here: the caller surfaces ErrorMsg once. Logging at every
+  // layer printed the same failure three times (here, cobra, main).
+  var err = &projectBuildTamkerrors.BuildError{Phase: string(phase), Err: error(`${msg}`)}
+  return &projectBuildEntity.BuildResult{
+    Success:  false,
+    Phase:    phase,
+    ErrorMsg: err.Error(),
+  }
+}
+
+export { NewBuildProjectUseCase, MissingBuildTools, DownloadMissingBuildTools, PreflightBuildToolsFor, FullBuild, AssetsOnlyBuild, BuildProjectUseCase, BuildInput }

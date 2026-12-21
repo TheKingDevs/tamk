@@ -1,0 +1,837 @@
+package usecase
+
+
+
+
+import deviceTestBytes from "bytes"
+import deviceTestContext from "context"
+import deviceTestOs from "os"
+import deviceTestFilepath from "path/filepath"
+import deviceTestStrings from "strings"
+import deviceTestTime from "time"
+import deviceTestConfig from "tamk/config"
+
+// AnonShape6c4205 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape6c4205 {
+  platformValue: DevicePlatform
+  methodValue: DeviceMethod
+  purpose: DevicePurpose
+  want: bool
+
+}
+
+// AnonShapeD37839 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeD37839 {
+  kindValue: DeviceMethod
+  stateValue: string
+
+}
+
+// AnonShapeF735ec is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShapeF735ec {
+  platformValue: DevicePlatform
+  env: deviceTestConfig.Environment
+  want: string
+
+}
+
+// fakeADB records every invocation (argv and stdin separately, so
+// tests can prove the pairing code never reaches argv) and answers
+// through a handler.
+interface FakeADB {
+  calls: []FakeCall
+  handler: func(args: []string, stdin: string): (string, error)
+}
+
+interface FakeCall {
+  args: []string
+  stdin: string
+}
+
+func (f: *FakeADB) runFake(_: deviceTestContext.Context, _: string, stdin: string, args: ...string): (string, error) {
+  f.calls = append(f.calls, FakeCall{args: append([]string(null), args...), stdin: stdin})
+  if (f.handler == null) {
+    return "", null
+  }
+  return f.handler(args, stdin)
+}
+
+func (f: *FakeADB) count(verb: string): int {
+  var n = 0
+  for (var c of f.calls) {
+    for (var arg of c.args) {
+      if (arg == verb) {
+        n++
+        break
+      }
+    }
+  }
+  return n
+}
+
+func testDeviceUC(t: *TestT, platform: DevicePlatform, fake: *FakeADB): *DeviceUseCase {
+  t.Helper()
+  var cfg = &deviceTestConfig.Config{TAMKHome: t.TempDir()}
+  var uc = NewDeviceUseCase(cfg)
+  uc.platformValue = platform
+  uc.findADB = func(): string{ return "/fake/adb" }
+  uc.runADB = fake.runFake
+  uc.sleep = func(_arg0: deviceTestContext.Context, _arg1: deviceTestTime.Duration): error{ return null }
+  return uc
+}
+
+func devicesHandler(listing: string): func([]string, string): (string, error) {
+  return func(args: []string, _: string): (string, error) {
+    if (len(args) > 0 && args[0] == "devices") {
+      return listing, null
+    }
+    return "", null
+  }
+}
+
+func TestParseDeviceEndpoint() {
+  var t = newTestT()
+  defer t.finish()
+  var valid = map[string]string{
+    "192.168.0.10:37123":   "192.168.0.10:37123",
+    " 10.0.0.5:5555 ":      "10.0.0.5:5555",
+    "phone.local:37123":    "phone.local:37123",
+    "PHONE:37123":          "phone:37123",
+    "[fe80::1]:37123":      "[fe80::1]:37123",
+    "localhost:5555":       "localhost:5555",
+    "my-phone-2.lan:40231": "my-phone-2.lan:40231",
+  }
+  for (var in, want of valid) {
+    var got, err = ParseDeviceEndpoint(in)
+    if (err != null || got != want) {
+      t.Errorf("ParseDeviceEndpoint(%q) = %q, %v; want %q", in, got, err, want)
+    }
+  }
+  var invalid = []string{
+    "", "192.168.0.10", "192.168.0.10:", ":37123",
+    "192.168.0.10:0", "192.168.0.10:65536", "192.168.0.10:abc",
+    "http://192.168.0.10:37123", "192.168.0.10:37123/path",
+    "user@192.168.0.10:37123", "192.168.0.999:37123",
+    "0.0.0.0:37123", "bad_host:37123", "-bad:37123",
+    "192.168.0.10:37123 extra", "fe80::1:37123",
+    // Real mistypes from the phone: a part over 255, and a
+    // letter inside what is meant as an IP address. An IP is
+    // only numbers and dots; the letter form must not pass
+    // as a hostname and advance the flow.
+    "192.168.1182.18:30207", "192.1y81.18:28189",
+    "192.168.1a.18:28189", "192.168.1.18x:28189",
+    "phone.123:37123", "192.168.0.10:+37123",
+    "192.168.0.10:-1", "192.168.0.10:37a23",
+  }
+  for (var in of invalid) {
+    {
+      var got, err = ParseDeviceEndpoint(in)
+      if (err == null) {
+        t.Errorf("ParseDeviceEndpoint(%q) = %q, want error", in, got)
+      }
+    }
+  }
+}
+
+func TestValidatePairingCode() {
+  var t = newTestT()
+  defer t.finish()
+  {
+    var got, err = ValidatePairingCode("123456")
+    if (err != null || got != "123456") {
+      t.Errorf("valid code = %q, %v", got, err)
+    }
+  }
+  for (var bad of []string{"", "12345", "1234567", "12a456", "abcdef", "123 456", " 123456", "123456 ", "12 3456"}) {
+    var _, err = ValidatePairingCode(bad)
+    if (err == null) {
+      t.Errorf("ValidatePairingCode(%q) succeeded, want error", bad)
+      continue
+    }
+    if (bad != "" && deviceTestStrings.Contains(err.Error(), bad)) {
+      t.Errorf("error echoes the code %q: %v", bad, err)
+    }
+  }
+}
+
+// The matrix is the contract: every method on every system, per
+// purpose, with the recommended method named.
+func TestDeviceMethodMatrix() {
+  var t = newTestT()
+  defer t.finish()
+  type cell AnonShape6c4205
+  var cells = []cell{
+    {PlatformLinux, MethodUSB, PurposeConnect, true},
+    {PlatformMacOS, MethodUSB, PurposeLogs, true},
+    {PlatformWindows, MethodUSB, PurposeInstall, true},
+    {PlatformTermux, MethodUSB, PurposeConnect, false},
+    {PlatformTermux, MethodUSB, PurposeInstall, false},
+    {PlatformTermux, MethodUSB, PurposeLogs, false},
+    {PlatformLinux, MethodWiFi, PurposeConnect, true},
+    {PlatformMacOS, MethodWiFi, PurposeLogs, true},
+    {PlatformWindows, MethodWiFi, PurposeInstall, true},
+    {PlatformTermux, MethodWiFi, PurposeConnect, true},
+    {PlatformTermux, MethodWiFi, PurposeLogs, true},
+    {PlatformLinux, MethodEmulator, PurposeConnect, true},
+    {PlatformMacOS, MethodEmulator, PurposeLogs, true},
+    {PlatformWindows, MethodEmulator, PurposeInstall, true},
+    {PlatformTermux, MethodEmulator, PurposeConnect, false},
+    {PlatformLinux, MethodLAN, PurposeInstall, true},
+    {PlatformMacOS, MethodLAN, PurposeInstall, true},
+    {PlatformWindows, MethodLAN, PurposeInstall, true},
+    {PlatformTermux, MethodLAN, PurposeInstall, true},
+    {PlatformLinux, MethodLAN, PurposeLogs, false},
+    {PlatformTermux, MethodLAN, PurposeConnect, false},
+    {PlatformTermux, MethodLocal, PurposeInstall, true},
+    {PlatformTermux, MethodLocal, PurposeConnect, false},
+    {PlatformTermux, MethodLocal, PurposeLogs, true},
+    {PlatformLinux, MethodLocal, PurposeInstall, false},
+    {PlatformMacOS, MethodLocal, PurposeLogs, false},
+    {PlatformWindows, MethodLocal, PurposeConnect, false},
+  }
+  for (var c of cells) {
+    {
+      var got = DeviceMethodSupport(c.platformValue, c.methodValue, c.purpose).Supported
+      if (got != c.want) {
+        t.Errorf("support(%s, %s, %s) = %v, want %v", c.platformValue, c.methodValue, c.purpose, got, c.want)
+      }
+    }
+  }
+  var recommended = map[DevicePlatform]map[DevicePurpose]DeviceMethod{
+    PlatformLinux:   {PurposeConnect: MethodUSB, PurposeLogs: MethodUSB, PurposeInstall: MethodUSB},
+    PlatformMacOS:   {PurposeConnect: MethodUSB, PurposeLogs: MethodUSB, PurposeInstall: MethodUSB},
+    PlatformWindows: {PurposeConnect: MethodUSB, PurposeLogs: MethodUSB, PurposeInstall: MethodUSB},
+    PlatformTermux:  {PurposeConnect: MethodWiFi, PurposeLogs: MethodWiFi, PurposeInstall: MethodLocal},
+  }
+  for (var platform, byPurpose of recommended) {
+    for (var purpose, want of byPurpose) {
+      {
+        var got = RecommendedDeviceMethod(platform, purpose)
+        if (got != want) {
+          t.Errorf("recommended(%s, %s) = %s, want %s", platform, purpose, got, want)
+        }
+      }
+      if (!DeviceMethodSupport(platform, want, purpose).Supported) {
+        t.Errorf("recommended %s on %s for %s is not supported", want, platform, purpose)
+      }
+    }
+  }
+}
+
+// An unsupported method names the system, the alternative and the
+// recommended method, and never reaches adb.
+func TestUnsupportedMethodError() {
+  var t = newTestT()
+  defer t.finish()
+  var fake = &FakeADB{}
+  var uc = testDeviceUC(t, PlatformTermux, fake)
+  var _, err = uc.Connect(deviceTestContext.Background(), ConnectOptions{Method: MethodUSB})
+  if (err == null) {
+    t.Fatal("usb connect in Termux succeeded")
+  }
+  for (var want of []string{"usb", "not supported", "Termux", "wifi", "Recommended"}) {
+    if (!deviceTestStrings.Contains(err.Error(), want)) {
+      t.Errorf("error %q missing %q", err, want)
+    }
+  }
+  if (len(fake.calls) != 0) {
+    t.Errorf("unsupported method reached adb: %v", fake.calls)
+  }
+  var desktop = testDeviceUC(t, PlatformLinux, &FakeADB{})
+  _, err = desktop.Connect(deviceTestContext.Background(), ConnectOptions{Method: MethodLocal})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "not supported") ||
+  !deviceTestStrings.Contains(err.Error(), "usb")) {
+    t.Errorf("local connect on Linux error = %v", err)
+  }
+  {
+    var err = desktop.CheckMethod(MethodLAN, PurposeLogs)
+    if (err == null ||
+    !deviceTestStrings.Contains(err.Error(), "not supported") ||
+    !deviceTestStrings.Contains(err.Error(), "Recommended")) {
+      t.Errorf("lan logs error = %v", err)
+    }
+  }
+}
+
+func TestParseADBDevicesStatesAndKinds() {
+  var t = newTestT()
+  defer t.finish()
+  var out = "List of devices attached\n" +
+  "emulator-5554\tdevice product:sdk_gphone64 model:sdk_gphone64_arm64 device:emu64 transport_id:1\n" +
+  "192.168.0.10:37123\tdevice product:phone model:Pixel_8 transport_id:2\n" +
+  "R58M123ABC\tunauthorized transport_id:3\n" +
+  "ZX1G22\toffline transport_id:4\n" +
+  "adb-XYZ._adb-tls-connect._tcp\tdevice transport_id:5\n" +
+  "????????????\tno permissions (user in plugdev group; are your udev rules wrong?)\n" +
+  "* daemon started successfully\n\n"
+  var devices = ParseADBDevices(out)
+  if (len(devices) != 6) {
+    t.Fatalf("devices = %+v, want 6", devices)
+  }
+  var want = []AnonShapeD37839{
+    {MethodEmulator, "device"},
+    {MethodWiFi, "device"},
+    {MethodUSB, "unauthorized"},
+    {MethodUSB, "offline"},
+    {MethodWiFi, "device"},
+    {MethodUSB, "no permissions"},
+  }
+  for (var i, w of want) {
+    if (devices[i].Kind != w.kindValue || devices[i].State != w.stateValue) {
+      t.Errorf("device %d = %s/%s, want %s/%s", i, devices[i].Kind, devices[i].State, w.kindValue, w.stateValue)
+    }
+  }
+  if (devices[1].Model != "Pixel 8") {
+    t.Errorf("model = %q, want Pixel 8", devices[1].Model)
+  }
+  if (!devices[0].Ready() || devices[2].Ready()) {
+    t.Error("Ready() wrong for device/unauthorized")
+  }
+  if (!deviceTestStrings.Contains(devices[2].StateHint(), "Allow USB debugging")) {
+    t.Errorf("unauthorized hint = %q", devices[2].StateHint())
+  }
+  if (!deviceTestStrings.Contains(devices[5].StateHint(), "plugdev")) {
+    t.Errorf("no-permissions hint = %q", devices[5].StateHint())
+  }
+}
+
+// The pairing code travels on stdin only: not in argv, not in the
+// error, not in the state file.
+func TestPairCodeOnlyOnStdin() {
+  var t = newTestT()
+  defer t.finish()
+  var fake = &FakeADB{handler: func(args: []string, stdin: string): (string, error) {
+      return "Successfully paired to 192.168.0.10:40231 [guid=adb-XYZ]", null
+    }}
+  var uc = testDeviceUC(t, PlatformTermux, fake)
+  {
+    var err = uc.Pair(deviceTestContext.Background(), "192.168.0.10:40231", "654321")
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  if (len(fake.calls) != 1) {
+    t.Fatalf("calls = %v", fake.calls)
+  }
+  var call = fake.calls[0]
+  if (deviceTestStrings.Join(call.args, " ") != "pair 192.168.0.10:40231") {
+    t.Errorf("pair argv = %v, code must not be there", call.args)
+  }
+  if (call.stdin != "654321\n") {
+    t.Errorf("pair stdin = %q, want the code", call.stdin)
+  }
+  // Failure: even if adb echoed the code, the error scrubs it.
+  fake.handler = func(args: []string, stdin: string): (string, error) {
+    return "error: failed to authenticate with code 654321", error(`exit 1`)
+  }
+  var err = uc.Pair(deviceTestContext.Background(), "192.168.0.10:40231", "654321")
+  if (err == null) {
+    t.Fatal("failed pairing succeeded")
+  }
+  if (deviceTestStrings.Contains(err.Error(), "654321")) {
+    t.Errorf("error leaks the pairing code: %v", err)
+  }
+  if (!deviceTestStrings.Contains(err.Error(), "Pair device with pairing code")) {
+    t.Errorf("error lacks the phone steps: %v", err)
+  }
+  // Invalid input never reaches adb.
+  var calls = len(fake.calls)
+  {
+    var err = uc.Pair(deviceTestContext.Background(), "not-an-address", "654321")
+    if (err == null) {
+      t.Error("pair with invalid address succeeded")
+    }
+  }
+  {
+    var err = uc.Pair(deviceTestContext.Background(), "192.168.0.10:40231", "123")
+    if (err == null) {
+      t.Error("pair with short code succeeded")
+    }
+  }
+  if (len(fake.calls) != calls) {
+    t.Error("invalid pairing reached adb")
+  }
+}
+
+func TestConnectWiFiRetriesThenSucceeds() {
+  var t = newTestT()
+  defer t.finish()
+  var endpoint = "192.168.0.10:37123"
+  var connected = false
+  var connects = 0
+  var fake = &FakeADB{handler: func(args: []string, _: string): (string, error) {
+      switch (args[0]) {
+        case "devices": {
+          if (connected) {
+            return "List of devices attached\n" + endpoint + "\tdevice model:Pixel_8\n", null
+          }
+          return "List of devices attached\n\n", null
+        }
+        case "connect": {
+          connects++
+          if (connects < 3) {
+            return "failed to connect to '" + endpoint + "': Connection refused", null
+          }
+          connected = true
+          return "connected to " + endpoint, null
+        }
+      }
+      return "", null
+    }}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  var out: deviceTestBytes.Buffer
+  var dev, err = uc.Connect(deviceTestContext.Background(), ConnectOptions{Target: endpoint, Attempts: 3, Out: &out})
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (dev.Serial != endpoint || dev.Kind != MethodWiFi || !dev.Ready()) {
+    t.Errorf("dev = %+v", dev)
+  }
+  if (connects != 3) {
+    t.Errorf("connect calls = %d, want 3 (bounded retry)", connects)
+  }
+  for (var want of []string{"Attempt 1 of 3", "refused", "Retrying", "attempt 3 of 3", "Attempt 2 of 3 failed too"}) {
+    if (!deviceTestStrings.Contains(out.String(), want)) {
+      t.Errorf("output %q missing %q", out.String(), want)
+    }
+  }
+  // The long reason prints once, not once per attempt.
+  {
+    var got = deviceTestStrings.Count(out.String(), "wireless debugging is off")
+    if (got != 1) {
+      t.Errorf("long retry reason printed %d times, want 1:\n%s", got, out.String())
+    }
+    // Remembered for logs/install, without any code.
+  }
+  var selected, ok = uc.Selected()
+  if (!ok || selected != endpoint) {
+    t.Errorf("selected = %q, %v", selected, ok)
+  }
+  var data, errNext1 = deviceTestOs.ReadFile(deviceTestFilepath.Join(uc.cfg.TAMKHome, "devices.json"))
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!deviceTestStrings.Contains(string(data), endpoint) || !deviceTestStrings.Contains(string(data), `"id": "1"`)) {
+    t.Errorf("devices.json = %s", data)
+  }
+  var info, errNext2 = deviceTestOs.Stat(deviceTestFilepath.Join(uc.cfg.TAMKHome, "devices.json"))
+  err = errNext2
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (info.Mode().Perm() != 0o600) {
+    t.Errorf("devices.json perms = %v, want 0600", info.Mode().Perm())
+  }
+  if (dev.ID != "1" || !dev.Known) {
+    t.Errorf("connected device id/known = %q/%v, want 1/true", dev.ID, dev.Known)
+  }
+}
+
+func TestConnectWiFiInvalidHostBoundedRetry() {
+  var t = newTestT()
+  defer t.finish()
+  var fake = &FakeADB{handler: func(args: []string, _: string): (string, error) {
+      if (args[0] == "devices") {
+        return "List of devices attached\n\n", null
+      }
+      return "failed to connect to no-such-phone.invalid:37123", null
+    }}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  var out: deviceTestBytes.Buffer
+  var _, err = uc.Connect(deviceTestContext.Background(), ConnectOptions{
+      Target: "no-such-phone.invalid:37123", Attempts: 2, Out: &out,
+    })
+  if (err == null) {
+    t.Fatal("connect to invalid host succeeded")
+  }
+  {
+    var got = fake.count("connect")
+    if (got != 2) {
+      t.Errorf("connect calls = %d, want exactly 2 attempts", got)
+    }
+  }
+  for (var want of []string{"could not connect", "after 2 attempt", "Wi-Fi network", "pairing"}) {
+    if (!deviceTestStrings.Contains(err.Error(), want)) {
+      t.Errorf("error %q missing %q", err, want)
+    }
+  }
+  if (!deviceTestStrings.Contains(out.String(), "Attempt 1 of 2") ||
+  !deviceTestStrings.Contains(out.String(), "Retrying")) {
+    t.Errorf("retry not shown: %q", out.String())
+  }
+  // The final error carries the checklist without repeating the
+  // reason the attempt line already showed.
+  {
+    var got = deviceTestStrings.Count(out.String()+err.Error(), "did not accept the connection")
+    if (got != 1) {
+      t.Errorf("long retry reason printed %d times across output+error, want 1", got)
+    }
+  }
+  {
+    var _, ok = uc.Selected()
+    if (ok) {
+      t.Error("failed connect must not be remembered")
+    }
+  }
+}
+
+func TestConnectAlreadyConnected() {
+  var t = newTestT()
+  defer t.finish()
+  var endpoint = "192.168.0.10:37123"
+  var fake = &FakeADB{handler: devicesHandler(
+      "List of devices attached\n" + endpoint + "\tdevice\n")}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  var out: deviceTestBytes.Buffer
+  var dev, err = uc.Connect(deviceTestContext.Background(), ConnectOptions{Target: endpoint, Out: &out})
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (dev.Serial != endpoint || fake.count("connect") != 0) {
+    t.Errorf("dev = %+v, connect calls = %d", dev, fake.count("connect"))
+  }
+  if (!deviceTestStrings.Contains(out.String(), "already connected")) {
+    t.Errorf("output = %q", out.String())
+  }
+}
+
+func TestConnectAttachedStates() {
+  var t = newTestT()
+  defer t.finish()
+  // Unauthorized USB: real state and the fix, no fake success.
+  var fake = &FakeADB{handler: devicesHandler("List of devices attached\nR58M123\tunauthorized\n")}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  var _, err = uc.Connect(deviceTestContext.Background(), ConnectOptions{Method: MethodUSB})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "unauthorized") ||
+  !deviceTestStrings.Contains(err.Error(), "Allow USB debugging")) {
+    t.Errorf("unauthorized error = %v", err)
+  }
+  // No USB device: cable steps plus the Wi-Fi alternative.
+  fake.handler = devicesHandler("List of devices attached\n\n")
+  _, err = uc.Connect(deviceTestContext.Background(), ConnectOptions{Method: MethodUSB})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "no USB device") ||
+  !deviceTestStrings.Contains(err.Error(), "Wi-Fi")) {
+    t.Errorf("no-usb error = %v", err)
+  }
+  // No emulator: start one, or connect a phone.
+  _, err = uc.Connect(deviceTestContext.Background(), ConnectOptions{Method: MethodEmulator})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "no emulator is running")) {
+    t.Errorf("no-emulator error = %v", err)
+  }
+  // Emulator ready: selected and remembered.
+  fake.handler = devicesHandler("List of devices attached\nemulator-5554\tdevice model:sdk_gphone64\n")
+  var dev, errNext3 = uc.Connect(deviceTestContext.Background(), ConnectOptions{Method: MethodEmulator})
+  err = errNext3
+  if (err != null || dev.Serial != "emulator-5554") {
+    t.Errorf("emulator connect = %+v, %v", dev, err)
+  }
+}
+
+func TestDisconnect() {
+  var t = newTestT()
+  defer t.finish()
+  var endpoint = "192.168.0.10:37123"
+  var fake = &FakeADB{handler: func(args: []string, _: string): (string, error) {
+      return "disconnected " + endpoint, null
+    }}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  {
+    var err = uc.Select(endpoint)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = uc.Disconnect(deviceTestContext.Background(), endpoint, false)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var _, ok = uc.Selected()
+    if (ok) {
+      t.Error("disconnect must forget the remembered Wi-Fi device")
+    }
+    // USB cannot be disconnected through adb; say what to do.
+  }
+  var err = uc.Disconnect(deviceTestContext.Background(), "R58M123", false)
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "unplug")) {
+    t.Errorf("usb disconnect error = %v", err)
+  }
+  err = uc.Disconnect(deviceTestContext.Background(), "emulator-5554", false)
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "stop the emulator")) {
+    t.Errorf("emulator disconnect error = %v", err)
+  }
+  {
+    var err = uc.Disconnect(deviceTestContext.Background(), "", false)
+    if (err == null) {
+      t.Error("disconnect with no target succeeded")
+    }
+  }
+}
+
+func TestResolveRememberedAndAlternatives() {
+  var t = newTestT()
+  defer t.finish()
+  var endpoint = "192.168.0.10:37123"
+  var connected = false
+  var fake = &FakeADB{handler: func(args: []string, _: string): (string, error) {
+      switch (args[0]) {
+        case "devices": {
+          if (connected) {
+            return "List of devices attached\n" + endpoint + "\tdevice\n", null
+          }
+          return "List of devices attached\nemulator-5554\tdevice\n", null
+        }
+        case "connect": {
+          connected = true
+          return "connected to " + endpoint, null
+        }
+      }
+      return "", null
+    }}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  {
+    var err = uc.Select(endpoint)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    // Remembered Wi-Fi device is reconnected automatically.
+  }
+  var serial, err = uc.Resolve(deviceTestContext.Background(), "", "", PurposeLogs, null)
+  if (err != null || serial != endpoint) {
+    t.Errorf("resolve remembered = %q, %v", serial, err)
+  }
+  // Remembered device unreachable, another ready: name the
+  // alternative instead of silently switching phones.
+  connected = false
+  fake.handler = func(args: []string, _: string): (string, error) {
+    if (args[0] == "devices") {
+      return "List of devices attached\nemulator-5554\tdevice\n", null
+    }
+    return "failed to connect to '" + endpoint + "': Connection refused", null
+  }
+  uc.backoff = deviceTestTime.Millisecond
+  _, err = uc.Resolve(deviceTestContext.Background(), "", "", PurposeLogs, null)
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "remembered device") ||
+  !deviceTestStrings.Contains(err.Error(), "emulator-5554") ||
+  !deviceTestStrings.Contains(err.Error(), "device use --clear")) {
+    t.Errorf("resolve unreachable remembered error = %v", err)
+  }
+  // No selection, two ready: ask to pick.
+  {
+    var err = uc.ClearSelection()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  fake.handler = devicesHandler("List of devices attached\nemulator-5554\tdevice\nR58M123\tdevice\n")
+  _, err = uc.Resolve(deviceTestContext.Background(), "", "", PurposeLogs, null)
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "more than one device")) {
+    t.Errorf("resolve multiple error = %v", err)
+  }
+  // No selection, none ready: the per-system no-device error.
+  fake.handler = devicesHandler("List of devices attached\nR58M123\toffline\n")
+  _, err = uc.Resolve(deviceTestContext.Background(), "", "", PurposeLogs, null)
+  var noDevice: *NoDeviceError
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "no device or emulator") ||
+  !deviceTestStrings.Contains(err.Error(), "offline")) {
+    t.Errorf("resolve none error = %v (%T)", err, err)
+  }
+  _ = noDevice
+  // Method/target mismatch is named, not ignored.
+  _, err = uc.Resolve(deviceTestContext.Background(), "emulator-5554", MethodUSB, PurposeLogs, null)
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "emulator")) {
+    t.Errorf("resolve mismatch error = %v", err)
+  }
+}
+
+func TestInstallAPKOutcomes() {
+  var t = newTestT()
+  defer t.finish()
+  var fake = &FakeADB{handler: func(args: []string, _: string): (string, error) {
+      if (args[0] == "devices") {
+        return "List of devices attached\nemulator-5554\tdevice\n", null
+      }
+      return "Performing Streamed Install\nSuccess\n", null
+    }}
+  var uc = testDeviceUC(t, PlatformLinux, fake)
+  var serial, err = uc.InstallAPK(deviceTestContext.Background(), "/tmp/app.apk", "", "", null)
+  if (err != null || serial != "emulator-5554") {
+    t.Errorf("install = %q, %v", serial, err)
+  }
+  var found = false
+  for (var c of fake.calls) {
+    if (deviceTestStrings.Join(c.args, " ") == "-s emulator-5554 install -r /tmp/app.apk") {
+      found = true
+    }
+  }
+  if (!found) {
+    t.Errorf("install argv not found in %v", fake.calls)
+  }
+  var failures = map[string]string{
+    "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]":    "newer version",
+    "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]":  "different key",
+    "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]": "free storage",
+    "Failure [INSTALL_FAILED_OLDER_SDK]":            "newer Android",
+    "cmd: Can't find service: package":              "still booting",
+  }
+  for (var output, want of failures) {
+    fake.handler = func(args: []string, _: string): (string, error) {
+      if (args[0] == "devices") {
+        return "List of devices attached\nemulator-5554\tdevice\n", null
+      }
+      return output, error(`exit 1`)
+    }
+    var _, err = uc.InstallAPK(deviceTestContext.Background(), "/tmp/app.apk", "", "", null)
+    if (err == null || !deviceTestStrings.Contains(err.Error(), want)) {
+      t.Errorf("install failure %q error = %v, want %q", output, err, want)
+    }
+    // Clean by default: the raw failure code stays behind -V.
+    if (deviceTestStrings.Contains(err.Error(), "INSTALL_FAILED")) {
+      t.Errorf("clean error leaks raw adb code: %v", err)
+    }
+  }
+}
+
+// Missing adb: exact install step per system, nothing downloaded.
+func TestADBMissingGuidancePerPlatform() {
+  var t = newTestT()
+  defer t.finish()
+  var cases = []AnonShapeF735ec{
+    {PlatformTermux, deviceTestConfig.EnvTermux, "pkg install android-tools"},
+    {PlatformMacOS, deviceTestConfig.EnvUnknown, "brew install android-platform-tools"},
+    {PlatformWindows, deviceTestConfig.EnvUnknown, "platform-tools"},
+    {PlatformLinux, deviceTestConfig.EnvDebian, "sudo apt install adb"},
+    {PlatformLinux, deviceTestConfig.EnvArch, "sudo pacman -S android-tools"},
+    {PlatformLinux, deviceTestConfig.EnvFedora, "sudo dnf install android-tools"},
+  }
+  for (var c of cases) {
+    var uc = testDeviceUC(t, c.platformValue, &FakeADB{})
+    uc.cfg.Env = c.env
+    uc.findADB = func(): string{ return "" }
+    var _, err = uc.List(deviceTestContext.Background())
+    if (err == null || !deviceTestStrings.Contains(err.Error(), "adb was not found") ||
+    !deviceTestStrings.Contains(err.Error(), c.want)) {
+      t.Errorf("platform %s/%s error = %v, want %q", c.platformValue, c.env, err, c.want)
+    }
+    if (!deviceTestStrings.Contains(err.Error(), "tamk install")) {
+      t.Errorf("platform %s error lacks the no-adb install path: %v", c.platformValue, err)
+    }
+    var status = uc.Status(deviceTestContext.Background())
+    if (status.ADBFound) {
+      t.Errorf("platform %s status claims adb found", c.platformValue)
+    }
+  }
+}
+
+func TestSelectionPersistenceGuards() {
+  var t = newTestT()
+  defer t.finish()
+  var uc = testDeviceUC(t, PlatformLinux, &FakeADB{})
+  {
+    var err = uc.Select("bad;rm -rf")
+    if (err == null) {
+      t.Error("selecting a shell-shaped serial succeeded")
+    }
+  }
+  {
+    var err = uc.Select("emulator-5554")
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var selected, ok = uc.Selected()
+    if (!ok || selected != "emulator-5554") {
+      t.Errorf("selected = %q, %v", selected, ok)
+    }
+    // A corrupt state file is "no selection", not a crash.
+  }
+  var path = deviceTestFilepath.Join(uc.cfg.TAMKHome, "devices.json")
+  {
+    var err = deviceTestOs.WriteFile(path, []byte("{corrupt"), 0o600)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var _, ok = uc.Selected()
+    if (ok) {
+      t.Error("corrupt devices.json produced a selection")
+    }
+  }
+  {
+    var err = uc.ClearSelection()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = uc.ClearSelection()
+    if (err != null) {
+      t.Errorf("clearing twice = %v, want nil", err)
+    }
+  }
+}
+
+// Logs method handling: lan cannot log, local is Termux-only and
+// file-only, both naming the recommended alternative.
+func TestLogsMethodHandling() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = &deviceTestConfig.Config{TAMKHome: t.TempDir()}
+  var uc = NewLogsUseCase(cfg)
+  uc.deviceList.platformValue = PlatformLinux
+  uc.deviceList.findADB = func(): string{ return "/fake/adb" }
+  var err = uc.Run(deviceTestContext.Background(), LogsOptions{Package: "com.example.app", Method: "lan"})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "not supported") ||
+  !deviceTestStrings.Contains(err.Error(), "Recommended")) {
+    t.Errorf("logs --method lan error = %v", err)
+  }
+  err = uc.Run(deviceTestContext.Background(), LogsOptions{Package: "com.example.app", Method: "local"})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "not supported")) {
+    t.Errorf("logs --method local on Linux error = %v", err)
+  }
+  err = uc.Run(deviceTestContext.Background(), LogsOptions{Package: "com.example.app", Method: "bogus"})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "unknown device method")) {
+    t.Errorf("logs --method bogus error = %v", err)
+  }
+  // Termux local with no readable file points at Wi-Fi.
+  uc.deviceList.platformValue = PlatformTermux
+  t.Setenv("HOME", t.TempDir())
+  t.Setenv("EXTERNAL_STORAGE", "")
+  err = uc.Run(deviceTestContext.Background(), LogsOptions{Package: "com.example.app", Method: "local"})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "Wi-Fi") ||
+  !deviceTestStrings.Contains(err.Error(), "device pair")) {
+    t.Errorf("logs --method local in Termux error = %v", err)
+  }
+  err = uc.Run(deviceTestContext.Background(), LogsOptions{Package: "com.example.app", Method: "local", Source: "logcat"})
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "cannot read logcat")) {
+    t.Errorf("logs --method local --source logcat error = %v", err)
+  }
+}
+
+// Install method handling mirrors logs: unsupported first, before
+// any APK lookup.
+func TestInstallMethodHandling() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = &deviceTestConfig.Config{TAMKHome: t.TempDir()}
+  var uc = NewInstallUseCase(cfg)
+  uc.deviceList.platformValue = PlatformTermux
+  var _, err = uc.InstallOnDevice(deviceTestContext.Background(), t.TempDir(), "", MethodUSB, null)
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "not supported") ||
+  !deviceTestStrings.Contains(err.Error(), "wifi")) {
+    t.Errorf("install --method usb in Termux error = %v", err)
+  }
+  uc.deviceList.platformValue = PlatformLinux
+  _, err = uc.InstallOnDevice(deviceTestContext.Background(), t.TempDir(), "", MethodLocal, null)
+  if (err == null || !deviceTestStrings.Contains(err.Error(), "not supported")) {
+    t.Errorf("install --method local on Linux error = %v", err)
+  }
+}

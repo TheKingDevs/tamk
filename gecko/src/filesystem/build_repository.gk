@@ -169,3 +169,10 @@ func collectSourceFiles(projectPath: string): []string {
 }
 
 export { CalculateProjectHash, LoadCache, SaveCache, MustRecompile }
+
+// BuildRepositoryAsContract returns the file-backed build-cache
+// repository as the contract callers depend on; see
+// ProjectRepositoryAsContract for why the factory exists.
+export func BuildRepositoryAsContract(): *BuildContract {
+  return new BuildRepository()
+}

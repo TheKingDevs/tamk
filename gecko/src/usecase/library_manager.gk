@@ -1,0 +1,498 @@
+package usecase
+
+
+
+
+import libraryManagerContext from "context"
+import libraryManagerJson from "encoding/json"
+import libraryManagerIo from "io"
+import libraryManagerUrl from "net/url"
+import libraryManagerOs from "os"
+import libraryManagerFilepath from "path/filepath"
+import libraryManagerRegexp from "regexp"
+import libraryManagerSort from "sort"
+import libraryManagerStrings from "strings"
+import libraryManagerSync from "sync"
+import libraryManagerBundled from "tamk/bundled"
+import libraryManagerConfig from "tamk/config"
+import libraryManagerDownload from "tamk/download"
+import libraryManagerLogger from "tamk/logger"
+import libraryManagerProgress from "tamk/progress"
+
+// AnonShape1de84e is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape1de84e {
+  key: string
+  lib: *LibraryInfo
+
+}
+
+interface LibraryInfo {
+  Name: string `json:"name"`
+  Group: string `json:"group"`
+  Artifact: string `json:"artifact"`
+  Version: string `json:"version"`
+  // Jar is the artifact file name; despite the historical field name
+  // it may be an .aar when Packaging is "aar".
+  Jar: string `json:"jar"`
+  Packaging: string `json:"packaging,omitempty"`
+  URL: string `json:"url"`
+  Category: string `json:"category"`
+  Description: string `json:"description"`
+  Dependencies: []string `json:"dependencies"`
+}
+
+interface LibraryRegistry {
+  Version: string `json:"version"`
+  Libraries: map[string]*LibraryInfo `json:"libraries"`
+  Categories: map[string]string `json:"categories"`
+}
+
+interface LibraryManager {
+  cfg: *libraryManagerConfig.Config
+  registry: *LibraryRegistry
+  mu: libraryManagerSync.RWMutex
+}
+
+func NewLibraryManager(cfg: *libraryManagerConfig.Config): *LibraryManager {
+  return &LibraryManager{cfg: cfg}
+}
+
+var libSegmentPattern = libraryManagerRegexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+// allowedLibraryHosts are the only origins library code may come from:
+// Maven Central for JVM libraries, Google Maven for AndroidX AARs.
+var allowedLibraryHosts = map[string]bool{
+  "repo1.maven.org":  true,
+  "dl.google.com":    true,
+  "maven.google.com": true,
+}
+
+// validateRegistry rejects registry entries whose fields could escape the
+// libs directory or fetch code from an unexpected origin. The registry is
+// a file on disk and may come from an untrusted TAMK_HOME.
+func validateRegistry(reg: *LibraryRegistry): error {
+  for (var key, lib of reg.Libraries) {
+    for (var seg of []string{lib.Category, lib.Artifact, lib.Jar, lib.Version}) {
+      if (!libSegmentPattern.MatchString(seg) || libraryManagerStrings.Contains(seg, "..")) {
+        return error(`invalid library ${quote(key)}: unsafe path segment ${quote(seg)}`)
+      }
+    }
+    if (lib.Group != "") {
+      {
+        var err = validateCoordinate(MavenCoordinate{Group: lib.Group, Artifact: lib.Artifact, Version: lib.Version})
+        if (err != null) {
+          return error(`invalid library ${quote(key)}`, err)
+        }
+      }
+    }
+    if (lib.Packaging != "" && lib.Packaging != "jar" && lib.Packaging != "aar") {
+      return error(`invalid library ${quote(key)}: packaging must be jar or aar`)
+    }
+    var u, err = libraryManagerUrl.Parse(lib.URL)
+    if (err != null || u.Scheme != schemeHTTPS || !allowedLibraryHosts[u.Host]) {
+      return error(`invalid library ${quote(key)}: URL host must be Maven Central or Google Maven over HTTPS`)
+    }
+  }
+  return null
+}
+
+// loadRegistry resolves the library catalog from exactly two places,
+// in this order:
+//
+//  1. a user override at $TAMK_HOME/libs/libraries.json, when that
+//     file exists;
+//  2. the catalog embedded in the binary (internal/bundled).
+//
+// The embedded catalog is never written to disk. Persisting it (the
+// old behavior) froze the catalog at first run: upgrading only the
+// binary, which is the supported install, could never deliver a newer
+// catalog because the stale persisted copy kept winning. An override
+// that exists but is corrupt or invalid is a hard error naming the
+// file and the way back, never a silent fallback that would hide a
+// broken user edit behind different library versions.
+func (m: *LibraryManager) loadRegistry(): error {
+  m.mu.RLock()
+  if (m.registry != null) {
+    m.mu.RUnlock()
+    return null
+  }
+  m.mu.RUnlock()
+  m.mu.Lock()
+  defer m.mu.Unlock()
+  if (m.registry != null) {
+    return null
+  }
+  var registryPath = libraryManagerFilepath.Join(m.cfg.TAMKHome, "libs", "libraries.json")
+  var data, err = libraryManagerOs.ReadFile(registryPath) // #nosec G304 -- catalog override path is fixed under the user's own TAMK_HOME
+  switch () {
+    case err == null: {
+      var registry, err = parseRegistry(data)
+      if (err != null) {
+        return error(`library catalog override ${registryPath} is invalid (fix it, or delete the file to use the catalog embedded in this binary)`, err)
+      }
+      libraryManagerLogger.Debug(`Using library catalog override ${registryPath} (delete it to use the catalog embedded in this binary)`)
+      m.registry = registry
+      return null
+    }
+    case libraryManagerOs.IsNotExist(err): {
+      var registry, err = parseRegistry(libraryManagerBundled.LibrariesJSON())
+      if (err != null) {
+        return error(`embedded library catalog is invalid`, err)
+      }
+      m.registry = registry
+      return null
+    }
+    default {
+      return error(`failed to read library catalog override ${registryPath}`, err)
+    }
+  }
+}
+
+func parseRegistry(data: []byte): (*LibraryRegistry, error) {
+  var registry: LibraryRegistry
+  {
+    var err = libraryManagerJson.Unmarshal(data, &registry)
+    if (err != null) {
+      return null, error(`failed to parse library registry`, err)
+    }
+  }
+  {
+    var err = validateRegistry(&registry)
+    if (err != null) {
+      return null, err
+    }
+  }
+  return &registry, null
+}
+
+// defaultLibraryRegistry parses the catalog embedded in the binary.
+// It is the single source for the shipped catalog: there is no second
+// copy of the data in Go code to drift away from the JSON.
+func defaultLibraryRegistry(): (*LibraryRegistry, error) {
+  return parseRegistry(libraryManagerBundled.LibrariesJSON())
+}
+
+// paintLib colors a fragment only when stdout is a terminal:
+// piped or captured `tamk libs list` output stays plain text.
+func paintLib(code: string, text: string): string {
+  if (!libraryManagerLogger.ColorEnabled()) {
+    return text
+  }
+  return code + text + libraryManagerLogger.AnsiReset
+}
+
+func (m: *LibraryManager) ListLibraries(): error {
+  {
+    var err = m.loadRegistry()
+    if (err != null) {
+      return err
+    }
+  }
+  type entry AnonShape1de84e
+  var categories = make(map[string][]entry)
+  for (var key, lib of m.registry.Libraries) {
+    categories[lib.Category] = append(categories[lib.Category], entry{key: key, lib: lib})
+  }
+  for (var cat in categories) {
+    libraryManagerSort.Slice(categories[cat], func(i: int, j: int): bool{ return categories[cat][i].key < categories[cat][j].key })
+  }
+  var sortedCats = make([]string, 0, len(categories))
+  for (var cat in categories) {
+    sortedCats = append(sortedCats, cat)
+  }
+  libraryManagerSort.Strings(sortedCats)
+  println()
+  println("  Available libraries:")
+  println()
+  for (var cat of sortedCats) {
+    var catName = m.registry.Categories[cat]
+    if (catName == "") {
+      catName = cat
+    }
+    print(`  ${paintLib(libraryManagerLogger.AnsiYellow+libraryManagerLogger.AnsiBold, catName)}
+`)
+    for (var e of categories[cat]) {
+      var lib = e.lib
+      var installed = m.isInstalled(lib.Artifact)
+      var status = paintLib(libraryManagerLogger.AnsiGray, "[not installed]")
+      if (installed) {
+        status = paintLib(libraryManagerLogger.AnsiGreen, "[installed]")
+      }
+      print(`    ${paintLib(libraryManagerLogger.AnsiCyan, `${e.key:-30s}`)} ${lib.Version} ${status}
+`)
+      print(`      ${lib.Description}
+`)
+    }
+    println()
+  }
+  return null
+}
+
+func (m: *LibraryManager) isInstalled(artifact: string): bool {
+  var libsDir = libraryManagerFilepath.Join(m.cfg.TAMKHome, "libs")
+  var entries, err = libraryManagerOs.ReadDir(libsDir)
+  if (err != null) {
+    return false
+  }
+  for (var entry of entries) {
+    if (entry.IsDir()) {
+      var sub, err = libraryManagerOs.ReadDir(libraryManagerFilepath.Join(libsDir, entry.Name()))
+      if (err == null) {
+        for (var s of sub) {
+          if (s.IsDir() && s.Name() == artifact) {
+            return true
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
+// lookupLibrary finds a registry entry by key (compose-material3) or
+// by Maven artifact name (material3), so the name shown by
+// 'tamk libs list' and the coordinate both work.
+func (m: *LibraryManager) lookupLibrary(name: string): (*LibraryInfo, bool) {
+  {
+    var lib, ok = m.registry.Libraries[name]
+    if (ok) {
+      return lib, true
+    }
+  }
+  for (var lib of m.registry.Libraries) {
+    if (lib.Artifact == name) {
+      return lib, true
+    }
+  }
+  return null, false
+}
+
+func (m: *LibraryManager) InstallLibrary(ctx: libraryManagerContext.Context, artifact: string): error {
+  return m.installLibraryVisiting(ctx, artifact, map[string]bool{})
+}
+
+func (m: *LibraryManager) installLibraryVisiting(ctx: libraryManagerContext.Context, artifact: string, visiting: map[string]bool): error {
+  if (visiting[artifact]) {
+    return error(`cyclic library dependency involving ${quote(artifact)}`)
+  }
+  visiting[artifact] = true
+  defer delete(visiting, artifact)
+  {
+    var err = m.loadRegistry()
+    if (err != null) {
+      return err
+    }
+  }
+  var lib, ok = m.lookupLibrary(artifact)
+  if (!ok) {
+    return error(`library '${artifact}' not found. Use 'tamk libs list' to see available libraries`)
+  }
+  libraryManagerLogger.Info(`Installing library ${lib.Name} ${lib.Version}`)
+  for (var dep of lib.Dependencies) {
+    if (!m.isInstalled(dep)) {
+      libraryManagerLogger.Info(`Installing dependency ${dep}`)
+      {
+        var err = m.installLibraryVisiting(ctx, dep, visiting)
+        if (err != null) {
+          return error(`failed to install dependency ${dep}`, err)
+        }
+      }
+    }
+  }
+  var installDir = libraryManagerFilepath.Join(m.cfg.TAMKHome, "libs", lib.Category, lib.Artifact)
+  {
+    var err = libraryManagerOs.MkdirAll(installDir, 0o755)
+    if (err != null) {
+      return error(`failed to create install directory`, err)
+    }
+  }
+  if (lib.Packaging == "aar") {
+    return m.installAARLibrary(ctx, lib, installDir)
+  }
+  var jarPath = libraryManagerFilepath.Join(installDir, lib.Jar)
+  {
+    var _, err = libraryManagerOs.Stat(jarPath)
+    if (err == null) {
+      libraryManagerLogger.Info("Library already installed")
+      libraryManagerLogger.Debug(`Library already installed at ${jarPath}`)
+      return null
+    }
+  }
+  {
+    var err = m.downloadFile(ctx, lib.Name+" "+lib.Version, lib.URL, jarPath)
+    if (err != null) {
+      return error(`failed to download library`, err)
+    }
+  }
+  libraryManagerLogger.Success(`Installed ${lib.Name} at ${libraryManagerConfig.DisplayPath(jarPath)}`)
+  return null
+}
+
+func (m: *LibraryManager) RemoveLibrary(artifact: string): error {
+  {
+    var err = m.loadRegistry()
+    if (err != null) {
+      return err
+    }
+  }
+  var lib, ok = m.lookupLibrary(artifact)
+  if (!ok) {
+    return error(`library '${artifact}' not found`)
+  }
+  var installDir = libraryManagerFilepath.Join(m.cfg.TAMKHome, "libs", lib.Category, lib.Artifact)
+  {
+    var _, err = libraryManagerOs.Stat(installDir)
+    if (libraryManagerOs.IsNotExist(err)) {
+      return error(`library '${artifact}' is not installed`)
+    }
+  }
+  {
+    var err = libraryManagerOs.RemoveAll(installDir)
+    if (err != null) {
+      return error(`failed to remove library`, err)
+    }
+  }
+  libraryManagerLogger.Success(`Removed library ${lib.Name}`)
+  return null
+}
+
+// JarPaths returns every installed library jar, sorted.
+func (m: *LibraryManager) JarPaths(): []string {
+  var libsDir = libraryManagerFilepath.Join(m.cfg.TAMKHome, "libs")
+  var jars: []string
+  libraryManagerFilepath.Walk(libsDir, func(path: string, info: libraryManagerOs.FileInfo, err: error): error{
+      if (err != null) {
+        return null
+      }
+      if (!info.IsDir() && libraryManagerStrings.HasSuffix(path, ".jar")) {
+        jars = append(jars, path)
+      }
+      return null
+    })
+  libraryManagerSort.Strings(jars)
+  return jars
+}
+
+// AARPaths returns every installed Android library archive, sorted.
+// Transitive artifacts installed alongside an AAR library live under
+// its deps/ directory and are included.
+func (m: *LibraryManager) AARPaths(): []string {
+  var libsDir = libraryManagerFilepath.Join(m.cfg.TAMKHome, "libs")
+  var aars: []string
+  libraryManagerFilepath.Walk(libsDir, func(path: string, info: libraryManagerOs.FileInfo, err: error): error{
+      if (err == null && !info.IsDir() && libraryManagerStrings.HasSuffix(path, ".aar")) {
+        aars = append(aars, path)
+      }
+      return null
+    })
+  libraryManagerSort.Strings(aars)
+  return aars
+}
+
+func (m: *LibraryManager) GetClasspath(): (string, error) {
+  return libraryManagerStrings.Join(m.JarPaths(), string(libraryManagerOs.PathListSeparator)), null
+}
+
+func (m: *LibraryManager) GetInstalledLibraries(): []string {
+  var libsDir = libraryManagerFilepath.Join(m.cfg.TAMKHome, "libs")
+  var seen = map[string]bool{}
+  var installed: []string
+  libraryManagerFilepath.Walk(libsDir, func(path: string, info: libraryManagerOs.FileInfo, err: error): error{
+      if (err != null) {
+        return null
+      }
+      if (!info.IsDir() && (libraryManagerStrings.HasSuffix(path, ".jar") || libraryManagerStrings.HasSuffix(path, ".aar"))) {
+        var rel, _ = libraryManagerFilepath.Rel(libsDir, path)
+        var parts = libraryManagerStrings.Split(rel, string(libraryManagerOs.PathSeparator))
+        // libs/<category>/<artifact>/[deps/]<file>: the library
+        // name is the artifact directory, transitives under deps/
+        // belong to it.
+        if (len(parts) >= 3 && !seen[parts[1]]) {
+          seen[parts[1]] = true
+          installed = append(installed, parts[1])
+        }
+      }
+      return null
+    })
+  libraryManagerSort.Strings(installed)
+  return installed
+}
+
+func (m: *LibraryManager) downloadFile(ctx: libraryManagerContext.Context, label: string, url: string, destPath: string): error {
+  return libraryManagerProgress.RunBytes(libraryManagerOs.Stderr, "Downloading "+label, func(report: func(written: int64, total: int64)): error{
+      return libraryManagerDownload.ToFileWithProgress(ctx, url, destPath, 128<<20, report)
+    })
+}
+
+// installAARLibrary resolves the library coordinate and its transitive
+// graph, downloads every artifact, and copies them into the install
+// directory (root artifact at the top, transitives under deps/). The
+// build pipeline discovers .aar/.jar files under libs/ and merges
+// their resources, manifests and classes into the APK.
+func (m: *LibraryManager) installAARLibrary(ctx: libraryManagerContext.Context, lib: *LibraryInfo, installDir: string): error {
+  var root = MavenCoordinate{Group: lib.Group, Artifact: lib.Artifact, Version: lib.Version}
+  {
+    var err = validateCoordinate(root)
+    if (err != null) {
+      return err
+    }
+  }
+  var artifacts, err = ensureArtifacts(ctx, m.cfg, []MavenCoordinate{root})
+  if (err != null) {
+    return error(`resolve ${root}`, err)
+  }
+  for (var artifact of artifacts) {
+    var src = artifactCachePath(m.cfg, artifact)
+    var destDir = libraryManagerFilepath.Join(installDir, "deps")
+    if (artifact.Depth == 0) {
+      destDir = installDir
+    }
+    var dest = libraryManagerFilepath.Join(destDir, artifact.File)
+    {
+      var err = copyFileAtomic(src, dest)
+      if (err != null) {
+        return error(`install ${artifact.Coordinate}`, err)
+      }
+    }
+  }
+  libraryManagerLogger.Success(`Installed ${lib.Name} ${lib.Version} with ${len(artifacts):d} artifacts at ${libraryManagerConfig.DisplayPath(installDir)}`)
+  return null
+}
+
+func copyFileAtomic(src: string, dest: string): error {
+  {
+    var err = libraryManagerOs.MkdirAll(libraryManagerFilepath.Dir(dest), 0o755)
+    if (err != null) {
+      return err
+    }
+  }
+  var in, err = libraryManagerOs.Open(src) // #nosec G304 -- src is a resolved artifact inside the tamk cache
+  if (err != null) {
+    return err
+  }
+  defer in.Close()
+  var tmp, errNext1 = libraryManagerOs.CreateTemp(libraryManagerFilepath.Dir(dest), ".tamk-lib-*")
+  err = errNext1
+  if (err != null) {
+    return err
+  }
+  var tmpName = tmp.Name()
+  defer libraryManagerOs.Remove(tmpName)
+  {
+    var _, err = libraryManagerIo.Copy(tmp, in)
+    if (err != null) {
+      tmp.Close()
+      return err
+    }
+  }
+  {
+    var err = tmp.Close()
+    if (err != null) {
+      return err
+    }
+  }
+  return libraryManagerOs.Rename(tmpName, dest)
+}
+
+export { NewLibraryManager, ListLibraries, InstallLibrary, RemoveLibrary, JarPaths, AARPaths, GetClasspath, GetInstalledLibraries, LibraryInfo, LibraryRegistry, LibraryManager }

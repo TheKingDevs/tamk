@@ -1,0 +1,67 @@
+package usecase
+
+
+
+
+import stageFailureTestErrors from "errors"
+import stageFailureTestOs from "os"
+import stageFailureTestExec from "os/exec"
+import stageFailureTestFilepath from "path/filepath"
+import stageFailureTestStrings from "strings"
+import stageFailureTestEntity from "tamk/entity"
+
+// A tool that cannot even start produces no output; the stage
+// cause must then be the exec error itself, never the empty
+// string that once left "build failed while compiling code: "
+// with nothing after the colon. Proven with a real script naming
+// an interpreter that does not exist, across more than one stage.
+func TestStageCauseNeverEmpty() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var script = stageFailureTestFilepath.Join(dir, "kotlinc")
+  {
+    var err = stageFailureTestOs.WriteFile(script, []byte("#!/nonexistent/env bash\necho never\n"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var out, err = stageFailureTestExec.Command(script, "-version").CombinedOutput()
+  if (err == null) {
+    t.Fatal("script with a nonexistent interpreter ran")
+  }
+  if (len(out) != 0) {
+    t.Fatalf("output = %q, want the empty output this failure mode produces", out)
+  }
+  for (var phase of []stageFailureTestEntity.BuildPhase{
+    stageFailureTestEntity.BuildPhaseKotlinCompile,
+    stageFailureTestEntity.BuildPhaseZipalign,
+    stageFailureTestEntity.BuildPhaseAAPT2Link,
+    stageFailureTestEntity.BuildPhaseApkSign,
+    stageFailureTestEntity.BuildPhaseR8,
+    stageFailureTestEntity.BuildPhaseD8,
+    stageFailureTestEntity.BuildPhaseAABBuild,
+  }) {
+    var result = stageFailure(phase, out, err)
+    if (result.Success || !stageFailureTestStrings.Contains(result.ErrorMsg, "no such file")) {
+      t.Errorf("stageFailure(%s) = %q, want the exec cause named", phase, result.ErrorMsg)
+    }
+    if (stageFailureTestStrings.HasSuffix(stageFailureTestStrings.TrimSpace(result.ErrorMsg), ":")) {
+      t.Errorf("stageFailure(%s) ends in an empty cause: %q", phase, result.ErrorMsg)
+    }
+  }
+  // Output, when the tool said something, stays the cause.
+  {
+    var got = stageCause([]byte("  error: bad resource\n"), stageFailureTestErrors.New("exit status 1"))
+    if (got != "error: bad resource") {
+      t.Errorf("stageCause with output = %q, want the trimmed output", got)
+    }
+    // Neither output nor error still yields an actionable cause.
+  }
+  {
+    var got = stageCause(null, null)
+    if (!stageFailureTestStrings.Contains(got, "tamk setup")) {
+      t.Errorf("stageCause(nil, nil) = %q, want guidance", got)
+    }
+  }
+}

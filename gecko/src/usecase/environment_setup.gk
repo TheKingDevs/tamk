@@ -1,0 +1,168 @@
+package usecase
+
+
+
+
+import environmentSetupContext from "context"
+import environmentSetupIo from "io"
+import environmentSetupOs from "os"
+import environmentSetupExec from "os/exec"
+import environmentSetupFilepath from "path/filepath"
+import environmentSetupConfig from "tamk/config"
+import environmentSetupTools from "tamk/tools"
+import environmentSetupLogger from "tamk/logger"
+
+interface SetupEnvironmentUseCase {
+  cfg: *environmentSetupConfig.Config
+}
+
+func NewSetupEnvironmentUseCase(cfg: *environmentSetupConfig.Config): *SetupEnvironmentUseCase {
+  return &SetupEnvironmentUseCase{cfg: cfg}
+}
+
+// setupToolNames is every tool `tamk setup` provisions: the JDK
+// (via pkg on Termux), the native packaging tools and all jars.
+var setupToolNames = []string{"keytool", "java", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+
+func (uc: *SetupEnvironmentUseCase) toolManager(): *environmentSetupTools.ToolManager {
+  return environmentSetupTools.New(environmentSetupTools.ConfigFor(uc.cfg))
+}
+
+// MissingSetupTools returns the setup tools that cannot be resolved
+// right now, so the CLI can offer to install/download them before
+// setup starts (and before the keytool preflight inside Execute).
+func (uc: *SetupEnvironmentUseCase) MissingSetupTools(ctx: environmentSetupContext.Context): []environmentSetupTools.MissingTool {
+  return environmentSetupTools.CheckMissing(ctx, uc.toolManager(), setupToolNames)
+}
+
+// DownloadMissingSetupTools downloads the named tools tamk can fetch
+// into the managed tools directory.
+func (uc: *SetupEnvironmentUseCase) DownloadMissingSetupTools(ctx: environmentSetupContext.Context, names: []string): error {
+  return uc.toolManager().DownloadMissingTools(ctx, names)
+}
+
+func (uc: *SetupEnvironmentUseCase) Execute(ctx: environmentSetupContext.Context): error {
+  environmentSetupLogger.Step("Preparing everything you need...")
+  environmentSetupLogger.Debug(`Detected environment: ${uc.cfg.Env}`)
+  // Keystore preflight before any download: setup generates a debug
+  // keystore at the end, and a missing JDK must surface now with
+  // the install command, not after the tools download.
+  {
+    var _, err = environmentSetupOs.Stat(uc.cfg.Keystore)
+    if (environmentSetupOs.IsNotExist(err)) {
+      {
+        var _, err = environmentSetupTools.ResolveKeytool(uc.cfg.ToolsDir)
+        if (err != null) {
+          return err
+        }
+      }
+    }
+  }
+  {
+    var err = uc.ensureDirectories()
+    if (err != null) {
+      return error(`failed to create directories`, err)
+    }
+    // Extract embedded tools
+  }
+  environmentSetupLogger.Debug("Extracting embedded tools...")
+  var toolMgr = uc.toolManager()
+  environmentSetupLogger.Debug(`Tools dir: ${toolMgr.ToolsDir()}`)
+  // Downloading the build tools is the point of setup on a clean
+  // machine; a failure here must not end in a false "setup complete".
+  var toolsErr = toolMgr.Setup()
+  if (toolsErr != null) {
+    environmentSetupLogger.Warn("Some build tools are still missing or do not run yet")
+    environmentSetupLogger.Debug(`Build tools setup detail: ${toolsErr}`)
+  } else {
+    environmentSetupLogger.Success("Build tools ready")
+    environmentSetupLogger.Debug(`Build tools ready in ${environmentSetupConfig.DisplayPath(toolMgr.ToolsDir())}`)
+  }
+  // The base Android platform jar ships inside the binary and
+  // lives in exactly one managed copy with the build tools;
+  // resolving it here extracts that copy when needed and
+  // migrates away the duplicate older setups downloaded. There
+  // is no platform archive to download anymore. A jar the user
+  // pointed at is used as-is and never written to.
+  var sdkJar, err = toolMgr.SDKJar()
+  if (err != null) {
+    return error(`failed to prepare the Android platform`, err)
+  }
+  environmentSetupLogger.Success("Android platform ready")
+  environmentSetupLogger.Debug(`Android platform jar: ${sdkJar}`)
+  {
+    var err = uc.generateDebugKeystore(ctx)
+    if (err != null) {
+      return error(`failed to create the debug signing key`, err)
+    }
+  }
+  environmentSetupLogger.Debug(`SDK path: ${uc.cfg.SDKPath}`)
+  environmentSetupLogger.Debug(`Keystore path: ${uc.cfg.Keystore}`)
+  environmentSetupLogger.Debug(`Tools dir: ${toolMgr.ToolsDir()}`)
+  if (toolsErr != null) {
+    return error(`setup incomplete`, toolsErr)
+  }
+  environmentSetupLogger.Success("Everything is ready")
+  return null
+}
+
+// ensureDirectories creates only the debug keystore's directory.
+// The platform jar's managed directory is the tool manager's to
+// create, and a directory the user pointed TAMK_SDK_PATH into is
+// never created or written by setup.
+func (uc: *SetupEnvironmentUseCase) ensureDirectories(): error {
+  return environmentSetupOs.MkdirAll(environmentSetupFilepath.Dir(uc.cfg.Keystore), 0o755)
+}
+
+func (uc: *SetupEnvironmentUseCase) generateDebugKeystore(ctx: environmentSetupContext.Context): error {
+  {
+    var _, err = environmentSetupOs.Stat(uc.cfg.Keystore)
+    if (err == null) {
+      environmentSetupLogger.Info("Debug signing key already exists")
+      return null
+    }
+  }
+  environmentSetupLogger.Step("Creating the debug signing key...")
+  var ksDir = environmentSetupFilepath.Dir(uc.cfg.Keystore)
+  {
+    var err = environmentSetupOs.MkdirAll(ksDir, 0o700)
+    if (err != null) {
+      return err
+    }
+  }
+  var args = []string{
+    "-genkey", "-v",
+    "-keystore", uc.cfg.Keystore,
+    "-alias", "androiddebugkey",
+    "-keyalg", "RSA",
+    "-keysize", "2048",
+    "-validity", "10000",
+    "-storepass:env", "TAMK_DEBUG_KS_PASS",
+    "-keypass:env", "TAMK_DEBUG_KS_PASS",
+    "-dname", "CN=Android Debug, OU=Android, O=Android, L=Unknown, ST=Unknown, C=US",
+  }
+  var keytoolPath, err = environmentSetupTools.ResolveKeytool(uc.cfg.ToolsDir)
+  if (err != null) {
+    return err
+  }
+  var cmd = environmentSetupExec.CommandContext(ctx, keytoolPath, args...) // #nosec G204 -- keytool resolved by the JDK resolver, fixed argv, password via env
+  cmd.Env = append(environmentSetupOs.Environ(), "TAMK_DEBUG_KS_PASS=android")
+  cmd.Stdout = environmentSetupIo.Discard
+  cmd.Stderr = environmentSetupIo.Discard
+  {
+    var err = cmd.Run()
+    if (err != null) {
+      return error(`creating the debug signing key failed`, err)
+    }
+  }
+  {
+    var err = environmentSetupOs.Chmod(uc.cfg.Keystore, 0o600)
+    if (err != null) {
+      return error(`failed to protect the debug signing key file`, err)
+    }
+  }
+  environmentSetupLogger.Success("Debug signing key created")
+  return null
+}
+
+export { NewSetupEnvironmentUseCase, MissingSetupTools, DownloadMissingSetupTools, Execute, SetupEnvironmentUseCase }

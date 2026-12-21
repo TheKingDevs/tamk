@@ -1,0 +1,375 @@
+package usecase
+
+
+
+
+import installBytes from "bytes"
+import installContext from "context"
+import installRand from "crypto/rand"
+import installSubtle from "crypto/subtle"
+import installHex from "encoding/hex"
+import installJson from "encoding/json"
+import installTemplate from "html/template"
+import installIo from "io"
+import installMime from "mime"
+import installNet from "net"
+import installHttp from "net/http"
+import installUrl from "net/url"
+import installOs from "os"
+import installFilepath from "path/filepath"
+import installStrconv from "strconv"
+import installStrings from "strings"
+import installTime from "time"
+import installBundled from "tamk/bundled"
+import installConfig from "tamk/config"
+import installValueobject from "tamk/valueobject"
+import installLogger from "tamk/logger"
+import installQrcode from "tamk/qrcode"
+
+// AnonShape59b0b1 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape59b0b1 {
+  Name: string `json:"name"`
+  Version: string `json:"version"`
+
+}
+
+interface InstallOutput {
+  URL: string
+  Port: int
+  APKPath: string
+  ServeDir: string
+}
+
+// InstallUseCase installs the built APK one of two ways: the
+// local-network page with a QR code (Serve, the default, no adb
+// needed on any system), or straight to a connected device over
+// adb (InstallOnDevice: USB, emulator, or Wi-Fi including wireless
+// debugging to the same phone from Termux).
+interface InstallUseCase {
+  cfg: *installConfig.Config
+  deviceList: *DeviceUseCase
+}
+
+func NewInstallUseCase(cfg: *installConfig.Config): *InstallUseCase {
+  return &InstallUseCase{cfg: cfg, deviceList: NewDeviceUseCase(cfg)}
+}
+
+// Devices exposes the shared device resolver (method matrix,
+// remembered selection) for the CLI's install flags.
+func (uc: *InstallUseCase) Devices(): *DeviceUseCase {
+  return uc.deviceList
+}
+
+// InstallOnDevice installs the project's APK to a device over adb:
+// the explicit target (a Wi-Fi host:port is connected first, with
+// bounded retries), else the remembered device, else the only
+// ready one. It returns the serial installed to.
+func (uc: *InstallUseCase) InstallOnDevice(ctx: installContext.Context, projectPath: string, target: string, method: DeviceMethod, out: installIo.Writer): (string, error) {
+  {
+    var err = uc.deviceList.CheckMethod(method, PurposeInstall)
+    if (err != null) {
+      return "", err
+    }
+  }
+  var apkPath, err = FindAPKInDir(projectPath)
+  if (err != null) {
+    return "", err
+  }
+  return uc.deviceList.InstallAPK(ctx, apkPath, target, method, out)
+}
+
+func (uc: *InstallUseCase) Serve(ctx: installContext.Context, projectPath: string, port: int): (*InstallOutput, error) {
+  var apkPath, err = FindAPKInDir(projectPath)
+  if (err != null) {
+    return null, err
+  }
+  var listener, errNext1 = installNet.Listen("tcp", `:${port:d}`) // #nosec G102 -- LAN bind is the feature (phone downloads the APK); every request needs the session token
+  err = errNext1
+  if (err != null) {
+    installLogger.Warn(`Port ${port:d} unavailable (${err}), using a random port`)
+    listener, err = installNet.Listen("tcp", ":0") // #nosec G102 -- same LAN install server as above, token-gated
+    if (err != null) {
+      return null, error(`failed to listen`, err)
+    }
+  }
+  // The server binds the LAN so the phone can reach it, so the QR code
+  // carries a random token and every request must present it. Without
+  // this, anyone on the network could download the APK.
+  var tokenBytes = make([]byte, 16)
+  {
+    var _, err = installRand.Read(tokenBytes)
+    if (err != null) {
+      return null, error(`failed to generate install token`, err)
+    }
+  }
+  var token = installHex.EncodeToString(tokenBytes)
+  var tcpAddr, ok = listener.Addr().(*installNet.TCPAddr)
+  if (!ok) {
+    listener.Close()
+    return null, error(`unexpected listener address ${listener.Addr()}`)
+  }
+  var actualPort = tcpAddr.Port
+  var serveDir = installFilepath.Dir(apkPath)
+  var apkName = installFilepath.Base(apkPath)
+  var localIP = getLocalIP()
+  var url = `http://localhost:${actualPort:d}/?t=${token}`
+  if (localIP != "") {
+    url = `http://${localIP}:${actualPort:d}/?t=${token}`
+  }
+  var mux = installHttp.NewServeMux()
+  var page = installPageData(projectPath, apkPath, apkName, token)
+  mux.HandleFunc("/", func(w: installHttp.ResponseWriter, r: *installHttp.Request) {
+      if (installSubtle.ConstantTimeCompare([]byte(r.URL.Query().Get("t")), []byte(token)) != 1) {
+        installHttp.Error(w, "forbidden", installHttp.StatusForbidden)
+        return
+      }
+      if (r.Method != installHttp.MethodGet && r.Method != installHttp.MethodHead) {
+        w.Header().Set("Allow", "GET, HEAD")
+        installHttp.Error(w, "method not allowed", installHttp.StatusMethodNotAllowed)
+        return
+      }
+      switch (r.URL.Path) {
+        case "/": {
+          renderInstallPage(w, page)
+        }
+        case "/assets/install.css": {
+          serveInstallAsset(w, r, installPageCSS, "text/css; charset=utf-8")
+        }
+        case "/assets/install.js": {
+          serveInstallAsset(w, r, installPageJS, "text/javascript; charset=utf-8")
+        }
+        case "/" + apkName: {
+          // The APK bytes are served exactly as built; only the
+          // transport headers are ours.
+          setInstallHeaders(w)
+          w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+          w.Header().Set("Content-Disposition", installMime.FormatMediaType("attachment", map[string]string{"filename": apkName}))
+          installHttp.ServeFile(w, r, apkPath)
+        }
+        default {
+          installHttp.NotFound(w, r)
+        }
+      }
+    })
+  var server = &installHttp.Server{
+    Handler:           mux,
+    ReadHeaderTimeout: 5 * installTime.Second,
+    IdleTimeout:       60 * installTime.Second,
+    MaxHeaderBytes:    1 << 20,
+  }
+  go func() { // #nosec G118 -- shutdown watcher must outlive the canceled serve context
+    defer func() {
+      {
+        var r = recover()
+        if (r != null) {
+          installLogger.Error(`Install shutdown panicked: ${r}`)
+        }
+      }
+    }()
+    <-ctx.Done()
+    var shutdownCtx, cancel = installContext.WithTimeout(installContext.Background(), 5*installTime.Second) // #nosec G118 -- shutdown must outlive the canceled serve context
+    defer cancel()
+    _ = server.Shutdown(shutdownCtx)
+  }()
+  go func() {
+    defer func() {
+      {
+        var r = recover()
+        if (r != null) {
+          installLogger.Error(`Install server panicked: ${r}`)
+        }
+      }
+    }()
+    {
+      var err = server.Serve(listener)
+      if (err != null && err != installHttp.ErrServerClosed) {
+        installLogger.Error(`The install server stopped: ${err}`)
+      }
+    }
+  }()
+  println()
+  if (installLogger.ColorEnabled()) {
+    print(`  ${installLogger.AnsiBold+installLogger.AnsiCyan}App:${installLogger.AnsiReset} ${apkPath}
+`)
+    print(`  ${installLogger.AnsiBold+installLogger.AnsiCyan}URL:${installLogger.AnsiReset} ${url}
+`)
+  } else {
+    print(`  App: ${apkPath}
+`)
+    print(`  URL: ${url}
+`)
+  }
+  println()
+  println("  Scan the QR code below with your phone")
+  println("  to download and install the app.")
+  println()
+  {
+    var err = installQrcode.PrintTerminal(url)
+    if (err != null) {
+      installLogger.Warn("The QR code could not be shown; open the URL above on your phone")
+      installLogger.Debug(`QR code display failed: ${err}`)
+    }
+  }
+  println()
+  println("  Press Ctrl+C to stop.")
+  println()
+  return &InstallOutput{
+    URL:      url,
+    Port:     actualPort,
+    APKPath:  apkPath,
+    ServeDir: serveDir,
+  }, null
+}
+
+// The install page lives as real files under internal/bundled/pages/
+// install/ (index.html.tmpl + install.css + install.js), embedded in
+// the binary like the project templates. It is not a template: no
+// TAMK_HOME override, because the page carries the session token and
+// is served on the LAN. A missing or unparsable page is a broken
+// build, so loading panics at startup instead of failing per request.
+var (
+  installPageTemplate = installTemplate.Must(installTemplate.New("install").Parse(string(mustInstallPageFile("install/index.html.tmpl"))))
+  installPageCSS      = mustInstallPageFile("install/install.css")
+  installPageJS       = mustInstallPageFile("install/install.js")
+)
+
+func mustInstallPageFile(name: string): []byte {
+  var data, err = installBundled.Page(name)
+  if (err != null) {
+    panic(`bundled install page unreadable: ${err}`)
+  }
+  return data
+}
+
+interface InstallPage {
+  AppName: string
+  Version: string // empty when the project config does not say
+  Size: string
+  FileName: string
+  DownloadURL: string
+  Token: string
+}
+
+// installPageData collects what the page shows. Name and version come
+// from tamk.config when install runs in a project folder (the normal
+// flow) and are validated like any other config read, because a
+// cloned project's config is untrusted input; otherwise the name
+// falls back to the APK file name and the version row is omitted
+// rather than invented. No filesystem path reaches the page.
+func installPageData(projectPath: string, apkPath: string, apkName: string, token: string): InstallPage {
+  var page = InstallPage{
+    AppName:     installStrings.TrimSuffix(installStrings.TrimSuffix(installStrings.TrimSuffix(apkName, ".apk"), "-release"), "-dev"),
+    FileName:    apkName,
+    DownloadURL: "/" + installUrl.PathEscape(apkName) + "?t=" + token,
+    Token:       token,
+  }
+  {
+    var info, err = installOs.Stat(apkPath)
+    if (err == null) {
+      page.Size = formatInstallSize(info.Size())
+    }
+  }
+  var data, err = installOs.ReadFile(installFilepath.Join(projectPath, "tamk.config")) // #nosec G304 -- the project folder the user pointed install at
+  if (err != null) {
+    return page
+  }
+  var cfg: AnonShape59b0b1
+  if (installJson.Unmarshal(data, &cfg) != null) {
+    return page
+  }
+  {
+    var _, err = installValueobject.NewProjectName(cfg.Name)
+    if (err == null) {
+      page.AppName = cfg.Name
+    }
+  }
+  {
+    var _, err = installValueobject.ParseVersion(cfg.Version)
+    if (err == null) {
+      page.Version = cfg.Version
+    }
+  }
+  return page
+}
+
+// formatInstallSize renders a byte count the way the page's pt-BR
+// reader expects: 812 B, 940 KB, 12,4 MB.
+func formatInstallSize(size: int64): string {
+  const unit = 1024
+  if (size < unit) {
+    return `${size:d} B`
+  }
+  var value, suffix = float64(size), "KB"
+  for (var s of []string{"KB", "MB", "GB"}) {
+    value /= unit
+    suffix = s
+    if (value < unit) {
+      break
+    }
+  }
+  var text = installStrconv.FormatFloat(value, 'f', 1, 64)
+  text = installStrings.TrimSuffix(installStrings.Replace(text, ".", ",", 1), ",0")
+  return text + " " + suffix
+}
+
+// setInstallHeaders locks every install response down: the page and
+// its two assets are same-origin only (no external network, fonts or
+// scripts), nothing is cached (URLs carry the session token), and
+// the token cannot leak through a Referer header.
+func setInstallHeaders(w: installHttp.ResponseWriter) {
+  var h = w.Header()
+  h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+  h.Set("X-Content-Type-Options", "nosniff")
+  h.Set("Cache-Control", "no-store")
+  h.Set("Referrer-Policy", "no-referrer")
+  h.Set("X-Frame-Options", "DENY")
+}
+
+func renderInstallPage(w: installHttp.ResponseWriter, page: InstallPage) {
+  var body: installBytes.Buffer
+  {
+    var err = installPageTemplate.Execute(&body, page)
+    if (err != null) {
+      installLogger.Debug(`Install page render failed: ${err}`)
+      installHttp.Error(w, "internal error", installHttp.StatusInternalServerError)
+      return
+    }
+  }
+  setInstallHeaders(w)
+  w.Header().Set("Content-Type", "text/html; charset=utf-8")
+  w.Header().Set("Content-Length", installStrconv.Itoa(body.Len()))
+  _, _ = w.Write(body.Bytes())
+}
+
+func serveInstallAsset(w: installHttp.ResponseWriter, r: *installHttp.Request, data: []byte, contentType: string) {
+  setInstallHeaders(w)
+  w.Header().Set("Content-Type", contentType)
+  installHttp.ServeContent(w, r, "", installTime.Time{}, installBytes.NewReader(data))
+}
+
+func getLocalIP(): string {
+  var addrs, err = installNet.InterfaceAddrs()
+  if (err != null) {
+    return ""
+  }
+  // Prefer a private LAN address; VPN/Docker bridges also expose
+  // private addresses, so this is a heuristic, and the URL is always
+  // printed for manual correction.
+  var fallback = ""
+  for (var addr of addrs) {
+    var ipnet, ok = addr.(*installNet.IPNet)
+    if (!ok || ipnet.IP.IsLoopback() || ipnet.IP.To4() == null) {
+      continue
+    }
+    if (ipnet.IP.IsPrivate()) {
+      return ipnet.IP.String()
+    }
+    if (fallback == "" && !ipnet.IP.IsLinkLocalUnicast()) {
+      fallback = ipnet.IP.String()
+    }
+  }
+  return fallback
+}
+
+export { NewInstallUseCase, Devices, InstallOnDevice, Serve, InstallOutput, InstallUseCase }

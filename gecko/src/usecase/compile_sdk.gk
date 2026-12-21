@@ -1,0 +1,179 @@
+package usecase
+
+
+
+
+import compileSdkContext from "context"
+import compileSdkSha1 from "crypto/sha1"
+import compileSdkHex from "encoding/hex"
+import compileSdkXml from "encoding/xml"
+import compileSdkOs from "os"
+import compileSdkStrings from "strings"
+import compileSdkDownload from "tamk/download"
+
+// AnonShape128d52 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape128d52 {
+  Path: string `xml:"path,attr"`
+  Channel: struct {
+    Ref: string `xml:"ref,attr"`
+  } `xml:"channelRef"`
+  Archives: []struct {
+    Complete: struct {
+      Size: int64 `xml:"size"`
+      Checksum: string `xml:"checksum"`
+      URL: string `xml:"url"`
+    } `xml:"complete"`
+  } `xml:"archives>archive"`
+
+}
+
+// compileSDK is an android.jar level with its minor component.
+// Since API 37 the platform is versioned major.minor and libraries
+// declare both in AAR metadata (minCompileSdk + minCompileMinorSdk):
+// the Compose BOM 2026.12.00 libraries require 37.1, and compiling
+// them against the 37.0 jar silently misses the APIs they were built
+// against. The minor is part of the level everywhere: requirement,
+// platform download, cache directory and build-cache fingerprint.
+interface CompileSDK {
+  Major: int
+  Minor: int
+}
+
+func (s: CompileSDK) String(): string {
+  if (s.Minor == 0 && s.Major < 37) {
+    return `${s.Major:d}`
+  }
+  return `${s.Major:d}.${s.Minor:d}`
+}
+
+// after reports whether s is a higher level than other.
+func (s: CompileSDK) after(other: CompileSDK): bool {
+  if (s.Major != other.Major) {
+    return s.Major > other.Major
+  }
+  return s.Minor > other.Minor
+}
+
+func maxCompileSDK(a: CompileSDK, b: CompileSDK): CompileSDK {
+  if (b.after(a)) {
+    return b
+  }
+  return a
+}
+
+// sdkRepositoryIndexURL is the official SDK repository index that
+// lists the major.minor platforms (repository2-1.xml stops at
+// 37.0). The archive file name for a 37+ platform is resolved from
+// this index, never guessed: revision suffixes change (_r01, _r02)
+// and a wrong guess is a 404 mid-build.
+const sdkRepositoryIndexURL = "https://dl.google.com/android/repository/repository2-3.xml"
+
+// platformArchive is one downloadable platform zip from the index.
+interface PlatformArchive {
+  ZipName: string
+  SHA1: string
+  Size: int64
+}
+
+// staticPlatformArchive maps pre-37 compile levels to their official
+// platform archive. Levels without a standalone archive compile
+// against the next published platform (compiling against a newer
+// android.jar than minCompileSdk is always safe; the reverse is
+// not). 37+ levels resolve through the repository index instead.
+func staticPlatformArchive(sdk: CompileSDK): (zipName: string, effective: CompileSDK, ok: bool) {
+  switch () {
+    case sdk.Major <= 30: {
+      return "", CompileSDK{Major: 30}, false
+    }
+    case sdk.Major == 31: {
+      return "platform-31_r01.zip", CompileSDK{Major: 31}, true
+    }
+    case sdk.Major == 32: {
+      return "platform-32_r01.zip", CompileSDK{Major: 32}, true
+    }
+    case sdk.Major <= 35: {
+      return "platform-35_r02.zip", CompileSDK{Major: 35}, true
+    }
+    case sdk.Major == 36 && sdk.Minor == 0: {
+      return "platform-36_r02.zip", CompileSDK{Major: 36}, true
+    }
+    default {
+      return "", sdk, false
+    }
+  }
+}
+
+// needsIndexResolution reports whether the platform archive for sdk
+// must be resolved from the repository index (any minor level, and
+// every 37+ level, whose archive names carry the minor).
+func needsIndexResolution(sdk: CompileSDK): bool {
+  return sdk.Minor > 0 || sdk.Major >= 37
+}
+
+// sdkIndexPackage mirrors the subset of repository2-3.xml the
+// platform resolution reads.
+interface SdkIndex {
+  Packages: []AnonShape128d52 `xml:"remotePackage"`
+}
+
+// parsePlatformIndex finds the stable (channel-0) platform archive
+// for exactly sdk in the repository index. Beta/preview packages
+// share the major.minor in their path suffixes (android-37.2-beta1)
+// and are never selected for a stable requirement.
+func parsePlatformIndex(data: []byte, sdk: CompileSDK): (PlatformArchive, error) {
+  var index: SdkIndex
+  {
+    var err = compileSdkXml.Unmarshal(data, &index)
+    if (err != null) {
+      return PlatformArchive{}, error(`parse SDK repository index`, err)
+    }
+  }
+  var wantPath = `platforms;android-${sdk.Major:d}.${sdk.Minor:d}`
+  for (var pkg of index.Packages) {
+    if (pkg.Path != wantPath || pkg.Channel.Ref != "channel-0") {
+      continue
+    }
+    for (var archive of pkg.Archives) {
+      var complete = archive.Complete
+      if (complete.URL == "" || compileSdkStrings.Contains(complete.URL, "/")) {
+        continue
+      }
+      return PlatformArchive{
+        ZipName: complete.URL,
+        SHA1:    compileSdkStrings.ToLower(compileSdkStrings.TrimSpace(complete.Checksum)),
+        Size:    complete.Size,
+      }, null
+    }
+  }
+  return PlatformArchive{}, error(`android platform ${sdk} not found in the SDK repository index (stable channel)`)
+}
+
+// resolvePlatformArchive fetches the official index and resolves the
+// archive for sdk from it.
+func resolvePlatformArchive(ctx: compileSdkContext.Context, sdk: CompileSDK): (PlatformArchive, error) {
+  var data, err = compileSdkDownload.Fetch(ctx, sdkRepositoryIndexURL, 16<<20)
+  if (err != null) {
+    return PlatformArchive{}, error(`fetch SDK repository index to resolve platform ${sdk}`, err)
+  }
+  return parsePlatformIndex(data, sdk)
+}
+
+// verifyPlatformArchiveSHA1 checks a downloaded platform zip against
+// the checksum the index published for it.
+func verifyPlatformArchiveSHA1(path: string, want: string): error {
+  if (want == "") {
+    return null
+  }
+  var data, err = compileSdkOs.ReadFile(path) // #nosec G304 -- platform zip just downloaded into the tamk cache
+  if (err != null) {
+    return err
+  }
+  var sum = compileSdkSha1.Sum(data) // #nosec G401 -- index checksum algorithm, integrity only
+  if (compileSdkHex.EncodeToString(sum[:]) != want) {
+    return error(`downloaded platform archive failed SHA-1 verification against the SDK repository index`)
+  }
+  return null
+}
+
+export { String }

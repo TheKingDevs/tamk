@@ -1,0 +1,267 @@
+package usecase
+
+
+
+
+import projectBuildDexTestContext from "context"
+import projectBuildDexTestOs from "os"
+import projectBuildDexTestFilepath from "path/filepath"
+import projectBuildDexTestStrings from "strings"
+import projectBuildDexTestConfig from "tamk/config"
+import projectBuildDexTestEntity from "tamk/entity"
+import projectBuildDexTestFilesystem from "tamk/filesystem"
+
+// Library jars must be dexer program inputs, not --lib references:
+// --lib classes are not written into the DEX.
+func TestBuildDexArgsLibrariesAreProgramInputs() {
+  var t = newTestT()
+  defer t.finish()
+  for (var debug of []bool{false, true}) {
+    var args = buildDexArgs(debug, "/sdk/android.jar", "/proj", "21", "/obj/rules.pro",
+      "/proj/build/outputs/mapping/release/mapping.txt", "", "/proj/app.apk", "/proj/shrunk.apk",
+      []string{"/obj/Main.class"},
+      []string{"/libs/kotlin-stdlib.jar", "/libs/gson.jar"})
+    var joined = projectBuildDexTestStrings.Join(args, " ")
+    if (!projectBuildDexTestStrings.Contains(joined, "--lib /sdk/android.jar")) {
+      t.Errorf("debug=%v: android.jar must stay --lib: %v", debug, args)
+    }
+    for (var jar of []string{"/libs/kotlin-stdlib.jar", "/libs/gson.jar"}) {
+      if (projectBuildDexTestStrings.Contains(joined, "--lib "+jar)) {
+        t.Errorf("debug=%v: %s passed as --lib, would be missing from DEX: %v", debug, jar, args)
+      }
+      var found = false
+      for (var a of args) {
+        if (a == jar) {
+          found = true
+        }
+      }
+      if (!found) {
+        t.Errorf("debug=%v: %s missing from dexer inputs: %v", debug, jar, args)
+      }
+    }
+  }
+}
+
+func TestDexInputJarsAddsKotlinStdlib() {
+  var t = newTestT()
+  defer t.finish()
+  var home = t.TempDir()
+  // Fake Kotlin distribution: <dist>/bin/kotlinc, <dist>/lib/kotlin-stdlib.jar
+  var dist = t.TempDir()
+  {
+    var err = projectBuildDexTestOs.MkdirAll(projectBuildDexTestFilepath.Join(dist, "bin"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = projectBuildDexTestOs.MkdirAll(projectBuildDexTestFilepath.Join(dist, "lib"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var kotlinc = projectBuildDexTestFilepath.Join(dist, "bin", "kotlinc")
+  var stdlib = projectBuildDexTestFilepath.Join(dist, "lib", "kotlin-stdlib.jar")
+  {
+    var err = projectBuildDexTestOs.WriteFile(stdlib, []byte("stdlib"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var jars, err = dexInputJars(null, kotlinc)
+  if (err != null) {
+    t.Fatalf("dexInputJars() error = %v", err)
+  }
+  if (len(jars) != 1 || jars[0] != stdlib) {
+    t.Fatalf("dexInputJars() = %v, want [%s]", jars, stdlib)
+  }
+  // An explicitly installed stdlib wins; no duplicate classes.
+  var installedJar = projectBuildDexTestFilepath.Join(home, "kotlin-stdlib-2.5.0.jar")
+  {
+    var err = projectBuildDexTestOs.WriteFile(installedJar, []byte("x"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  jars, err = dexInputJars([]string{installedJar}, kotlinc)
+  if (err != null) {
+    t.Fatalf("dexInputJars() with installed stdlib error = %v", err)
+  }
+  if (len(jars) != 1 || !projectBuildDexTestStrings.Contains(jars[0], "kotlin-stdlib-2.5.0.jar")) {
+    t.Fatalf("dexInputJars() with installed stdlib = %v, want only the installed jar", jars)
+  }
+}
+
+// Package layouts link kotlinc into a shared bin directory (Termux:
+// $PREFIX/bin/kotlinc -> $PREFIX/opt/kotlin/bin/kotlinc). The stdlib
+// must be found through the link; resolving relative to the link
+// silently omitted it and the APK crashed on launch.
+func TestDexInputJarsFollowsKotlincSymlink() {
+  var t = newTestT()
+  defer t.finish()
+  var prefix = t.TempDir()
+  var dist = projectBuildDexTestFilepath.Join(prefix, "opt", "kotlin")
+  {
+    var err = projectBuildDexTestOs.MkdirAll(projectBuildDexTestFilepath.Join(dist, "bin"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = projectBuildDexTestOs.MkdirAll(projectBuildDexTestFilepath.Join(dist, "lib"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = projectBuildDexTestOs.MkdirAll(projectBuildDexTestFilepath.Join(prefix, "bin"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var realKotlinc = projectBuildDexTestFilepath.Join(dist, "bin", "kotlinc")
+  {
+    var err = projectBuildDexTestOs.WriteFile(realKotlinc, []byte("kotlinc"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var stdlib = projectBuildDexTestFilepath.Join(dist, "lib", "kotlin-stdlib.jar")
+  {
+    var err = projectBuildDexTestOs.WriteFile(stdlib, []byte("stdlib"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var link = projectBuildDexTestFilepath.Join(prefix, "bin", "kotlinc")
+  {
+    var err = projectBuildDexTestOs.Symlink(realKotlinc, link)
+    if (err != null) {
+      t.Skipf("symlinks unavailable: %v", err)
+    }
+  }
+  var jars, err = dexInputJars(null, link)
+  if (err != null) {
+    t.Fatalf("dexInputJars() via symlink error = %v", err)
+  }
+  if (len(jars) != 1 || jars[0] != stdlib) {
+    t.Fatalf("dexInputJars() via symlink = %v, want [%s]", jars, stdlib)
+  }
+}
+
+// A missing stdlib must fail the build loudly instead of producing an
+// APK that crashes on launch.
+func TestDexInputJarsMissingStdlibIsError() {
+  var t = newTestT()
+  defer t.finish()
+  var dist = t.TempDir()
+  var kotlinc = projectBuildDexTestFilepath.Join(dist, "bin", "kotlinc")
+  {
+    var _, err = dexInputJars(null, kotlinc)
+    if (err == null) {
+      t.Fatal("dexInputJars() without stdlib = nil error, want failure")
+    }
+  }
+}
+
+// Installing a library must change the build cache key.
+func TestJarsFingerprintChangesWithLibraries() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var jar = projectBuildDexTestFilepath.Join(dir, "lib.jar")
+  {
+    var err = projectBuildDexTestOs.WriteFile(jar, []byte("v1"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var before = jarsFingerprint(null)
+  var withLib = jarsFingerprint([]string{jar})
+  if (before == withLib) {
+    t.Fatal("fingerprint did not change after installing a library")
+  }
+  {
+    var err = projectBuildDexTestOs.WriteFile(jar, []byte("v2-different"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  if (jarsFingerprint([]string{jar}) == withLib) {
+    t.Fatal("fingerprint did not change after replacing a library")
+  }
+}
+
+func TestCheckBuildableConsoleAndCompose() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var console = &projectBuildDexTestEntity.Project{Type: projectBuildDexTestEntity.ProjectTypeConsole}
+  {
+    var err = checkBuildable(console, dir)
+    if (err == null || !projectBuildDexTestStrings.Contains(err.Error(), "tamk run")) {
+      t.Errorf("console build error = %v, want hint to use tamk run", err)
+    }
+  }
+  var compose = &projectBuildDexTestEntity.Project{Type: projectBuildDexTestEntity.ProjectTypeUIAPK, UIFramework: projectBuildDexTestEntity.UIFrameworkCompose}
+  {
+    var err = checkBuildable(compose, dir)
+    if (err != null) {
+      t.Errorf("compose project rejected for build: %v", err)
+    }
+  }
+  if (!isComposeProject(compose, dir)) {
+    t.Error("isComposeProject(compose) = false")
+  }
+  // Legacy compose project: framework not recorded, sources give it away.
+  var legacy = &projectBuildDexTestEntity.Project{Type: projectBuildDexTestEntity.ProjectTypeUIAPK}
+  var srcDir = projectBuildDexTestFilepath.Join(dir, "src", "main", "kotlin", "com", "example")
+  {
+    var err = projectBuildDexTestOs.MkdirAll(srcDir, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = projectBuildDexTestOs.WriteFile(projectBuildDexTestFilepath.Join(srcDir, "MainActivity.kt"),
+      []byte("import androidx.compose.runtime.Composable\n"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = checkBuildable(legacy, dir)
+    if (err != null) {
+      t.Errorf("legacy compose project rejected for build: %v", err)
+    }
+  }
+  if (!isComposeProject(legacy, dir)) {
+    t.Error("isComposeProject(legacy compose sources) = false")
+  }
+}
+
+// FullBuild on a console project fails early with the run hint, without
+// demanding a keystore password first.
+func TestFullBuildConsoleProject() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = projectBuildDexTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  var projRepo = projectBuildDexTestFilesystem.ProjectRepositoryAsContract()
+  var projPath = t.TempDir()
+  var project = &projectBuildDexTestEntity.Project{
+    Name: "ConsoleApp", Type: projectBuildDexTestEntity.ProjectTypeConsole,
+    Version: "1.0.0", Company: "Dev", PackageName: "com.dev.consoleapp",
+  }
+  {
+    var err = projRepo.Save(projectBuildDexTestContext.Background(), project, projPath)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var uc = NewBuildProjectUseCase(cfg, projectBuildDexTestFilesystem.BuildRepositoryAsContract(), projRepo)
+  var _, err = uc.FullBuild(projectBuildDexTestContext.Background(), BuildInput{ProjectPath: projPath})
+  if (err == null || !projectBuildDexTestStrings.Contains(err.Error(), "tamk run")) {
+    t.Fatalf("FullBuild(console) error = %v, want hint to use tamk run", err)
+  }
+}

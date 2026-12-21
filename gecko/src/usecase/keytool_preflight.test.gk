@@ -1,0 +1,254 @@
+package usecase
+
+
+
+
+import keytoolPreflightTestContext from "context"
+import keytoolPreflightTestErrors from "errors"
+import keytoolPreflightTestOs from "os"
+import keytoolPreflightTestFilepath from "path/filepath"
+import keytoolPreflightTestStrings from "strings"
+import keytoolPreflightTestConfig from "tamk/config"
+import keytoolPreflightTestEntity from "tamk/entity"
+import keytoolPreflightTestFilesystem from "tamk/filesystem"
+import keytoolPreflightTestTools from "tamk/tools"
+import keytoolPreflightTestTamkerrors from "tamk/tamkerrors"
+
+// scrubJDKEnv simulates the Termux tree from the field failure: no
+// keytool/java on the PATH, no JAVA_HOME, a $PREFIX with no JVM.
+func scrubJDKEnv(t: *TestT): (prefix: string) {
+  t.Helper()
+  var root = t.TempDir()
+  prefix = keytoolPreflightTestFilepath.Join(root, "usr")
+  var home = keytoolPreflightTestFilepath.Join(root, "home")
+  for (var dir of []string{prefix, home}) {
+    {
+      var err = keytoolPreflightTestOs.MkdirAll(dir, 0o755)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+  }
+  t.Setenv("PATH", t.TempDir())
+  t.Setenv("JAVA_HOME", "")
+  t.Setenv("PREFIX", prefix)
+  t.Setenv("TERMUX_VERSION", "test")
+  t.Setenv("HOME", home)
+  t.Setenv("TAMK_HOME", keytoolPreflightTestFilepath.Join(home, ".tamk"))
+  return prefix
+}
+
+func testConfig(t: *TestT): *keytoolPreflightTestConfig.Config {
+  t.Helper()
+  var cfg = keytoolPreflightTestConfig.New()
+  cfg.TAMKHome = t.TempDir()
+  cfg.DevDir = keytoolPreflightTestFilepath.Join(cfg.TAMKHome, "development")
+  cfg.DevDirExplicit = false
+  cfg.ToolsDir = keytoolPreflightTestFilepath.Join(cfg.TAMKHome, "tools", "android")
+  cfg.SDKPath = keytoolPreflightTestFilepath.Join(cfg.ToolsDir, "android.jar")
+  cfg.SDKPathExplicit = false
+  cfg.Keystore = keytoolPreflightTestFilepath.Join(cfg.DevDir, "secret", "debug.keystore")
+  cfg.ProjectDir = t.TempDir()
+  return cfg
+}
+
+// Creation must fail at the preflight — typed error, exact Termux
+// command, and no partial project directory.
+func TestCreateProjectPreflightMissingKeytool() {
+  var t = newTestT()
+  defer t.finish()
+  scrubJDKEnv(t)
+  var cfg = testConfig(t)
+  var uc = NewCreateProjectUseCase(cfg, keytoolPreflightTestFilesystem.ProjectRepositoryAsContract(), keytoolPreflightTestFilesystem.TemplateRepositoryAsContract(cfg))
+  var _, err = uc.Execute(keytoolPreflightTestContext.Background(), CreateProjectInput{
+      Name:        "ComposeApp",
+      Type:        keytoolPreflightTestEntity.ProjectTypeUIAPK,
+      Version:     "1.0.0",
+      Company:     "Dev",
+      Password:    "secret123",
+      UIFramework: keytoolPreflightTestEntity.UIFrameworkCompose,
+    })
+  if (err == null) {
+    t.Fatal("expected preflight error")
+  }
+  if (!keytoolPreflightTestErrors.Is(err, keytoolPreflightTestTools.ErrJDKToolNotFound)) {
+    t.Errorf("error %v does not match ErrJDKToolNotFound", err)
+  }
+  if (!keytoolPreflightTestStrings.Contains(err.Error(), "pkg install -y openjdk-21")) {
+    t.Errorf("error %q lacks the exact Termux install command", err)
+  }
+  {
+    var _, statErr = keytoolPreflightTestOs.Stat(keytoolPreflightTestFilepath.Join(cfg.ProjectDir, "ComposeApp"))
+    if (!keytoolPreflightTestOs.IsNotExist(statErr)) {
+      t.Error("partial project directory was created")
+    }
+  }
+}
+
+// Console projects never sign an APK: no keytool, no preflight.
+func TestCreateConsoleProjectNeedsNoKeytool() {
+  var t = newTestT()
+  defer t.finish()
+  scrubJDKEnv(t)
+  var cfg = testConfig(t)
+  var uc = NewCreateProjectUseCase(cfg, keytoolPreflightTestFilesystem.ProjectRepositoryAsContract(), keytoolPreflightTestFilesystem.TemplateRepositoryAsContract(cfg))
+  {
+    var _, err = uc.Execute(keytoolPreflightTestContext.Background(), CreateProjectInput{
+        Name: "ConsoleApp", Type: keytoolPreflightTestEntity.ProjectTypeConsole, Version: "1.0.0", Company: "Dev",
+      })
+    if (err != null) {
+      t.Errorf("console create without keytool: %v", err)
+    }
+  }
+}
+
+// keytool only inside $PREFIX/lib/jvm/java-21-openjdk/bin (off the
+// PATH, no JAVA_HOME) must generate a complete Compose project.
+func TestCreateComposeProjectKeytoolOnlyInTermuxJVM() {
+  var t = newTestT()
+  defer t.finish()
+  var realKeytool, err = keytoolPreflightTestTools.ResolveKeytool("")
+  if (err != null) {
+    t.Skipf("no real keytool to place in the simulated tree: %v", err)
+  }
+  var prefix = scrubJDKEnv(t)
+  var binDir = keytoolPreflightTestFilepath.Join(prefix, "lib", "jvm", "java-21-openjdk", "bin")
+  {
+    var err = keytoolPreflightTestOs.MkdirAll(binDir, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = keytoolPreflightTestOs.Symlink(realKeytool, keytoolPreflightTestFilepath.Join(binDir, "keytool"))
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var cfg = testConfig(t)
+  var uc = NewCreateProjectUseCase(cfg, keytoolPreflightTestFilesystem.ProjectRepositoryAsContract(), keytoolPreflightTestFilesystem.TemplateRepositoryAsContract(cfg))
+  var output, errNext1 = uc.Execute(keytoolPreflightTestContext.Background(), CreateProjectInput{
+      Name:        "ComposeApp",
+      Type:        keytoolPreflightTestEntity.ProjectTypeUIAPK,
+      Version:     "1.0.0",
+      Company:     "Dev",
+      Password:    "secret123",
+      UIFramework: keytoolPreflightTestEntity.UIFrameworkCompose,
+    })
+  err = errNext1
+  if (err != null) {
+    t.Fatalf("create with keytool only in Termux JVM: %v", err)
+  }
+  {
+    var _, err = keytoolPreflightTestOs.Stat(keytoolPreflightTestFilepath.Join(output.ProjectPath, "secret", "project.keystore"))
+    if (err != null) {
+      t.Errorf("keystore not generated: %v", err)
+    }
+  }
+}
+
+// A failing keytool reports "failed to generate keystore" exactly
+// once and leaves no partial project.
+func TestGenerateKeystoreErrorNotDuplicatedAndCleansUp() {
+  var t = newTestT()
+  defer t.finish()
+  scrubJDKEnv(t)
+  var fakeBin = t.TempDir()
+  {
+    var err = keytoolPreflightTestOs.WriteFile(keytoolPreflightTestFilepath.Join(fakeBin, "keytool"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  t.Setenv("PATH", fakeBin)
+  var cfg = testConfig(t)
+  var uc = NewCreateProjectUseCase(cfg, keytoolPreflightTestFilesystem.ProjectRepositoryAsContract(), keytoolPreflightTestFilesystem.TemplateRepositoryAsContract(cfg))
+  var _, err = uc.Execute(keytoolPreflightTestContext.Background(), CreateProjectInput{
+      Name: "FailApp", Type: keytoolPreflightTestEntity.ProjectTypeUIAPK, Version: "1.0.0",
+      Company: "Dev", Password: "secret123",
+    })
+  if (err == null) {
+    t.Fatal("expected keytool failure")
+  }
+  {
+    var n = keytoolPreflightTestStrings.Count(err.Error(), "failed to generate keystore")
+    if (n != 1) {
+      t.Errorf("error %q mentions 'failed to generate keystore' %d times, want 1", err, n)
+    }
+  }
+  {
+    var _, statErr = keytoolPreflightTestOs.Stat(keytoolPreflightTestFilepath.Join(cfg.ProjectDir, "FailApp"))
+    if (!keytoolPreflightTestOs.IsNotExist(statErr)) {
+      t.Error("partial project directory was left behind")
+    }
+  }
+}
+
+// A missing keytool during password validation is not a wrong
+// password.
+func TestValidateKeystorePasswordMissingKeytool() {
+  var t = newTestT()
+  defer t.finish()
+  scrubJDKEnv(t)
+  var keystore = keytoolPreflightTestFilepath.Join(t.TempDir(), "project.keystore")
+  {
+    var err = keytoolPreflightTestOs.WriteFile(keystore, []byte("dummy"), 0o600)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var err = validateKeystorePassword(keytoolPreflightTestContext.Background(), "", keystore, "secret123")
+  if (err == null) {
+    t.Fatal("expected error")
+  }
+  if (keytoolPreflightTestErrors.Is(err, keytoolPreflightTestTamkerrors.ErrKeystoreInvalidPass)) {
+    t.Errorf("missing keytool misreported as wrong password: %v", err)
+  }
+  if (!keytoolPreflightTestErrors.Is(err, keytoolPreflightTestTools.ErrJDKToolNotFound) ||
+  !keytoolPreflightTestStrings.Contains(err.Error(), "pkg install -y openjdk-21")) {
+    t.Errorf("error = %v, want typed missing-keytool guidance", err)
+  }
+}
+
+// Build preflight reports every missing tool at once, up front.
+func TestPreflightBuildToolsReportsAllMissing() {
+  var t = newTestT()
+  defer t.finish()
+  scrubJDKEnv(t)
+  var cfg = testConfig(t)
+  var uc = NewBuildProjectUseCase(cfg, keytoolPreflightTestFilesystem.BuildRepositoryAsContract(), keytoolPreflightTestFilesystem.ProjectRepositoryAsContract())
+  var err = uc.PreflightBuildToolsFor(keytoolPreflightTestContext.Background(), false, null)
+  if (err == null) {
+    t.Fatal("expected preflight error")
+  }
+  for (var want of []string{"keytool", "java", "aapt2", "kotlinc", "pkg install -y openjdk-21"}) {
+    if (!keytoolPreflightTestStrings.Contains(err.Error(), want)) {
+      t.Errorf("preflight error %q lacks %q", err, want)
+    }
+  }
+}
+
+// Setup fails at the keytool preflight before downloading anything.
+func TestSetupPreflightMissingKeytool() {
+  var t = newTestT()
+  defer t.finish()
+  scrubJDKEnv(t)
+  var cfg = testConfig(t)
+  var uc = NewSetupEnvironmentUseCase(cfg)
+  var err = uc.Execute(keytoolPreflightTestContext.Background())
+  if (err == null || !keytoolPreflightTestStrings.Contains(err.Error(), "pkg install -y openjdk-21")) {
+    t.Fatalf("setup error = %v, want keytool guidance", err)
+  }
+  {
+    var _, statErr = keytoolPreflightTestOs.Stat(cfg.ToolsDir)
+    if (!keytoolPreflightTestOs.IsNotExist(statErr)) {
+      t.Error("setup created/downloaded state before the keytool preflight")
+    }
+  }
+  {
+    var _, statErr = keytoolPreflightTestOs.Stat(keytoolPreflightTestFilepath.Join(cfg.DevDir, "sdk"))
+    if (!keytoolPreflightTestOs.IsNotExist(statErr)) {
+      t.Error("setup recreated the legacy development/sdk directory")
+    }
+  }
+}
