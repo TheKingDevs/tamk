@@ -1302,6 +1302,81 @@ connected (it was disconnected during this proof;
 reconnecting needs the wireless-debugging screen on the
 phone).
 
+### DNS fix and resumed device proof (2026-12-21, later)
+
+The network blocker above is fixed at the root, in the Gecko
+toolchain, not in tamk: it affected every cross-built Gecko binary
+running in a terminal environment on Android, so a tamk-local
+workaround would have duplicated the mechanism in every program.
+Root cause, measured on the device: the official binary is
+dynamically linked and resolves through the system; the beta,
+built without the system resolver, uses the pure resolver, which
+read only `/etc/resolv.conf`. Android has no such file (the
+terminal environment keeps its copy under `$PREFIX/etc`), so
+lookups fell back to `[::1]:53` and were refused. The toolchain
+`net` package now reads `resolv.conf` and `hosts` from
+`$PREFIX/etc` on Android when the `/etc` file is absent; `/etc`
+always wins and other systems never consult `PREFIX`, so desktop
+behavior is unchanged. Regression tests cover the path choice
+(etc wins, prefix fallback, relative prefix refused, missing
+files). Gates: security-check, smoke and examples green locally;
+CI green on the fix branch (10m35s) and merged to toolchain
+master. Before/after on the device with a minimal lookup program
+(1 sample each): before, `lookup example.com on [::1]:53:
+connection refused`; after, the resolver reads the environment's
+nameservers and resolves the hosts tamk needs (SDK index, release
+list, library repositories, all measured OK). One honest limit:
+on this network `example.com` itself times out through those
+nameservers, and the system's own lookup tool fails the same way
+there, so that is the network filtering that name, not the
+binary; the system resolver uses the network's DNS, which a
+pure-resolver binary cannot ask for. First lookup can also pay
+one nameserver timeout when the first configured server is
+filtered on the current network (measured ~4 s once, then fast).
+
+Re-proven on the device with the corrected beta (41,486,422
+bytes; official binary untouched):
+
+| Phase | Result |
+| --- | --- |
+| counter release build (Compose, platform fetch over network) | pass: APK 1,558,547 bytes, compile 46 s + optimize 4m41s, clean log, masked password, signature v2+v3, 1 signer, badging min 24 / target 36 / compile 37, manifest components obfuscated |
+| `update` | pass: reached the release list, "No updates available", 0.7 s, nothing installed |
+| install QR page | pass: page 200 (3,747 bytes), APK download byte-identical (sha256 equal, 1,558,547 bytes), no-token request 403 |
+| `install --device 1` (known device disconnected) | clean error after 3 bounded attempts (4 s), guidance names wireless debugging and pairing; no pairing code used |
+| `logs --no-follow` (same disconnected device) | clean error, same guidance (3 s); real log session still needs the device connected |
+| `dev` preview | pass: root 200 (3,060 bytes), health endpoint `{"ok":true}` |
+| `run` snippet | pass: compiled and printed the expected result, 17 s |
+| `shell` delegation | pass: version/templates/pwd delegated, clean exit |
+| `libs` round-trip | pass: install gson (download 1 s), installed/classpath list it, remove restores "No libraries installed" |
+| `setup` real | pass: tools and platform ready, debug key present, 8 s |
+| build `--debug` | pass: APK 2,804,410 bytes, debuggable true, 94 s |
+| build `--target aab` | pass: AAB 149,750 bytes, 106 s |
+| build wrong password | clean refusal in 1.5 s, password only as asterisks |
+| build `-V` verbose (forced rebuild) | pass: tool names/versions only in verbose, 99 s |
+| build `-p ProofNotify` from parent (forced rebuild) | pass: APK in the project folder, 90 s, clean log |
+
+The official-binary counter build interrupted earlier had **not**
+finished: no final APK existed, only the linked proto in the
+build scratch. Cleanup done at the end: the whole proof
+directory (32 MB) and the proof binaries were removed from the
+phone; the owner's projects, device registration (still the one
+known device, disconnected) and library state (none installed)
+are unchanged, and the previous beta binary was left as found.
+
+**What remains for a release candidate after this proof.**
+(1) Race risk accepted explicitly by the owner, or a toolchain
+race mode. (2) Real version stamping and a release process (no
+tag or release without the owner's approval). (3) Windows and
+macOS run on real systems. (4) `tamk update` proven against a
+real newer release with beta versioning (reachability is proven;
+there is no newer beta release to install). (5) Install and log
+sessions against the known device connected (needs the
+wireless-debugging screen on the phone; the disconnected error
+paths are proven). (6) The staged-tree build cache, if warm
+builds are not acceptable for the release pipeline. The DNS
+blocker and the interrupted proof phases from the previous
+section are closed.
+
 ### Accumulated reading
 
 **What improved.** The output surface survived migration intact
