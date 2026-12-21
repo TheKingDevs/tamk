@@ -1,0 +1,117 @@
+package assets
+
+import _ from "embed"
+import strconv from "strconv"
+import strings from "strings"
+import utf8 from "unicode/utf8"
+
+// The logo art ships inside the binary, embedded from logo.ascii
+// next to this file, so a lone copied executable renders the same
+// banner from any working directory; nothing is read from disk at
+// runtime. The shell installers embed a copy of the same art (they
+// run standalone, outside the repository) that a test keeps
+// byte-identical to this file. Contexts differ by caption, never
+// by art.
+
+//go:embed logo.ascii
+var logoASCII: string
+
+/**
+ * LogoVariant is one parsed size of the logo art. Lines are plain
+ * text with no escape codes; coloring is the renderer's job, driven
+ * by RobotWidth and CaptionRow as documented in logo.ascii.
+ */
+export interface LogoVariant {
+  Lines: []string
+  RobotWidth: int
+  CaptionRow: int
+  Width: int
+}
+
+// Logo returns the embedded full and compact logo variants.
+func Logo(): (LogoVariant, LogoVariant, error) {
+  return ParseLogo(logoASCII)
+}
+
+/**
+ * ParseLogo parses the logo.ascii format: comment lines starting
+ * with '#', then "@full robot=N caption=N" and
+ * "@compact robot=N caption=N" sections of plain-text art.
+ */
+func ParseLogo(text: string): (LogoVariant, LogoVariant, error) {
+  var full = LogoVariant{}
+  var compact = LogoVariant{}
+  var variants = map[string]*LogoVariant{"full": &full, "compact": &compact}
+  var current: *LogoVariant = null
+  for (line of strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")) {
+    switch () {
+      case strings.HasPrefix(line, "#"): {
+        continue
+      }
+      case strings.HasPrefix(line, "@"): {
+        var fields = strings.Fields(line)
+        var variant, ok = variants[strings.TrimPrefix(fields[0], "@")]
+        if (!ok) {
+          return full, compact, error(`logo: unknown variant ${quote(fields[0])}`)
+        }
+        if (len(variant.Lines) > 0) {
+          return full, compact, error(`logo: duplicate variant ${quote(fields[0])}`)
+        }
+        for (field of fields[1:]) {
+          var key, value, found = strings.Cut(field, "=")
+          if (!found) {
+            return full, compact, error(`logo: malformed header field ${quote(field)}`)
+          }
+          var n, convErr = strconv.Atoi(value)
+          if (convErr != null || n < 0) {
+            return full, compact, error(`logo: bad ${key} value ${quote(value)}`)
+          }
+          switch (key) {
+            case "robot": {
+              variant.RobotWidth = n
+            }
+            case "caption": {
+              variant.CaptionRow = n
+            }
+            default {
+              return full, compact, error(`logo: unknown header field ${quote(key)}`)
+            }
+          }
+        }
+        current = variant
+      }
+      case current == null: {
+        if (strings.TrimSpace(line) != "") {
+          return full, compact, error(`logo: art before first variant header: ${quote(line)}`)
+        }
+      }
+      default {
+        current.Lines = append(current.Lines, strings.TrimRight(line, " \t"))
+      }
+    }
+  }
+  for (name, variant of variants) {
+    // Drop blank lines separating sections.
+    while (len(variant.Lines) > 0 && variant.Lines[len(variant.Lines)-1] == "") {
+      variant.Lines = variant.Lines[:len(variant.Lines)-1]
+    }
+    while (len(variant.Lines) > 0 && variant.Lines[0] == "") {
+      variant.Lines = variant.Lines[1:]
+    }
+    if (len(variant.Lines) == 0 || variant.RobotWidth == 0) {
+      return full, compact, error(`logo: variant ${quote(name)} is empty or missing robot width`)
+    }
+    for (line of variant.Lines) {
+      var w = utf8.RuneCountInString(line)
+      if (w > variant.Width) {
+        variant.Width = w
+      }
+    }
+    if (variant.Width <= variant.RobotWidth) {
+      return full, compact, error(`logo: variant ${quote(name)} has no wordmark right of the robot`)
+    }
+  }
+  return full, compact, null
+}
+
+export { Logo, ParseLogo }

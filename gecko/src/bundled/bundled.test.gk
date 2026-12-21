@@ -1,0 +1,268 @@
+package bundled
+
+import testBytes from "bytes"
+import testFs from "io/fs"
+import testPng from "image/png"
+import testOs from "os"
+import testFilepath from "path/filepath"
+import testStrings from "strings"
+import { describe, expect, it } from "gecko/test"
+
+// writeOverride plants one override file under a fresh root and
+// returns the root, mirroring a TAMK_HOME layout.
+func writeOverride(projectType: string, name: string, content: string): string {
+  var root, err = testOs.MkdirTemp("", "tamk-bundled-test-")
+  if (err != null) {
+    throw `mkdir temp: ${err}`
+  }
+  var target = testFilepath.Join(root, "templates", testFilepath.FromSlash(projectType), testFilepath.FromSlash(name))
+  var mkdirErr = testOs.MkdirAll(testFilepath.Dir(target), 0o755)
+  if (mkdirErr != null) {
+    throw `mkdir override: ${mkdirErr}`
+  }
+  var writeErr = testOs.WriteFile(target, []byte(content), 0o644)
+  if (writeErr != null) {
+    throw `write override: ${writeErr}`
+  }
+  return root
+}
+
+func TestBundledEmbedded() {
+  describe("Template", () => {
+      it("embeds the templates project creation needs", () => {
+          // Creating a Compose project from a lone executable
+          // is the regression this package exists to prevent.
+          var data, err = Template("ui_apk", "xml/AndroidManifestCompose.xml.tmpl")
+          expect(err).toBeNull()
+          expect(testStrings.Contains(string(data), "<manifest")).toBe(true)
+          var cases = [][]string{
+            []string{"ui_apk", "xml/AndroidManifest.xml.tmpl"},
+            []string{"ui_apk", "kotlin/MainActivityCompose.kt.tmpl"},
+            []string{"webapp", "index.html.tmpl"},
+            []string{"console", "Main.kt.tmpl"},
+            []string{"security/kotlin", "GuardianBridge.kt.tmpl"},
+          }
+          for (tc of cases) {
+            var _, templateErr = Template(tc[0], tc[1])
+            expect(templateErr).toBeNull()
+          }
+        })
+      it("rejects traversal and missing templates", () => {
+          var cases = [][]string{
+            []string{"ui_apk", "../webapp/index.html.tmpl"},
+            []string{"../ui_apk", "xml/AndroidManifest.xml.tmpl"},
+            []string{"ui_apk", "/etc/passwd"},
+            []string{"ui_apk", "xml\\AndroidManifest.xml.tmpl"},
+            []string{"", "Main.kt.tmpl"},
+            []string{"console", ""},
+            []string{"console", "./Main.kt.tmpl"},
+            []string{"console", "a//Main.kt.tmpl"},
+          }
+          for (tc of cases) {
+            var _, err = Template(tc[0], tc[1])
+            expect(err).not.toBeNull()
+          }
+          var _, missingErr = Template("ui_apk", "xml/DoesNotExist.xml.tmpl")
+          expect(missingErr).not.toBeNull()
+        })
+      it("credits the organization and carries real launcher icons", () => {
+          var credited = [][]string{
+            []string{"ui_apk", "xml/activity_main.xml.tmpl"},
+            []string{"ui_apk", "kotlin/MainActivityCompose.kt.tmpl"},
+            []string{"webapp", "index.html.tmpl"},
+            []string{"webapp", "xml/strings.xml.tmpl"},
+            []string{"console", "Main.kt.tmpl"},
+          }
+          for (tc of credited) {
+            var data, err = Template(tc[0], tc[1])
+            expect(err).toBeNull()
+            expect(testStrings.Contains(string(data), "Desenvolvido pela TheKingDevs")).toBe(true)
+          }
+          // Each Android type carries its own launcher artwork:
+          // an adaptive foreground PNG at every density plus
+          // square and round fallback mipmaps for pre-API 26
+          // launchers, over a background in the color the
+          // artwork was drawn on (white for the XML bell and
+          // the Compose counter, black for the WebApp globe).
+          var wantBackground = map[string]string{
+            "xml": "#FFFFFF", "compose": "#FFFFFF", "webapp": "#000000",
+          }
+          var foregroundSizes = map[string]int{
+            "mdpi": 108, "hdpi": 162, "xhdpi": 216, "xxhdpi": 324, "xxxhdpi": 432,
+          }
+          var fallbackSizes = map[string]int{
+            "mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192,
+          }
+          var types = [][]string{
+            []string{"ui_apk", "xml"},
+            []string{"ui_apk", "compose"},
+            []string{"webapp", "webapp"},
+          }
+          for (tc of types) {
+            var background, bgErr = Template(tc[0], "xml/icon_"+tc[1]+"_background.xml.tmpl")
+            expect(bgErr).toBeNull()
+            expect(testStrings.Contains(string(background), wantBackground[tc[1]])).toBe(true)
+            var adaptive, adErr = Template(tc[0], "xml/icon_"+tc[1]+"_adaptive.xml.tmpl")
+            expect(adErr).toBeNull()
+            expect(testStrings.Contains(string(adaptive), "<adaptive-icon")).toBe(true)
+            expect(testStrings.Contains(string(adaptive), "@drawable/ic_launcher_foreground")).toBe(true)
+            for (dpi, size of foregroundSizes) {
+              var data, err = Template(tc[0], "icons/"+tc[1]+"/foreground-"+dpi+".png")
+              expect(err).toBeNull()
+              var cfg, cfgErr = testPng.DecodeConfig(testBytes.NewReader(data))
+              expect(cfgErr).toBeNull()
+              expect(cfg.Width).toBe(size)
+              expect(cfg.Height).toBe(size)
+            }
+            for (dpi, size of fallbackSizes) {
+              for (prefix of []string{"launcher-", "launcher-round-"}) {
+                var data, err = Template(tc[0], "icons/"+tc[1]+"/"+prefix+dpi+".png")
+                expect(err).toBeNull()
+                var cfg, cfgErr = testPng.DecodeConfig(testBytes.NewReader(data))
+                expect(cfgErr).toBeNull()
+                expect(cfg.Width).toBe(size)
+                expect(cfg.Height).toBe(size)
+              }
+            }
+          }
+        })
+    })
+  describe("Page and catalog", () => {
+      it("embeds the install page as real files", () => {
+          var markers = map[string]string{
+            "install/index.html.tmpl": "{{.AppName}}",
+            "install/install.css":     "prefers-color-scheme",
+            "install/install.js":      "tamk-install-theme",
+          }
+          for (name, marker of markers) {
+            var data, err = Page(name)
+            expect(err).toBeNull()
+            expect(testStrings.Contains(string(data), marker)).toBe(true)
+          }
+          for (name of []string{"../templates/webapp/index.html.tmpl", "/etc/passwd", "install\\install.css", ""}) {
+            var _, err = Page(name)
+            expect(err).not.toBeNull()
+          }
+        })
+      it("embeds the library catalog", () => {
+          var data = LibrariesJSON()
+          expect(len(data) > 0).toBe(true)
+          expect(testStrings.Contains(string(data), "\"kotlin-stdlib\"")).toBe(true)
+        })
+    })
+  describe("Load precedence", () => {
+      it("serves the embedded template when no override exists", () => {
+          var root, err = testOs.MkdirTemp("", "tamk-bundled-test-")
+          expect(err).toBeNull()
+          defer testOs.RemoveAll(root)
+          var data, overridePath, loadErr = Load(root, "console", "Main.kt.tmpl")
+          expect(loadErr).toBeNull()
+          expect(overridePath).toBe("")
+          var embedded, templateErr = Template("console", "Main.kt.tmpl")
+          expect(templateErr).toBeNull()
+          expect(string(data)).toBe(string(embedded))
+        })
+      it("lets a user override win and names its path", () => {
+          var root = writeOverride("console", "Main.kt.tmpl", "user override\n")
+          defer testOs.RemoveAll(root)
+          var data, overridePath, err = Load(root, "console", "Main.kt.tmpl")
+          expect(err).toBeNull()
+          expect(string(data)).toBe("user override\n")
+          expect(testStrings.HasSuffix(overridePath, testFilepath.Join("templates", "console", "Main.kt.tmpl"))).toBe(true)
+        })
+      it("fails loudly naming a broken override, never falls back", () => {
+          // A directory where the override file should be exists
+          // but cannot be read as a file.
+          var root, err = testOs.MkdirTemp("", "tamk-bundled-test-")
+          expect(err).toBeNull()
+          defer testOs.RemoveAll(root)
+          var target = testFilepath.Join(root, "templates", "console", "Main.kt.tmpl")
+          expect(testOs.MkdirAll(target, 0o755)).toBeNull()
+          var _, _, loadErr = Load(root, "console", "Main.kt.tmpl")
+          expect(loadErr).not.toBeNull()
+          expect(testStrings.Contains(loadErr.Error(), target)).toBe(true)
+          expect(testStrings.Contains(loadErr.Error(), "exists but cannot be read")).toBe(true)
+        })
+      it("never reads a candidate from the working directory", () => {
+          var cwd, err = testOs.Getwd()
+          expect(err).toBeNull()
+          var planted = writeOverride("console", "Main.kt.tmpl", "cwd candidate\n")
+          defer testOs.RemoveAll(planted)
+          var emptyRoot, rootErr = testOs.MkdirTemp("", "tamk-bundled-test-")
+          expect(rootErr).toBeNull()
+          defer testOs.RemoveAll(emptyRoot)
+          expect(testOs.Chdir(planted)).toBeNull()
+          var data, overridePath, loadErr = Load(emptyRoot, "console", "Main.kt.tmpl")
+          expect(testOs.Chdir(cwd)).toBeNull()
+          expect(loadErr).toBeNull()
+          expect(overridePath).toBe("")
+          expect(testStrings.Contains(string(data), "cwd candidate")).toBe(false)
+        })
+      it("errors naming both places when nothing has the template", () => {
+          var root, err = testOs.MkdirTemp("", "tamk-bundled-test-")
+          expect(err).toBeNull()
+          defer testOs.RemoveAll(root)
+          var _, _, loadErr = Load(root, "console", "Nope.kt.tmpl")
+          expect(loadErr).not.toBeNull()
+          expect(testStrings.Contains(loadErr.Error(), "no override at")).toBe(true)
+          expect(testStrings.Contains(loadErr.Error(), "none embedded")).toBe(true)
+        })
+      it("validates paths before touching the override tree", () => {
+          var _, _, err = Load("/nonexistent", "../console", "Main.kt.tmpl")
+          expect(err).not.toBeNull()
+          expect(ValidatePath("a/b.txt")).toBeNull()
+          expect(ValidatePath("")).not.toBeNull()
+          expect(ValidatePath("/abs")).not.toBeNull()
+          expect(ValidatePath("a\\b")).not.toBeNull()
+          expect(ValidatePath("a/../b")).not.toBeNull()
+          expect(ValidatePath("a//b")).not.toBeNull()
+        })
+    })
+  describe("embedded tree", () => {
+      it("is byte-identical to the Go tree while both lines ship", () => {
+          // The Go binary embeds internal/bundled; this package
+          // embeds the copy next to this file. Every embedded
+          // file must equal its Go-tree counterpart and the
+          // counts must match, so neither side can drift or
+          // silently drop a file (dotfiles included). This
+          // check needs a repository checkout; production code
+          // reads only the embedded tree.
+          var embeddedCount = 0
+          var walkErr = testFs.WalkDir(bundledAssets, ".", (path: string, entry: testFs.DirEntry, err: error): error => {
+              if (err != null) {
+                return err
+              }
+              if (entry.IsDir()) {
+                return null
+              }
+              embeddedCount++
+              var embedded, readErr = bundledAssets.ReadFile(path)
+              if (readErr != null) {
+                return readErr
+              }
+              var original, diskErr = testOs.ReadFile(testFilepath.Join("../../../internal/bundled", testFilepath.FromSlash(path)))
+              if (diskErr != null) {
+                return diskErr
+              }
+              if (string(embedded) != string(original)) {
+                return error(`embedded ${path} differs from the Go tree copy`)
+              }
+              return null
+            })
+          expect(walkErr).toBeNull()
+          var diskCount = 0
+          var diskErr = testFilepath.WalkDir("../../../internal/bundled", (path: string, entry: testFs.DirEntry, err: error): error => {
+              if (err != null) {
+                return err
+              }
+              if (!entry.IsDir() && !testStrings.HasSuffix(path, ".go")) {
+                diskCount++
+              }
+              return null
+            })
+          expect(diskErr).toBeNull()
+          expect(embeddedCount).toBe(diskCount)
+          expect(embeddedCount).toBe(100)
+        })
+    })
+}

@@ -1,0 +1,45 @@
+# T.A.M.K WebApp - Root Gitignore
+# Auto-generated
+
+# Build outputs
+*.apk
+*.ap_
+*.dex
+*.class
+
+# R8 mapping files deobfuscate release stack traces. Keep them
+# with the release they belong to, outside the APK; do not publish.
+build/
+.tamk-build/
+.build-scratch/
+.build_cache
+
+# Cache
+.cache/
+obj/
+gen/
+res.zip
+
+# Keystore
+secret/*.keystore
+!secret/debug.keystore
+
+# Logs
+*.log
+logs/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node (if using)
+node_modules/
+package-lock.json

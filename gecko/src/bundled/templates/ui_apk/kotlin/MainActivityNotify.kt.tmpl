@@ -1,0 +1,710 @@
+package {{PACKAGE}}
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.Button
+import android.widget.EditText
+import android.widget.RadioGroup
+import android.widget.TextView
+import {{PACKAGE}}.R
+
+/**
+ * Notification lab (simple template): every notification style
+ * Android offers, one button each, plus a light/dark theme that
+ * follows the system by default and remembers a manual choice.
+ *
+ * The pieces each style needs on current Android:
+ * - channels (Android 8+) in three importances: general, urgent
+ *   (heads-up) and silent;
+ * - the POST_NOTIFICATIONS runtime permission (Android 13+),
+ *   declared in the manifest and requested here with an on-screen
+ *   explanation before the system dialog appears;
+ * - a PendingIntent so a tap opens the app, action buttons and a
+ *   direct reply handled by NotificationActionReceiver, and an
+ *   inexact AlarmManager reminder that needs no exact-alarm
+ *   permission;
+ * - a white bell silhouette as the small icon (Android tints
+ *   small icons, so launcher artwork would turn into a blob).
+ *
+ * Only framework APIs are used, no AndroidX: the XML starter stays
+ * dependency-free.
+ */
+class MainActivity : Activity() {
+
+    private var nextBasicId = FIRST_BASIC_ID
+    private var pendingAction: (() -> Unit)? = null
+    private lateinit var statusView: TextView
+    private var darkTheme = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // The theme must be chosen before super.onCreate inflates
+        // anything: a persisted manual choice wins, "system"
+        // follows the Android night mode.
+        darkTheme = effectiveDarkTheme()
+        setTheme(if (darkTheme) R.style.AppTheme_Dark else R.style.AppTheme)
+        super.onCreate(savedInstanceState)
+        // Structured logging for 'tamk logs' (logcat tag "tamk"
+        // plus logs/app.log in the app files). Never log user
+        // data or credentials: anyone with adb can read it.
+        TamkLog.init(this)
+        TamkLog.i("app", "started")
+        setContentView(R.layout.activity_main)
+
+        setupSystemBars()
+        createNotificationChannels()
+        setupThemeChoice()
+        setupCatalog()
+        updatePermissionStatus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The user may have changed the permission in Settings while
+        // the app was in the background; keep the explanation honest
+        // unless a send just wrote a fresher status.
+        if (::statusView.isInitialized && pendingAction == null) {
+            updatePermissionStatus(keepExisting = true)
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Theme: system by default, manual choice persisted.
+    // ---------------------------------------------------------------
+
+    private fun preferences() =
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun themeMode(): String =
+        preferences().getString(KEY_THEME_MODE, MODE_SYSTEM) ?: MODE_SYSTEM
+
+    private fun effectiveDarkTheme(): Boolean = when (themeMode()) {
+        MODE_DARK -> true
+        MODE_LIGHT -> false
+        else -> (resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun setupThemeChoice() {
+        val group = findViewById<RadioGroup>(R.id.group_theme)
+        val checkedId = when (themeMode()) {
+            MODE_LIGHT -> R.id.theme_light
+            MODE_DARK -> R.id.theme_dark
+            else -> R.id.theme_system
+        }
+        // Check before attaching the listener so opening the screen
+        // never counts as a new choice (and never recreates).
+        group.check(checkedId)
+        findViewById<TextView>(R.id.txt_theme_value).text = when (themeMode()) {
+            MODE_LIGHT -> "Tema claro fixo, salvo neste aparelho."
+            MODE_DARK -> "Tema escuro fixo, salvo neste aparelho."
+            else -> "Seguindo o tema do Android (" +
+                (if (darkTheme) "escuro" else "claro") + " agora)."
+        }
+        group.setOnCheckedChangeListener { _, id ->
+            val mode = when (id) {
+                R.id.theme_light -> MODE_LIGHT
+                R.id.theme_dark -> MODE_DARK
+                else -> MODE_SYSTEM
+            }
+            if (mode != themeMode()) {
+                preferences().edit().putString(KEY_THEME_MODE, mode).apply()
+                recreate()
+            }
+        }
+    }
+
+    private fun setupSystemBars() {
+        // Edge-to-edge: apps targeting SDK 35+ are drawn behind the
+        // transparent system bars on Android 15+. The root view is
+        // padded by the real window insets and its background (the
+        // theme background) carries the bar color, so content never
+        // slides under the status or navigation bar.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+        val barColor = Color.parseColor(if (darkTheme) "#101514" else "#F6F7F8")
+        @Suppress("DEPRECATION")
+        window.statusBarColor = barColor
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = barColor
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        // Bar icons: dark on the light theme, light on the dark
+        // one. After setContentView, because the insets controller
+        // dereferences the decor view.
+        if (Build.VERSION.SDK_INT >= 30) {
+            val appearance = if (darkTheme) {
+                0
+            } else {
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            }
+            window.insetsController?.setSystemBarsAppearance(
+                appearance,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        }
+
+        val root = findViewById<View>(R.id.root)
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or
+                        WindowInsets.Type.displayCutout()
+                )
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                view.setPadding(
+                    bars.left,
+                    bars.top,
+                    bars.right,
+                    maxOf(bars.bottom, ime.bottom)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom
+                )
+            }
+            insets
+        }
+        root.post { root.requestApplyInsets() }
+    }
+
+    // ---------------------------------------------------------------
+    // Channels and permission.
+    // ---------------------------------------------------------------
+
+    private fun createNotificationChannels() {
+        if (Build.VERSION.SDK_INT < 26) {
+            return
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+            ?: return
+        val general = NotificationChannel(
+            LabNotifications.CHANNEL_GENERAL,
+            getString(R.string.notify_channel_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = getString(R.string.notify_channel_description)
+        }
+        val urgent = NotificationChannel(
+            LabNotifications.CHANNEL_URGENT,
+            getString(R.string.notify_channel_urgent_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = getString(R.string.notify_channel_urgent_description)
+            enableVibration(true)
+        }
+        val silent = NotificationChannel(
+            LabNotifications.CHANNEL_SILENT,
+            getString(R.string.notify_channel_silent_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.notify_channel_silent_description)
+            setShowBadge(false)
+        }
+        manager.createNotificationChannels(listOf(general, urgent, silent))
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        // Before Android 13 there is no runtime permission; the
+        // user controls notifications per app in Settings instead.
+        if (Build.VERSION.SDK_INT < 33) {
+            return true
+        }
+        return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * Runs [action] once notifications may be posted, asking for
+     * the Android 13+ permission first when needed. The explanation
+     * lands on screen before the system dialog, and the action the
+     * user tapped runs right after a grant instead of making them
+     * tap again.
+     */
+    private fun withNotificationPermission(action: () -> Unit) {
+        if (hasNotificationPermission()) {
+            action()
+            return
+        }
+        pendingAction = action
+        setStatus(
+            "O Android 13 ou mais novo pede sua permissão para " +
+                "mostrar notificações. Toque em Permitir para " +
+                "receber o aviso do laboratório."
+        )
+        requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_POST_NOTIFICATIONS
+        )
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_POST_NOTIFICATIONS) {
+            return
+        }
+        val action = pendingAction
+        pendingAction = null
+        if (grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        ) {
+            action?.invoke()
+        } else {
+            setStatus(
+                "Permissão negada: sem ela o Android não mostra as " +
+                    "notificações do app. Você pode permitir depois " +
+                    "em Configurações > Apps > {{NAME}} > Notificações."
+            )
+        }
+    }
+
+    private fun updatePermissionStatus(keepExisting: Boolean = false) {
+        if (keepExisting && ::statusView.isInitialized &&
+            statusView.text.isNotEmpty()
+        ) {
+            return
+        }
+        if (hasNotificationPermission()) {
+            setStatus("Permissão de notificações ativa. Envie um aviso e puxe a barra de status.")
+        } else {
+            setStatus(
+                "Para receber os avisos, o app vai pedir permissão " +
+                    "de notificações no primeiro envio."
+            )
+        }
+    }
+
+    private fun setStatus(text: String) {
+        if (!::statusView.isInitialized) {
+            statusView = findViewById(R.id.txt_status)
+        }
+        statusView.text = text
+    }
+
+    // ---------------------------------------------------------------
+    // Posting helpers.
+    // ---------------------------------------------------------------
+
+    private fun builder(channelId: String): Notification.Builder {
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(Color.parseColor("#0F766E"))
+            .setContentIntent(openAppPendingIntent())
+            .setAutoCancel(true)
+    }
+
+    private fun openAppPendingIntent(): PendingIntent {
+        // Tapping the notification opens the app (singleTop in the
+        // manifest reuses this screen instead of stacking copies).
+        val openApp = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            this,
+            0,
+            openApp,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun post(id: Int, notification: Notification, status: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager == null || !manager.areNotificationsEnabled()) {
+            setStatus(
+                "As notificações do app estão desligadas. Ative em " +
+                    "Configurações > Apps > {{NAME}} > Notificações " +
+                    "e tente de novo."
+            )
+            return
+        }
+        manager.notify(id, notification)
+        setStatus(status)
+    }
+
+    // ---------------------------------------------------------------
+    // The catalog: one sender per style.
+    // ---------------------------------------------------------------
+
+    private fun setupCatalog() {
+        fun onClick(id: Int, action: () -> Unit) {
+            findViewById<Button>(id).setOnClickListener {
+                withNotificationPermission(action)
+            }
+        }
+        onClick(R.id.btn_send) { sendBasic() }
+        onClick(R.id.btn_big_text) { sendBigText() }
+        onClick(R.id.btn_big_picture) { sendBigPicture() }
+        onClick(R.id.btn_inbox) { sendInbox() }
+        onClick(R.id.btn_progress) { sendProgress() }
+        onClick(R.id.btn_actions) { sendActions() }
+        onClick(R.id.btn_reply) { sendReply() }
+        onClick(R.id.btn_group) { sendGroup() }
+        onClick(R.id.btn_silent) { sendSilent() }
+        onClick(R.id.btn_urgent) { sendUrgent() }
+        onClick(R.id.btn_scheduled) { scheduleReminder() }
+    }
+
+    private fun sendBasic() {
+        val title = findViewById<EditText>(R.id.edit_title)
+            .text.toString().trim()
+            .ifEmpty { getString(R.string.notify_default_title) }
+        val message = findViewById<EditText>(R.id.edit_message)
+            .text.toString().trim()
+            .ifEmpty { getString(R.string.notify_default_message) }
+        val notification = builder(LabNotifications.CHANNEL_GENERAL)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .build()
+        post(
+            nextBasicId++,
+            notification,
+            "Notificação básica enviada: \"$title\". Puxe a barra de status para vê-la."
+        )
+    }
+
+    private fun sendBigText() {
+        val text = "Este é o estilo BigText: na gaveta fechada você " +
+            "vê só a primeira linha, e ao expandir o Android mostra " +
+            "o texto inteiro, com quebra de linha e espaço para " +
+            "explicar o assunto sem cortar no meio. Serve para " +
+            "resumos, recados longos e detalhes que não cabem numa " +
+            "linha só."
+        val notification = builder(LabNotifications.CHANNEL_GENERAL)
+            .setContentTitle("Resumo do laboratório")
+            .setContentText("Toque para expandir e ler o texto inteiro.")
+            .setStyle(
+                Notification.BigTextStyle()
+                    .bigText(text)
+                    .setSummaryText("BigText")
+            )
+            .build()
+        post(ID_BIG_TEXT, notification, "BigText enviado. Expanda a notificação na gaveta para ler tudo.")
+    }
+
+    private fun sendBigPicture() {
+        val picture = labPicture()
+        val notification = builder(LabNotifications.CHANNEL_GENERAL)
+            .setContentTitle("Imagem do laboratório")
+            .setContentText("Expanda para ver a imagem grande.")
+            .setLargeIcon(picture)
+            .setStyle(
+                Notification.BigPictureStyle()
+                    .bigPicture(picture)
+                    .setSummaryText("BigPicture gerada no aparelho")
+            )
+            .build()
+        post(ID_BIG_PICTURE, notification, "BigPicture enviada. Expanda a notificação para ver a imagem.")
+    }
+
+    /** Draws the BigPicture artwork on the device: no asset needed. */
+    private fun labPicture(): Bitmap {
+        val bitmap = Bitmap.createBitmap(1024, 512, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.parseColor("#0F766E")
+        canvas.drawRect(0f, 0f, 1024f, 512f, paint)
+        paint.color = Color.parseColor("#E7F1EF")
+        canvas.drawCircle(512f, 216f, 110f, paint)
+        paint.color = Color.parseColor("#0F766E")
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = 120f
+        paint.isFakeBoldText = true
+        canvas.drawText("!", 512f, 258f, paint)
+        paint.color = Color.WHITE
+        paint.textSize = 54f
+        canvas.drawText("{{NAME}}", 512f, 420f, paint)
+        return bitmap
+    }
+
+    private fun sendInbox() {
+        val style = Notification.InboxStyle()
+            .setBigContentTitle("Caixa de entrada do laboratório")
+            .setSummaryText("4 mensagens")
+        style.addLine("Ana: o canal urgente já está criado")
+        style.addLine("Bruno: testei a resposta direta, funcionou")
+        style.addLine("Carla: o tema escuro ficou salvo")
+        style.addLine("Diego: o lembrete agendado chegou")
+        val notification = builder(LabNotifications.CHANNEL_GENERAL)
+            .setContentTitle("4 mensagens novas")
+            .setContentText("Ana, Bruno, Carla e Diego")
+            .setStyle(style)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .build()
+        post(ID_INBOX, notification, "Inbox enviada com 4 linhas. Expanda para ler a lista.")
+    }
+
+    private fun sendProgress() {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager == null || !manager.areNotificationsEnabled()) {
+            post(ID_PROGRESS, builder(LabNotifications.CHANNEL_GENERAL).build(), "")
+            return
+        }
+        val handler = Handler(Looper.getMainLooper())
+        var progress = 0
+        fun step() {
+            val done = progress >= 100
+            val notification = builder(LabNotifications.CHANNEL_GENERAL)
+                .setContentTitle(
+                    if (done) "Download do laboratório concluído"
+                    else "Baixando arquivos do laboratório"
+                )
+                .setContentText(if (done) "100% concluído" else "$progress% de 100%")
+                .setProgress(if (done) 0 else 100, progress, false)
+                .setOngoing(!done)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .build()
+            manager.notify(ID_PROGRESS, notification)
+            if (!done) {
+                progress += 10
+                handler.postDelayed({ step() }, 400)
+            } else {
+                setStatus("Progresso concluído: a barra chegou a 100% e a notificação foi liberada.")
+            }
+        }
+        setStatus("Progresso iniciado. Acompanhe a barra na gaveta de notificações.")
+        step()
+    }
+
+    private fun sendActions() {
+        val markReadIntent = Intent(
+            this,
+            NotificationActionReceiver::class.java
+        ).apply {
+            action = LabNotifications.ACTION_MARK_READ
+            putExtra(LabNotifications.EXTRA_NOTIFICATION_ID, ID_ACTIONS)
+        }
+        val markRead = PendingIntent.getBroadcast(
+            this,
+            ID_ACTIONS,
+            markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = builder(LabNotifications.CHANNEL_GENERAL)
+            .setContentTitle("Mensagem com ações")
+            .setContentText("Marque como lida sem abrir o app, ou abra para ver o laboratório.")
+            .setStyle(
+                Notification.BigTextStyle().bigText(
+                    "Marque como lida sem abrir o app, ou abra " +
+                        "para ver o laboratório. Os botões abaixo " +
+                        "são ações da notificação, tratadas por um " +
+                        "receiver do próprio app."
+                )
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    R.drawable.ic_notification,
+                    "Marcar como lida",
+                    markRead
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    R.drawable.ic_notification,
+                    "Abrir o app",
+                    openAppPendingIntent()
+                ).build()
+            )
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .build()
+        post(ID_ACTIONS, notification, "Notificação com ações enviada. Use os botões na gaveta.")
+    }
+
+    private fun sendReply() {
+        val replyIntent = Intent(
+            this,
+            NotificationActionReceiver::class.java
+        ).apply {
+            action = LabNotifications.ACTION_REPLY
+        }
+        // The one mutable PendingIntent in the lab, on purpose:
+        // Android fills the typed reply into this intent, which an
+        // immutable PendingIntent would refuse. It points at a
+        // non-exported receiver of this app only.
+        val replyPending = PendingIntent.getBroadcast(
+            this,
+            LabNotifications.ID_REPLY,
+            replyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+        val remoteInput = RemoteInput.Builder(LabNotifications.KEY_REPLY)
+            .setLabel("Responder ao laboratório")
+            .build()
+        val replyAction = Notification.Action.Builder(
+            R.drawable.ic_notification,
+            "Responder",
+            replyPending
+        ).addRemoteInput(remoteInput).build()
+        val notification = builder(LabNotifications.CHANNEL_GENERAL)
+            .setContentTitle("Conversa do laboratório")
+            .setContentText("Responda daqui mesmo, sem abrir o app.")
+            .addAction(replyAction)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .build()
+        post(
+            LabNotifications.ID_REPLY,
+            notification,
+            "Resposta direta enviada. Toque em Responder na gaveta e escreva algo."
+        )
+    }
+
+    private fun sendGroup() {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager == null || !manager.areNotificationsEnabled()) {
+            post(ID_GROUP_SUMMARY, builder(LabNotifications.CHANNEL_GENERAL).build(), "")
+            return
+        }
+        val messages = listOf(
+            "Ana entrou no laboratório",
+            "Bruno enviou um BigText",
+            "Carla alternou para o tema escuro"
+        )
+        messages.forEachIndexed { index, text ->
+            val child = builder(LabNotifications.CHANNEL_GENERAL)
+                .setContentTitle("Atividade do laboratório")
+                .setContentText(text)
+                .setGroup(GROUP_LAB)
+                .build()
+            manager.notify(ID_GROUP_FIRST + index, child)
+        }
+        val summaryStyle = Notification.InboxStyle()
+            .setBigContentTitle("Atividade do laboratório")
+            .setSummaryText("3 avisos agrupados")
+        messages.forEach { summaryStyle.addLine(it) }
+        val summary = builder(LabNotifications.CHANNEL_GENERAL)
+            .setContentTitle("Atividade do laboratório")
+            .setContentText("3 avisos novos")
+            .setStyle(summaryStyle)
+            .setGroup(GROUP_LAB)
+            .setGroupSummary(true)
+            .build()
+        manager.notify(ID_GROUP_SUMMARY, summary)
+        setStatus("Grupo enviado: 3 avisos com um resumo. Expanda o grupo na gaveta.")
+    }
+
+    private fun sendSilent() {
+        val notification = builder(LabNotifications.CHANNEL_SILENT)
+            .setContentTitle("Aviso silencioso")
+            .setContentText("Chegou sem som e sem flutuar: canal de importância baixa.")
+            .build()
+        post(ID_SILENT, notification, "Silenciosa enviada pelo canal de importância baixa, sem som.")
+    }
+
+    private fun sendUrgent() {
+        val notification = builder(LabNotifications.CHANNEL_URGENT)
+            .setContentTitle("Aviso urgente do laboratório")
+            .setContentText("Canal de importância alta: pode aparecer como heads-up sobre a tela.")
+            .setStyle(
+                Notification.BigTextStyle().bigText(
+                    "Canal de importância alta: pode aparecer como " +
+                        "heads-up sobre a tela, com som e vibração " +
+                        "conforme as configurações do canal. Use " +
+                        "esse nível só para o que não pode esperar."
+                )
+            )
+            .setCategory(Notification.CATEGORY_ALARM)
+            .build()
+        post(ID_URGENT, notification, "Urgente enviada pelo canal de importância alta (heads-up).")
+    }
+
+    private fun scheduleReminder() {
+        val intent = Intent(
+            this,
+            NotificationActionReceiver::class.java
+        ).apply {
+            action = LabNotifications.ACTION_SCHEDULED
+        }
+        val pending = PendingIntent.getBroadcast(
+            this,
+            LabNotifications.ID_SCHEDULED,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarms = getSystemService(AlarmManager::class.java)
+        // Inexact on purpose: setAndAllowWhileIdle wakes the app
+        // around the requested time without the exact-alarm
+        // permission Android 12+ guards. A lab reminder does not
+        // need to-the-second precision, so it never asks for it.
+        alarms?.setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + SCHEDULE_DELAY_MS,
+            pending
+        )
+        setStatus("Lembrete agendado para daqui a 10 segundos. Pode fechar o app.")
+    }
+
+    companion object {
+        private const val PREFS = "notification_lab"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val MODE_SYSTEM = "system"
+        private const val MODE_LIGHT = "light"
+        private const val MODE_DARK = "dark"
+
+        private const val REQUEST_POST_NOTIFICATIONS = 4101
+        private const val SCHEDULE_DELAY_MS = 10_000L
+        private const val GROUP_LAB = "lab_atividade"
+
+        private const val FIRST_BASIC_ID = 1001
+        private const val ID_BIG_TEXT = 2001
+        private const val ID_BIG_PICTURE = 2002
+        private const val ID_INBOX = 2003
+        private const val ID_PROGRESS = 2004
+        private const val ID_ACTIONS = 2005
+        // ID_REPLY (2006) lives in LabNotifications: the receiver
+        // updates that notification when the reply arrives.
+        private const val ID_GROUP_FIRST = 2020
+        private const val ID_GROUP_SUMMARY = 2023
+        private const val ID_SILENT = 2009
+        // ID_SCHEDULED (2010) also lives in LabNotifications.
+        private const val ID_URGENT = 2011
+    }
+}
