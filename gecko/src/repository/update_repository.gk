@@ -1,0 +1,34 @@
+package repository
+
+import updateContext from "context"
+import updateEntity from "tamk/entity"
+
+/**
+ * UpdateRepository is the contract for self-update: checking the
+ * latest release, classifying its level, downloading the new binary
+ * with real progress, and fetching plain text. Same redesign as
+ * ProjectRepository: a base class implementations extend and
+ * override; see that file for what the redesign keeps and loses.
+ */
+export class UpdateRepository {
+  CheckForUpdates(ctx: updateContext.Context, currentVersion: string): (*updateEntity.UpdateInfo, error) {
+    throw "UpdateRepository.CheckForUpdates is not implemented"
+  }
+
+  DetectUpdateLevel(latestVersion: string, currentVersion: string, releaseNotes: string): updateEntity.UpdateLevel {
+    throw "UpdateRepository.DetectUpdateLevel is not implemented"
+  }
+
+  // DownloadUpdate streams the release binary to destPath, reporting
+  // real bytes written/total (total <= 0 when the server does not
+  // declare a length) for the loading display.
+  DownloadUpdate(ctx: updateContext.Context, url: string, destPath: string, onProgress: func(written: int64, total: int64)): error {
+    throw "UpdateRepository.DownloadUpdate is not implemented"
+  }
+
+  FetchText(ctx: updateContext.Context, url: string): (string, error) {
+    throw "UpdateRepository.FetchText is not implemented"
+  }
+}
+
+export { CheckForUpdates, DetectUpdateLevel, DownloadUpdate, FetchText }

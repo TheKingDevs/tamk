@@ -24,6 +24,16 @@
   originals in `internal/domain/valueobject/`.
 - `src/qrcode/` — the install QR code renderer (`pkg/qrcode` in
   Go), on the same external QR library, resolved through `gpm`.
+- `src/tamkerrors/` — the shared sentinel errors and `BuildError`
+  (`pkg/errors` in Go; the Gecko package cannot be named `errors`
+  because a local directory with that name shadows the standard
+  library package project-wide).
+- `src/entity/` — the domain entities (project, build, security,
+  templates, update), including `NormalizeTypeFields`.
+- `src/repository/` — the four repository contracts, redesigned as
+  base classes implementations extend (Gecko has no behavioral
+  interface type). Their consumer in the beta is the test suite
+  until the use-case slice migrates.
 - `src/terminal/` — terminal detection and size over
   `golang.org/x/term`, the leaf behind the logger, progress bar
   and wizard call sites. The masked password prompt stays with

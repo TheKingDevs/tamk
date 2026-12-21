@@ -1,0 +1,33 @@
+package repository
+
+import projectContext from "context"
+import projectEntity from "tamk/entity"
+
+/**
+ * ProjectRepository is the contract for project persistence.
+ *
+ * Gecko has no behavioral interface type: its interface is a data
+ * shape. A contract is therefore a base class whose methods fail
+ * loudly, and an implementation extends it and overrides every
+ * method. Callers depend on the base class and get virtual dispatch,
+ * the same inversion the Go interface gave. What changes: satisfying
+ * the contract is nominal (an implementation must extend the class;
+ * a type that merely has the methods does not qualify, and adapting
+ * a foreign type takes a wrapper subclass), and there is no
+ * downcast or type switch over contracts yet.
+ */
+export class ProjectRepository {
+  Save(ctx: projectContext.Context, project: *projectEntity.Project, path: string): error {
+    throw "ProjectRepository.Save is not implemented"
+  }
+
+  Load(ctx: projectContext.Context, path: string): (*projectEntity.Project, error) {
+    throw "ProjectRepository.Load is not implemented"
+  }
+
+  Exists(ctx: projectContext.Context, path: string): bool {
+    throw "ProjectRepository.Exists is not implemented"
+  }
+}
+
+export { Save, Load, Exists }

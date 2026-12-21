@@ -24,7 +24,8 @@ func printHelp() {
   println("  tamk-beta qr <url>")
   println("")
   println("Migrated so far: domain value objects (project name, package")
-  println("name and version validation) and the install QR code renderer.")
+  println("name and version validation), the install QR code renderer,")
+  println("shared errors, domain entities and repository contracts.")
   println("Everything else still lives in the official Go release.")
 }
 

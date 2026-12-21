@@ -1,0 +1,70 @@
+package tamkerrors
+
+import stdErrors from "errors"
+import { describe, expect, it } from "gecko/test"
+
+func TestSentinelErrors() {
+  describe("sentinel errors", () => {
+      it("are present with a message", () => {
+          var sentinels: []error = [ErrProjectNotFound, ErrKeystoreNotFound, ErrKeystoreInvalidPass, ErrNotAWebAppProject, ErrAPKBaseNotFound]
+          for (sentinel of sentinels) {
+            expect(sentinel).not.toBeNull()
+            expect(sentinel.Error() == "").toBe(false)
+          }
+        })
+      it("are distinct", () => {
+          var sentinels: []error = [ErrProjectNotFound, ErrKeystoreNotFound, ErrKeystoreInvalidPass, ErrNotAWebAppProject, ErrAPKBaseNotFound]
+          var seen = map[string]bool{}
+          for (sentinel of sentinels) {
+            expect(seen[sentinel.Error()]).toBe(false)
+            seen[sentinel.Error()] = true
+          }
+        })
+      it("keep the exact user-facing messages", () => {
+          expect(ErrProjectNotFound.Error()).toBe("project not found")
+          expect(ErrKeystoreNotFound.Error()).toBe("keystore not found")
+          expect(ErrKeystoreInvalidPass.Error()).toBe("keystore password incorrect")
+          expect(ErrNotAWebAppProject.Error()).toBe("not a WebApp project")
+          expect(ErrAPKBaseNotFound.Error()).toBe("APK base not found (build the project first)")
+        })
+    })
+}
+
+func TestBuildError() {
+  describe("BuildError", () => {
+      it("names the clean stage and keeps the cause", () => {
+          var inner = error("kotlinc failed")
+          var failure = &BuildError{Phase: "kotlin_compile", Err: inner}
+          expect(failure.Error()).toBe("build failed while compiling code: kotlinc failed")
+          expect(stdErrors.Is(failure, inner)).toBe(true)
+          expect(failure.Phase).toBe("kotlin_compile")
+        })
+      it("unwraps to the inner error", () => {
+          var inner = error("d8 conversion failed")
+          var failure = &BuildError{Phase: "d8", Err: inner}
+          expect(stdErrors.Is(failure, inner)).toBe(true)
+          expect(failure.Unwrap()).toBe(inner)
+        })
+      it("maps every phase to its user-facing stage", () => {
+          var stages = map[string]string{
+            "aapt2_compile": "preparing resources",
+            "aapt2_link": "preparing resources",
+            "kotlin_compile": "compiling code",
+            "d8": "preparing code",
+            "r8": "optimizing and protecting code",
+            "package_dex": "packaging the app",
+            "zipalign": "packaging the app",
+            "apk_sign": "signing the app",
+            "aab_build": "packaging the app bundle",
+          }
+          for (phase, stage of stages) {
+            var failure = &BuildError{Phase: phase, Err: error("boom")}
+            expect(failure.Error()).toBe(`build failed while ${stage}: boom`)
+          }
+        })
+      it("falls back to building for an unknown phase", () => {
+          var failure = &BuildError{Phase: "mystery", Err: error("boom")}
+          expect(failure.Error()).toBe("build failed while building: boom")
+        })
+    })
+}

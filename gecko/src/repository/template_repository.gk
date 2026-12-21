@@ -1,0 +1,43 @@
+package repository
+
+import templateContext from "context"
+import templateEntity from "tamk/entity"
+
+/**
+ * TemplateRepository is the port for project templates. Templates
+ * are embedded in the binary; the only filesystem source is an
+ * explicit user override under TAMK_HOME (see the filesystem
+ * implementation for the precedence). There is deliberately no
+ * template-directory lookup: no caller may depend on templates
+ * existing on disk. Same redesign as ProjectRepository: a base
+ * class implementations extend and override; see that file for
+ * what the redesign keeps and loses.
+ */
+export class TemplateRepository {
+  LoadTemplateForType(ctx: templateContext.Context, projectType: string, name: string): (string, error) {
+    throw "TemplateRepository.LoadTemplateForType is not implemented"
+  }
+
+  ApplyPlaceholdersFor(destPath: string, content: string, placeholders: map[string]string): string {
+    throw "TemplateRepository.ApplyPlaceholdersFor is not implemented"
+  }
+
+  WriteTemplate(ctx: templateContext.Context, projectPath: string, destPath: string, content: string): error {
+    throw "TemplateRepository.WriteTemplate is not implemented"
+  }
+
+  GetMappings(ctx: templateContext.Context, projectType: string, isInternal: bool): ([]templateEntity.TemplateMapping, error) {
+    throw "TemplateRepository.GetMappings is not implemented"
+  }
+
+  // GetNamedTemplateMappings returns the file mappings for a named
+  // template (entity.NamedTemplates). isInternal only matters for
+  // webLab (internal assets vs external URL). Templates that reuse a
+  // plain starter (counter, webLab) return that starter's mappings;
+  // simple returns the notification variant of the XML starter.
+  GetNamedTemplateMappings(ctx: templateContext.Context, template: string, isInternal: bool): ([]templateEntity.TemplateMapping, error) {
+    throw "TemplateRepository.GetNamedTemplateMappings is not implemented"
+  }
+}
+
+export { LoadTemplateForType, ApplyPlaceholdersFor, WriteTemplate, GetMappings, GetNamedTemplateMappings }

@@ -1,0 +1,41 @@
+package entity
+
+export type BuildPhase string
+
+export const BuildPhaseAAPT2Compile: BuildPhase = "aapt2_compile"
+
+export const BuildPhaseAAPT2Link: BuildPhase = "aapt2_link"
+
+export const BuildPhaseKotlinCompile: BuildPhase = "kotlin_compile"
+
+export const BuildPhaseD8: BuildPhase = "d8"
+
+export const BuildPhaseR8: BuildPhase = "r8"
+
+export const BuildPhasePackageDEX: BuildPhase = "package_dex"
+
+export const BuildPhaseZipalign: BuildPhase = "zipalign"
+
+export const BuildPhaseApkSign: BuildPhase = "apk_sign"
+
+export const BuildPhaseAABBuild: BuildPhase = "aab_build"
+
+export type BuildTarget string
+
+export const BuildTargetAPK: BuildTarget = "apk"
+
+export const BuildTargetAAB: BuildTarget = "aab"
+
+export interface BuildResult {
+  Success: bool
+  APKPath: string
+  AABPath: string
+  Phase: BuildPhase
+  ErrorMsg: string
+}
+
+export interface BuildCache {
+  Hash: string
+  PrevHash: string
+  Changed: bool
+}
