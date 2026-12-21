@@ -551,4 +551,4 @@ func pickTrustedDevice(devices: []DeviceInfo, target: string): (DeviceInfo, erro
   }
 }
 
-export { Error, Is, Unwrap, ReadyTrustedDevice, EnablePairingCode }
+export { Error, Is, Unwrap, ReadyTrustedDevice, EnablePairingCode, ErrEnablePairingCodeUnsupported, ErrEnablePairingCodeTimeout, ErrNoReadyDeviceForPairingCode }

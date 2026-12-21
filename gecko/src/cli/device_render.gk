@@ -1,0 +1,475 @@
+package cli
+
+import renderIo from "io"
+import renderStrings from "strings"
+import renderLogger from "tamk/logger"
+import renderUsecase from "tamk/usecase"
+
+// Rendering for `tamk device`, `tamk device --list` and
+// `tamk device methods`. One rule throughout: aligned columns
+// when they fit the terminal, stacked labeled blocks when they
+// do not (a phone terminal can be 44 columns), instructions on
+// their own lines below the data, never glued onto a device
+// row, and no color in a pipe.
+
+// deviceStateLabel is the state as the user reads it: adb's raw
+// "device" state is "ready" everywhere else in tamk.
+func deviceStateLabel(d: renderUsecase.DeviceInfo): string {
+  if (d.Ready()) {
+    return "ready"
+  }
+  return d.State
+}
+
+// methodShortLabel is the method as a table cell.
+func methodShortLabel(m: renderUsecase.DeviceMethod): string {
+  switch (m) {
+    case renderUsecase.MethodUSB: {
+      return "USB"
+    }
+    case renderUsecase.MethodWiFi: {
+      return "WiFi"
+    }
+    case renderUsecase.MethodEmulator: {
+      return "Emulator"
+    }
+    case renderUsecase.MethodLAN: {
+      return "LAN"
+    }
+    case renderUsecase.MethodLocal: {
+      return "Local"
+    }
+    default {
+      return `${m}`
+    }
+  }
+}
+
+// wrapText word-wraps s to width, prefixing every line with
+// indent. A single word longer than the line is left whole: a
+// command or address split mid-token helps nobody.
+func wrapText(s: string, width: int, indent: string): []string {
+  if (width < 20) {
+    width = 20
+  }
+  var avail = width - len(indent)
+  if (avail < 10) {
+    avail = 10
+  }
+  var lines: []string
+  var line = ""
+  for (word of wrapTokens(s)) {
+    switch () {
+      case line == "": {
+        line = word
+      }
+      case len(line)+1+len(word) <= avail: {
+        line += " " + word
+      }
+      default {
+        lines = append(lines, indent+line)
+        line = word
+      }
+    }
+  }
+  if (line != "") {
+    lines = append(lines, indent+line)
+  }
+  return lines
+}
+
+// wrapTokens splits s into words, keeping a single-quoted span
+// (a command like 'tamk device --connect') as one token so it
+// is never split across lines.
+func wrapTokens(s: string): []string {
+  var tokens: []string
+  var rest = s
+  for (true) {
+    rest = renderStrings.TrimLeft(rest, " ")
+    if (rest == "") {
+      return tokens
+    }
+    if (rest[0] == '\'') {
+      var end = renderStrings.Index(rest[1:], "'")
+      if (end >= 0) {
+        var token = rest[:end+2]
+        rest = rest[end+2:]
+        // Punctuation right after the quote belongs to the
+        // token, not to a line of its own.
+        var tail, _, _ = renderStrings.Cut(rest, " ")
+        if (tail != "" && !renderStrings.ContainsAny(tail, "'")) {
+          token += tail
+          rest = rest[len(tail):]
+        }
+        tokens = append(tokens, token)
+        continue
+      }
+    }
+    var word, tail, _ = renderStrings.Cut(rest, " ")
+    tokens = append(tokens, word)
+    rest = tail
+  }
+}
+
+func printWrapped(out: renderIo.Writer, s: string, width: int, indent: string) {
+  for (line of wrapText(s, width, indent)) {
+    println(out, line)
+  }
+}
+
+// labeledLine prints "Label:  value" with the value wrapped
+// under itself when it does not fit.
+func labeledLine(out: renderIo.Writer, label: string, value: string, width: int) {
+  var prefix = `  ${padRight(label+":", 12)} `
+  var lines = wrapText(value, width, renderStrings.Repeat(" ", len(prefix)))
+  for (i, line of lines) {
+    if (i == 0) {
+      println(out, prefix+renderStrings.TrimPrefix(line, renderStrings.Repeat(" ", len(prefix))))
+    } else {
+      println(out, line)
+    }
+  }
+}
+
+// renderDeviceList prints the devices as a table when the
+// columns fit width and as stacked blocks when they do not.
+// footer adds the id-usage lines (the overview replaces them
+// with its own next steps).
+func renderDeviceList(out: renderIo.Writer, devices: []renderUsecase.DeviceInfo, platform: renderUsecase.DevicePlatform, width: int, footer: bool) {
+  if (len(devices) == 0) {
+    println(out, "Devices: none known or connected")
+    println(out, "")
+    printWrapped(out, `Recommended on ${platform.Label()}: ${renderUsecase.RecommendedDeviceMethod(platform, renderUsecase.PurposeConnect).Label()}.`, width, "  ")
+    if (platform == renderUsecase.PlatformTermux) {
+      printWrapped(out, "Connect this same phone over Wi-Fi: 'tamk device --connect' walks through pairing and connecting.", width, "  ")
+    } else {
+      printWrapped(out, "Connect by USB ('tamk device --connect --method usb'), start an emulator, or use Wi-Fi ('tamk device --connect' for the guided flow).", width, "  ")
+    }
+    return
+  }
+  println(out, "Devices:")
+  println(out, "")
+  if (deviceTableFits(devices, width)) {
+    renderDeviceTable(out, devices, width)
+  } else {
+    renderDeviceBlocks(out, devices, width)
+  }
+  if (footer) {
+    println(out, "")
+    printWrapped(out, "Use an id anywhere a device is asked for:", width, "")
+    println(out, "  tamk install --device <id>")
+    println(out, "  tamk logs --device <id>")
+    println(out, "  tamk device --remove <id>")
+    for (d of devices) {
+      if (d.Selected) {
+        printWrapped(out, "* = default device for 'tamk logs' and 'tamk install --adb'", width, "")
+        break
+      }
+    }
+  }
+}
+
+// deviceColumns is one device as table cells.
+func deviceColumns(d: renderUsecase.DeviceInfo): []string {
+  var marker = " "
+  if (d.Selected) {
+    marker = "*"
+  }
+  var id = d.ID
+  if (id == "") {
+    id = "-"
+  }
+  return []string{marker + " " + id, d.Serial, methodShortLabel(d.Kind), deviceStateLabel(d), d.Model}
+}
+
+var deviceHeaders = []string{"ID", "ADDRESS", "METHOD", "STATUS", "NAME"}
+
+func deviceColumnWidths(devices: []renderUsecase.DeviceInfo): []int {
+  var widths = make([]int, len(deviceHeaders))
+  for (i, h of deviceHeaders) {
+    widths[i] = len(h)
+  }
+  for (d of devices) {
+    for (i, cell of deviceColumns(d)) {
+      if (len(cell) > widths[i]) {
+        widths[i] = len(cell)
+      }
+    }
+  }
+  return widths
+}
+
+func deviceTableFits(devices: []renderUsecase.DeviceInfo, width: int): bool {
+  var total = 2
+  for (w of deviceColumnWidths(devices)) {
+    total += w + 2
+  }
+  return total-2 <= width
+}
+
+func renderDeviceTable(out: renderIo.Writer, devices: []renderUsecase.DeviceInfo, width: int) {
+  var widths = deviceColumnWidths(devices)
+  printDeviceRow(out, deviceHeaders, widths)
+  var sep = make([]string, len(widths))
+  for (i, w of widths) {
+    sep[i] = renderStrings.Repeat("-", w)
+  }
+  printDeviceRow(out, sep, widths)
+  for (d of devices) {
+    printDeviceRow(out, deviceColumns(d), widths)
+  }
+  // What to do about a device that is not ready goes below the
+  // table, one short block per device, never on its row.
+  for (d of devices) {
+    if (d.Ready()) {
+      continue
+    }
+    println(out, "")
+    renderDeviceHint(out, d, width)
+  }
+}
+
+func printDeviceRow(out: renderIo.Writer, cells: []string, widths: []int) {
+  var b: renderStrings.Builder
+  b.WriteString("  ")
+  for (i, cell of cells) {
+    if (i == len(cells)-1) {
+      b.WriteString(cell)
+    } else {
+      b.WriteString(padRight(cell, widths[i]) + "  ")
+    }
+  }
+  println(out, renderStrings.TrimRight(b.String(), " "))
+}
+
+func renderDeviceBlocks(out: renderIo.Writer, devices: []renderUsecase.DeviceInfo, width: int) {
+  for (i, d of devices) {
+    if (i > 0) {
+      println(out, "---")
+    }
+    var marker = " "
+    if (d.Selected) {
+      marker = "*"
+    }
+    var id = d.ID
+    if (id == "") {
+      id = "-"
+    }
+    var title = d.Model
+    if (title == "") {
+      title = "device"
+    }
+    println(out, `${marker} ${id}  ${title}`)
+    labeledLine(out, "Address", d.Serial, width)
+    labeledLine(out, "Method", methodShortLabel(d.Kind), width)
+    labeledLine(out, "Status", deviceStateLabel(d), width)
+    if (!d.Ready()) {
+      renderDeviceHint(out, d, width)
+    }
+  }
+}
+
+// renderDeviceHint is the short next step for a device that is
+// not ready, as its own lines.
+func renderDeviceHint(out: renderIo.Writer, d: renderUsecase.DeviceInfo, width: int) {
+  var id = d.ID
+  if (id == "") {
+    id = "-"
+  }
+  if (d.State == "disconnected") {
+    printWrapped(out, `${id} is known but not connected now (Wi-Fi ports change when wireless debugging restarts).`, width, "  ")
+    println(out, "  Reconnect: tamk device --connect")
+    println(out, `  Remove:    tamk device --remove ${id}`)
+    return
+  }
+  printWrapped(out, `${id}: ${d.StateHint()}`, width, "  ")
+}
+
+// renderDeviceOverview is `tamk device`: system, devices,
+// default and next steps as spaced blocks the eye can scan.
+func renderDeviceOverview(out: renderIo.Writer, status: renderUsecase.DeviceStatus, guidance: string, width: int) {
+  println(out, "Device status")
+  println(out, "")
+  labeledLine(out, "System", status.Platform.Label(), width)
+  labeledLine(out, "Recommended", status.Recommended.Label(), width)
+  if (status.ADBFound) {
+    labeledLine(out, "adb", "found", width)
+    if (renderLogger.Verbose() && status.ADBPath != "") {
+      labeledLine(out, "adb path", status.ADBPath, width)
+      if (status.ADBVersion != "") {
+        printWrapped(out, status.ADBVersion, width, "  ")
+      }
+    }
+  } else {
+    labeledLine(out, "adb", "not found", width)
+    printWrapped(out, capitalize(guidance)+".", width, "  ")
+    printWrapped(out, "Installing still works without adb: 'tamk install' serves the QR page on the local network.", width, "  ")
+  }
+  println(out, "")
+  switch () {
+    case !status.ADBFound && len(status.Devices) == 0: {
+      println(out, "Devices: none known (state cannot be checked without adb)")
+    }
+    case !status.ADBFound: {
+      printWrapped(out, "Known devices (state unverified without adb):", width, "")
+      println(out, "")
+      if (deviceTableFits(status.Devices, width)) {
+        renderDeviceTable(out, status.Devices, width)
+      } else {
+        renderDeviceBlocks(out, status.Devices, width)
+      }
+    }
+    case status.ListError != null: {
+      printWrapped(out, `Devices: could not list (${status.ListError})`, width, "")
+    }
+    default {
+      renderDeviceList(out, status.Devices, status.Platform, width, false)
+    }
+  }
+  println(out, "")
+  println(out, "Default device:")
+  if (status.Selected == "") {
+    printWrapped(out, "none yet (connect once and tamk remembers it)", width, "  ")
+  } else {
+    var label = status.Selected
+    for (d of status.Devices) {
+      if (d.Serial == status.Selected && d.ID != "") {
+        label = `${d.ID}  ${d.Serial}`
+        if (d.Model != "") {
+          label += "  " + d.Model
+        }
+      }
+    }
+    printWrapped(out, label, width, "  ")
+    printWrapped(out, "Used by 'tamk logs' and 'tamk install --adb'. Forget it with 'tamk device use --clear'.", width, "  ")
+  }
+  println(out, "")
+  println(out, "Next steps:")
+  for (i, step of deviceNextSteps(status)) {
+    var first = `  ${i+1}. `
+    var lines = wrapText(step, width, renderStrings.Repeat(" ", len(first)))
+    for (j, line of lines) {
+      if (j == 0) {
+        println(out, first+renderStrings.TrimPrefix(line, renderStrings.Repeat(" ", len(first))))
+      } else {
+        println(out, line)
+      }
+    }
+  }
+}
+
+// deviceNextSteps is the short numbered path from the current
+// state, most useful first.
+func deviceNextSteps(status: renderUsecase.DeviceStatus): []string {
+  var steps: []string
+  var readyID = ""
+  for (d of status.Devices) {
+    if (d.Ready() && d.ID != "") {
+      readyID = d.ID
+      break
+    }
+  }
+  switch () {
+    case readyID != "": {
+      steps = append(steps, `Install to it: 'tamk install --device ${readyID}'`, `See its logs: 'tamk logs --device ${readyID}'`)
+    }
+    case len(status.Devices) > 0: {
+      steps = append(steps, "Reconnect it: 'tamk device --connect'")
+    }
+    default {
+      if (status.Platform == renderUsecase.PlatformTermux) {
+        steps = append(steps, "Connect this phone: 'tamk device --connect'")
+      } else {
+        steps = append(steps, "Connect a device: 'tamk device --connect --method usb'")
+      }
+    }
+  }
+  steps = append(steps, "All methods on every system: 'tamk device methods'")
+  return steps
+}
+
+// renderDeviceMethods is the method x system matrix, sized to
+// fit a phone terminal: short platform names, yes/no/install
+// cells, the recommended method marked with *.
+func renderDeviceMethods(out: renderIo.Writer, current: renderUsecase.DevicePlatform, width: int) {
+  printWrapped(out, `Connection methods by system (you are on ${current.Label()}):`, width, "")
+  println(out, "")
+  var platforms = renderUsecase.DevicePlatforms
+  var short = map[renderUsecase.DevicePlatform]string{
+    renderUsecase.PlatformLinux:   "Linux",
+    renderUsecase.PlatformMacOS:   "macOS",
+    renderUsecase.PlatformWindows: "Windows",
+    renderUsecase.PlatformTermux:  "Termux",
+  }
+  var header = []string{"METHOD"}
+  for (p of platforms) {
+    header = append(header, short[p])
+  }
+  var rows = [][]string{header}
+  for (method of renderUsecase.DeviceMethods) {
+    var row = []string{`${method}`}
+    for (platform of platforms) {
+      var cell = "no"
+      if (renderUsecase.DeviceMethodSupport(platform, method, renderUsecase.PurposeConnect).Supported) {
+        cell = "yes"
+      } else if (renderUsecase.DeviceMethodSupport(platform, method, renderUsecase.PurposeInstall).Supported) {
+        cell = "install"
+      }
+      if (renderUsecase.RecommendedDeviceMethod(platform, renderUsecase.PurposeConnect) == method) {
+        cell += "*"
+      }
+      row = append(row, cell)
+    }
+    rows = append(rows, row)
+  }
+  var widths = make([]int, len(header))
+  for (row of rows) {
+    for (i, cell of row) {
+      if (len(cell) > widths[i]) {
+        widths[i] = len(cell)
+      }
+    }
+  }
+  var gap = "  "
+  var total = 2
+  for (w of widths) {
+    total += w + len(gap)
+  }
+  if (total-len(gap) > width) {
+    gap = " "
+  }
+  for (r, row of rows) {
+    printMethodRow(out, row, widths, gap)
+    if (r == 0) {
+      var sep = make([]string, len(widths))
+      for (i, w of widths) {
+        sep[i] = renderStrings.Repeat("-", w)
+      }
+      printMethodRow(out, sep, widths, gap)
+    }
+  }
+  println(out, "")
+  printWrapped(out, "* = recommended on that system. install = installs without a connection. The Termux column is Termux (Android), on the phone itself.", width, "  ")
+  println(out, "")
+  for (method of renderUsecase.DeviceMethods) {
+    labeledLine(out, `${method}`, method.Label(), width)
+  }
+  println(out, "")
+  println(out, "Notes:")
+  printWrapped(out, "- lan and local install without a connection ('tamk install' QR page; local opens it on the same phone in Termux). Neither can show logs: logs need usb, wifi, emulator, or the app's log file (--method local --source file).", width, "  ")
+  printWrapped(out, "- wifi pairs once on Android 11+ (wireless debugging); the pairing port and the connect port differ.", width, "  ")
+  printWrapped(out, `- Recommended on ${current.Label()}: connect/logs by ${renderUsecase.RecommendedDeviceMethod(current, renderUsecase.PurposeConnect)}, install by ${renderUsecase.RecommendedDeviceMethod(current, renderUsecase.PurposeInstall)}.`, width, "  ")
+}
+
+func printMethodRow(out: renderIo.Writer, cells: []string, widths: []int, gap: string) {
+  var b: renderStrings.Builder
+  b.WriteString("  ")
+  for (i, cell of cells) {
+    if (i == len(cells)-1) {
+      b.WriteString(cell)
+    } else {
+      b.WriteString(padRight(cell, widths[i]) + gap)
+    }
+  }
+  println(out, renderStrings.TrimRight(b.String(), " "))
+}

@@ -1,0 +1,355 @@
+package cli
+
+import errorsContext from "context"
+import errorsErrors from "errors"
+import errorsRegexp from "regexp"
+import errorsSort from "sort"
+import errorsStrings from "strings"
+import errorsCobra from "github.com/spf13/cobra"
+import errorsPflag from "github.com/spf13/pflag"
+
+// One error format for the whole CLI: what went wrong in plain
+// words, then the correct form when there is one. Library text
+// (unknown command/flag, arg counts, parse failures) never reaches
+// the user raw, and no error carries a date or time: the logger is
+// initialized before execution starts, and every error returned by
+// a command passes through humanizeError on its way out.
+
+/**
+ * Execute builds the root command and runs it, returning errors in
+ * the one human format. The entry point prints the returned error
+ * once.
+ */
+func Execute(ctx: errorsContext.Context): error {
+  return executeCommand(ctx, NewRootCmd())
+}
+
+func executeCommand(ctx: errorsContext.Context, cmd: *errorsCobra.Command): error {
+  // The caller prints the returned error once, in the human
+  // format; the command tree must not also print it plus usage.
+  // (A subcommand delegated inside the shell has no root above
+  // it carrying these settings.)
+  cmd.SilenceUsage = true
+  cmd.SilenceErrors = true
+  cmd.SetFlagErrorFunc(humanFlagError)
+  var executed, err = cmd.ExecuteContextC(ctx)
+  if (err != null) {
+    return humanizeError(executed, err)
+  }
+  return null
+}
+
+var unknownCommandRe = errorsRegexp.MustCompile("^unknown command \"([^\"]*)\" for \"([^\"]*)\"")
+
+var datePrefixRe = errorsRegexp.MustCompile("^\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2} (?:ERROR|WARN|INFO|DEBUG) ")
+
+// humanizeError turns library-shaped errors into the CLI's own
+// words. Errors the commands already wrote for the user pass
+// through unchanged.
+func humanizeError(cmd: *errorsCobra.Command, err: error): error {
+  var msg = datePrefixRe.ReplaceAllString(err.Error(), "")
+  var match = unknownCommandRe.FindStringSubmatch(msg)
+  if (match != null) {
+    return unknownCommandError(cmd, match[1], match[2])
+  }
+  // Flag parse errors normally arrive through humanFlagError;
+  // this covers any path that bypassed it.
+  if (errorsStrings.HasPrefix(msg, "unknown flag:") || errorsStrings.HasPrefix(msg, "unknown shorthand flag:") || errorsStrings.HasPrefix(msg, "flag needs an argument:") || errorsStrings.HasPrefix(msg, "invalid argument ")) {
+    return humanFlagError(cmd, errorsErrors.New(msg))
+  }
+  if (msg != err.Error()) {
+    return errorsErrors.New(msg)
+  }
+  return err
+}
+
+func unknownCommandError(cmd: *errorsCobra.Command, typed: string, path: string): error {
+  var b: errorsStrings.Builder
+  print(&b, `unknown command ${quote(typed)}`)
+  if (path != "" && path != "tamk") {
+    print(&b, ` for '${path}'`)
+  }
+  b.WriteString(".")
+  if (cmd != null) {
+    var suggestions = cmd.SuggestionsFor(typed)
+    if (len(suggestions) > 0) {
+      print(&b, `
+  Did you mean '${path} ${suggestions[0]}'?`)
+    }
+  }
+  var help = "tamk --help"
+  if (path != "") {
+    help = path + " --help"
+  }
+  print(&b, `
+  Run '${help}' for the command list.`)
+  return errorsErrors.New(b.String())
+}
+
+// humanFlagError rewrites flag parse failures: which flag, what it
+// needed, the closest real flag when one is near, and where the
+// full list lives. The -p migration note rides along when the old
+// password shorthand is what was typed.
+func humanFlagError(cmd: *errorsCobra.Command, err: error): error {
+  var msg = err.Error()
+  var path = "tamk"
+  if (cmd != null && cmd.CommandPath() != "") {
+    path = cmd.CommandPath()
+  }
+  var helpHint = `
+  Run '${path} --help' to see its flags.`
+  var out = ""
+  switch () {
+    case errorsStrings.HasPrefix(msg, "unknown flag: --"): {
+      var name = errorsStrings.TrimPrefix(msg, "unknown flag: --")
+      out = `unknown flag --${name} for '${path}'.`
+      var near = closestName(name, flagNames(cmd))
+      if (near != "") {
+        out += `
+  Did you mean --${near}?`
+      }
+      out += helpHint
+    }
+    case errorsStrings.HasPrefix(msg, "unknown shorthand flag: "): {
+      // unknown shorthand flag: 'x' in -xyz
+      var rest = errorsStrings.TrimPrefix(msg, "unknown shorthand flag: ")
+      var letter = errorsStrings.Trim(errorsStrings.SplitN(rest, " ", 2)[0], "'")
+      out = `unknown flag -${letter} for '${path}'.`
+      if (letter == "p") {
+        out += "\n  " + projectFlagMigrationNote
+      }
+      out += helpHint
+    }
+    case errorsStrings.HasPrefix(msg, "flag needs an argument: "): {
+      var name = errorsStrings.TrimPrefix(msg, "flag needs an argument: ")
+      out = `flag ${name} needs a value.
+  Usage: ${usageLine(cmd)}`
+    }
+    case errorsStrings.HasPrefix(msg, "invalid argument "): {
+      out = invalidFlagValueError(cmd, msg, path) + helpHint
+    }
+    default {
+      out = msg
+    }
+  }
+  return errorsErrors.New(out)
+}
+
+var invalidArgRe = errorsRegexp.MustCompile("^invalid argument \"([^\"]*)\" for \"(?:-., )?--([^\"]+)\" flag")
+
+func invalidFlagValueError(cmd: *errorsCobra.Command, msg: string, path: string): string {
+  var match = invalidArgRe.FindStringSubmatch(msg)
+  if (match == null) {
+    return "invalid flag value for '" + path + "'."
+  }
+  var value = match[1]
+  var name = match[2]
+  var kind = "a valid value"
+  if (cmd != null) {
+    var flag = cmd.Flags().Lookup(name)
+    if (flag != null) {
+      switch (flag.Value.Type()) {
+        case "int", "int64", "uint", "uint64": {
+          kind = "a whole number"
+        }
+        case "float64": {
+          kind = "a number"
+        }
+        case "bool": {
+          kind = "true or false"
+        }
+      }
+    }
+  }
+  return `invalid value ${quote(value)} for --${name}: expected ${kind}.`
+}
+
+func flagNames(cmd: *errorsCobra.Command): []string {
+  if (cmd == null) {
+    return null
+  }
+  var seen = map[string]bool{}
+  var names: []string
+  for (set of []*errorsPflag.FlagSet{cmd.Flags(), cmd.InheritedFlags(), cmd.PersistentFlags()}) {
+    set.VisitAll(func(flag: *errorsPflag.Flag) {
+        if (!seen[flag.Name] && !flag.Hidden) {
+          seen[flag.Name] = true
+          names = append(names, flag.Name)
+        }
+      })
+  }
+  errorsSort.Strings(names)
+  return names
+}
+
+func usageLine(cmd: *errorsCobra.Command): string {
+  if (cmd == null) {
+    return "tamk [command]"
+  }
+  return cmd.UseLine()
+}
+
+// Argument validators replace the library arg counters, whose
+// messages ("accepts at most 1 arg(s), received 2") say nothing a
+// user can act on. Each names the command, what it takes, what was
+// given and the correct form.
+func noArgs(hint: string): errorsCobra.PositionalArgs {
+  return func(cmd: *errorsCobra.Command, args: []string): error {
+    if (len(args) == 0) {
+      return null
+    }
+    var msg = `'${cmd.CommandPath()}' takes no arguments, but got ${quoteArgs(args)}.`
+    if (hint != "") {
+      msg += "\n  " + hint
+    }
+    msg += "\n  Usage: " + cmd.UseLine()
+    return errorsErrors.New(msg)
+  }
+}
+
+// groupArgs is for command groups (libs, completion): a word that
+// is not one of their subcommands is an unknown command, with a
+// suggestion when a subcommand name is close.
+func groupArgs(cmd: *errorsCobra.Command, args: []string): error {
+  if (len(args) == 0) {
+    return null
+  }
+  return unknownCommandError(cmd, args[0], cmd.CommandPath())
+}
+
+func maxArgs(n: int, hint: string): errorsCobra.PositionalArgs {
+  return func(cmd: *errorsCobra.Command, args: []string): error {
+    if (len(args) <= n) {
+      return null
+    }
+    var msg = `too many arguments for '${cmd.CommandPath()}': it takes at most ${n}, but got ${len(args)} (${quoteArgs(args)}).`
+    if (hint != "") {
+      msg += "\n  " + hint
+    }
+    msg += "\n  Usage: " + cmd.UseLine()
+    return errorsErrors.New(msg)
+  }
+}
+
+func exactArgs(n: int, what: string): errorsCobra.PositionalArgs {
+  return func(cmd: *errorsCobra.Command, args: []string): error {
+    if (len(args) == n) {
+      return null
+    }
+    var msg = ""
+    if (len(args) < n) {
+      msg = `'${cmd.CommandPath()}' needs ${what}.`
+    } else {
+      msg = `too many arguments for '${cmd.CommandPath()}': it takes ${what}, but got ${len(args)} (${quoteArgs(args)}).`
+    }
+    msg += "\n  Usage: " + cmd.UseLine()
+    return errorsErrors.New(msg)
+  }
+}
+
+func quoteArgs(args: []string): string {
+  var quoted = make([]string, len(args))
+  for (i, arg of args) {
+    quoted[i] = quote(arg)
+  }
+  return errorsStrings.Join(quoted, ", ")
+}
+
+// closestName returns the candidate nearest to typed when it is
+// plausibly what was meant: a prefix either way, or a small edit
+// distance. Empty when nothing is close, so no wild guesses.
+func closestName(typed: string, candidates: []string): string {
+  var best = ""
+  var bestDist = 1 << 30
+  var bestEdit = 1 << 30
+  for (candidate of candidates) {
+    if (candidate == typed) {
+      continue
+    }
+    var edit = editDistance(errorsStrings.ToLower(typed), errorsStrings.ToLower(candidate))
+    var dist = edit
+    // A shared prefix is a strong signal only when it covers
+    // most of what was typed: "i" means install, but
+    // "device-usr" does not mean dev.
+    if (errorsStrings.HasPrefix(candidate, typed) || (errorsStrings.HasPrefix(typed, candidate) && len(candidate)*2 >= len(typed))) {
+      if (dist > 1) {
+        dist = 1
+      }
+    }
+    // Ties go to the smaller real edit distance, so
+    // "device-usr" suggests device-use, not device.
+    if (dist < bestDist || (dist == bestDist && edit < bestEdit)) {
+      best = candidate
+      bestDist = dist
+      bestEdit = edit
+    }
+  }
+  var limit = 2
+  if (len(typed) > 6) {
+    limit = 3
+  }
+  if (bestDist <= limit) {
+    return best
+  }
+  return ""
+}
+
+func editDistance(a: string, b: string): int {
+  var ra = []rune(a)
+  var rb = []rune(b)
+  var prev = make([]int, len(rb)+1)
+  for (j = 0; j <= len(rb); j++) {
+    prev[j] = j
+  }
+  for (i = 1; i <= len(ra); i++) {
+    var cur = make([]int, len(rb)+1)
+    cur[0] = i
+    for (j = 1; j <= len(rb); j++) {
+      var cost = 1
+      if (ra[i-1] == rb[j-1]) {
+        cost = 0
+      }
+      var best = prev[j] + 1
+      if (cur[j-1]+1 < best) {
+        best = cur[j-1] + 1
+      }
+      if (prev[j-1]+cost < best) {
+        best = prev[j-1] + cost
+      }
+      cur[j] = best
+    }
+    prev = cur
+  }
+  return prev[len(rb)]
+}
+
+// installArgs guards the one positional argument of
+// `tamk install`: the QR page port. The classic mistake is
+// `tamk install device 1`, meaning the --device flag; that gets
+// the correct form with the id the user typed, not an arg count.
+func installArgs(cmd: *errorsCobra.Command, args: []string): error {
+  if (len(args) > 0 && args[0] == deviceCommandName) {
+    var id = "<id>"
+    if (len(args) > 1) {
+      id = args[1]
+    }
+    return error(`to install to a device, use the --device flag: 'tamk install --device ${id}' (ids from 'tamk device --list').
+  The only positional argument is the QR page port, e.g. 'tamk install 8080'`)
+  }
+  return maxArgs(1, "The only positional argument is the QR page port, e.g. 'tamk install 8080'; to install to a device use 'tamk install --device <id>'.")(cmd, args)
+}
+
+// logsArgs guards `tamk logs`, which takes no positional
+// argument: `tamk logs device 1` means --device, same as install.
+func logsArgs(cmd: *errorsCobra.Command, args: []string): error {
+  if (len(args) > 0 && args[0] == deviceCommandName) {
+    var id = "<id>"
+    if (len(args) > 1) {
+      id = args[1]
+    }
+    return error(`to show a device's logs, use the --device flag: 'tamk logs --device ${id}' (ids from 'tamk device --list')`)
+  }
+  return noArgs("Pick the project with -p/--project and the device with --device <id>: 'tamk logs -p MyApp --device 1'.")(cmd, args)
+}
+
+export { Execute }

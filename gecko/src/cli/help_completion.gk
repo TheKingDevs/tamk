@@ -1,0 +1,175 @@
+package cli
+
+import helpStrings from "strings"
+import helpCobra from "github.com/spf13/cobra"
+
+// newHelpCmd replaces the default help command, which prints
+// "Unknown help topic" plus the full usage and still exits 0. An
+// unknown topic is a usage error and must fail like one.
+//
+// A subcommand topic may be written with a hyphen or with a
+// space: `tamk help device-use` and `tamk help device use` show
+// the same help, for every subcommand in the tree.
+func newHelpCmd(): *helpCobra.Command {
+  return &helpCobra.Command{
+    Use:   "help [command]",
+    Short: "Help about any command",
+    Long: `Help provides help for any command in the application.
+Simply type tamk help [path to command] for full details. A
+subcommand may be written with a hyphen instead of a space:
+'tamk help device-use' is the same as 'tamk help device use'.`,
+    Args: helpCobra.ArbitraryArgs,
+    RunE: func(cmd: *helpCobra.Command, args: []string): error {
+      var root = cmd.Root()
+      if (len(args) == 0) {
+        return root.Help()
+      }
+      var target = resolveHelpTopic(root, args)
+      if (target != null) {
+        return target.Help()
+      }
+      return unknownHelpTopic(root, args)
+    },
+  }
+}
+
+// resolveHelpTopic finds the command a help topic names, in
+// either spelling (device use / device-use), or null when the
+// topic names nothing. The whole topic must match: "help build
+// bogus" must not silently show the build help.
+func resolveHelpTopic(root: *helpCobra.Command, args: []string): *helpCobra.Command {
+  for (path of [][]string{args, hyphenPath(args)}) {
+    var target, rest, err = root.Find(path)
+    if (err == null && target != null && target != root && len(rest) == 0 && len(unmatchedHelpArgs(target, path)) == 0) {
+      return target
+    }
+  }
+  return null
+}
+
+// hyphenPath expands hyphenated topic words into path segments:
+// device-use -> [device use]. Command names carry no hyphen, so
+// every hyphen is a separator.
+func hyphenPath(args: []string): []string {
+  var path: []string
+  for (arg of args) {
+    path = append(path, helpStrings.Split(arg, "-")...)
+  }
+  return path
+}
+
+// unknownHelpTopic is the one unknown-topic error: what was
+// asked, the closest real topic when one is near (including the
+// canonical form for a removed device spelling), and where the
+// command list lives. Never the full help dumped as an error.
+func unknownHelpTopic(root: *helpCobra.Command, args: []string): error {
+  var typed = helpStrings.Join(args, " ")
+  // Removed device spellings point at the flag form's help.
+  var path = hyphenPath(args)
+  if (len(path) == 2 && path[0] == deviceCommandName) {
+    switch (path[1]) {
+      case "list", "ls": {
+        return error(`unknown help topic ${quote(typed)}: listing is the --list flag now, covered in 'tamk help device'`)
+      }
+      case "status": {
+        return error(`unknown help topic ${quote(typed)}: status is plain 'tamk device', covered in 'tamk help device'`)
+      }
+      case "connect": {
+        return error(`unknown help topic ${quote(typed)}: connecting is the --connect flag now, covered in 'tamk help device'`)
+      }
+      case "remove", "rm": {
+        return error(`unknown help topic ${quote(typed)}: removing is the --remove flag now, covered in 'tamk help device'`)
+      }
+    }
+  }
+  var msg = `unknown help topic ${quote(typed)}.`
+  var near = closestName(helpStrings.Join(hyphenPath(args), "-"), helpTopics(root))
+  if (near != "") {
+    msg += `
+  Did you mean 'tamk help ${near}'?`
+  }
+  msg += "\n  Run 'tamk --help' for the command list."
+  return error(`${msg}`)
+}
+
+// helpTopics lists every help topic in hyphen spelling, for
+// suggestions: build, device, device-use, libs-install, ...
+func helpTopics(root: *helpCobra.Command): []string {
+  var topics: []string
+  collectHelpTopics(root, "", &topics)
+  return topics
+}
+
+func collectHelpTopics(cmd: *helpCobra.Command, prefix: string, topics: *[]string) {
+  for (sub of cmd.Commands()) {
+    if (sub.Hidden || sub.Name() == "help") {
+      continue
+    }
+    var topic = sub.Name()
+    if (prefix != "") {
+      topic = prefix + "-" + sub.Name()
+    }
+    *topics = append(*topics, topic)
+    collectHelpTopics(sub, topic, topics)
+  }
+}
+
+// unmatchedHelpArgs returns the topic words that do not name
+// target or one of its ancestors, in order.
+func unmatchedHelpArgs(target: *helpCobra.Command, args: []string): []string {
+  var path: []string
+  var c = target
+  while (c != null && c.Parent() != null) {
+    path = append([]string{c.Name()}, path...)
+    c = c.Parent()
+  }
+  if (len(args) <= len(path)) {
+    for (i, word of args) {
+      if (word != path[i]) {
+        return args[i:]
+      }
+    }
+    return null
+  }
+  return args[len(path):]
+}
+
+// newCompletionCmd is the shell-completion group with the same
+// argument discipline as every other command: an unknown shell
+// name is an error, not help with exit 0.
+func newCompletionCmd(): *helpCobra.Command {
+  var cmd = &helpCobra.Command{
+    Use:   "completion",
+    Short: "Generate the autocompletion script for the specified shell",
+    Long: `Generate the autocompletion script for tamk for the specified shell.
+See each sub-command's help for details on how to use the generated script.`,
+    Args: groupArgs,
+    RunE: func(cmd: *helpCobra.Command, args: []string): error {
+      return cmd.Help()
+    },
+  }
+  cmd.AddCommand(completionShellCmd("bash", "Generate the autocompletion script for bash", func(root: *helpCobra.Command): error {
+        return root.GenBashCompletionV2(root.OutOrStdout(), true)
+      }))
+  cmd.AddCommand(completionShellCmd("zsh", "Generate the autocompletion script for zsh", func(root: *helpCobra.Command): error {
+        return root.GenZshCompletion(root.OutOrStdout())
+      }))
+  cmd.AddCommand(completionShellCmd("fish", "Generate the autocompletion script for fish", func(root: *helpCobra.Command): error {
+        return root.GenFishCompletion(root.OutOrStdout(), true)
+      }))
+  cmd.AddCommand(completionShellCmd("powershell", "Generate the autocompletion script for powershell", func(root: *helpCobra.Command): error {
+        return root.GenPowerShellCompletionWithDesc(root.OutOrStdout())
+      }))
+  return cmd
+}
+
+func completionShellCmd(use: string, short: string, gen: func(root: *helpCobra.Command): error): *helpCobra.Command {
+  return &helpCobra.Command{
+    Use:   use,
+    Short: short,
+    Args:  noArgs(""),
+    RunE: func(cmd: *helpCobra.Command, args: []string): error {
+      return gen(cmd.Root())
+    },
+  }
+}
