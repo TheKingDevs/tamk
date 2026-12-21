@@ -1,0 +1,413 @@
+package cli
+
+import testBufio from "bufio"
+import testBytes from "bytes"
+import testContext from "context"
+import testOs from "os"
+import testFilepath from "path/filepath"
+import testRegexp from "regexp"
+import testStrings from "strings"
+import testUtf8 from "unicode/utf8"
+import { describe, expect, it } from "gecko/test"
+import testUsecase from "tamk/usecase"
+
+// runCLI executes the root command with args, capturing its
+// output. State lives in a throwaway TAMK_HOME so device and
+// library commands never touch the real one.
+func runCLI(args: []string): (string, error) {
+  var home, _ = testOs.MkdirTemp("", "tamk-cli-test-")
+  testOs.Setenv("TAMK_HOME", home)
+  var root = NewRootCmd()
+  var out: testBytes.Buffer
+  root.SetOut(&out)
+  root.SetErr(&out)
+  root.SetArgs(args)
+  var err = executeCommand(testContext.Background(), root)
+  return out.String(), err
+}
+
+func containsAll(text: string, parts: []string): bool {
+  for (part of parts) {
+    if (!testStrings.Contains(text, part)) {
+      return false
+    }
+  }
+  return true
+}
+
+func maxLineRunes(text: string): int {
+  var widest = 0
+  for (line of testStrings.Split(text, "\n")) {
+    var n = testUtf8.RuneCountInString(stripANSI(line))
+    if (n > widest) {
+      widest = n
+    }
+  }
+  return widest
+}
+
+var dateLineRe = testRegexp.MustCompile("\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2}")
+
+func TestInvalidInvocations() {
+  describe("invalid invocations", () => {
+      it("fail with human errors, no date, no raw library text", () => {
+          var cases = [][]string{
+            []string{"bogus"},
+            []string{"buil"},
+            []string{"build", "--bogus"},
+            []string{"build", "-x"},
+            []string{"build", "extra"},
+            []string{"create", "--template"},
+            []string{"create", "--name", "X"},
+            []string{"create", "--template", "bogus"},
+            []string{"create", "extra"},
+            []string{"device", "list"},
+            []string{"device", "ls"},
+            []string{"device", "status"},
+            []string{"device", "connect", "1"},
+            []string{"device", "remove", "1"},
+            []string{"device", "rm", "1"},
+            []string{"device", "--list", "--remove", "1"},
+            []string{"device", "--method", "usb"},
+            []string{"device", "pair", "a", "b"},
+            []string{"device", "pair", "--code", "123456"},
+            []string{"device", "disconnect", "--all", "1.2.3.4:5"},
+            []string{"device", "use", "--clear", "1"},
+            []string{"device", "--attempts", "x"},
+            []string{"device", "--attempts", "9", "--connect", "1.2.3.4:5"},
+            []string{"help", "bogus"},
+            []string{"help", "device-list"},
+            []string{"help", "build", "bogus"},
+            []string{"completion", "bogus"},
+            []string{"completion", "bash", "extra"},
+            []string{"libs", "bogus"},
+            []string{"libs", "install"},
+            []string{"libs", "install", "a", "b"},
+            []string{"install", "device", "1"},
+            []string{"install", "notaport"},
+            []string{"install", "1", "2"},
+            []string{"logs", "device", "1"},
+            []string{"logs", "--level", "x"},
+            []string{"logs", "--source", "bogus"},
+            []string{"logs", "--lines", "-1"},
+            []string{"version", "extra"},
+            []string{"build", "--target", "bogus"},
+            []string{"build", "--target", ""},
+            []string{"run", "a.kt", "b.kt"},
+            []string{"shell", "extra"},
+            []string{"templates", "extra"},
+            []string{"setup", "extra"},
+            []string{"update", "extra"},
+            []string{"dev", "extra"},
+          }
+          for (args of cases) {
+            var out, err = runCLI(args)
+            expect(err).not.toBeNull()
+            var msg = err.Error() + out
+            expect(dateLineRe.MatchString(msg)).toBe(false)
+            expect(testStrings.Contains(msg, "unknown flag:")).toBe(false)
+            expect(testStrings.Contains(msg, "unknown shorthand flag:")).toBe(false)
+            expect(testStrings.Contains(msg, "accepts at most")).toBe(false)
+            expect(testStrings.Contains(msg, "arg(s)")).toBe(false)
+            expect(testStrings.Contains(msg, "\\n")).toBe(false)
+          }
+        })
+      it("suggest the closest command and flag", () => {
+          var _, err = runCLI([]string{"buil"})
+          expect(err.Error()).toContain("Did you mean 'tamk build'?")
+          var _, flagErr = runCLI([]string{"build", "--taget", "apk"})
+          expect(flagErr.Error()).toContain("Did you mean --target?")
+          var _, helpErr = runCLI([]string{"help", "device-usr"})
+          expect(helpErr.Error()).toContain("tamk help device-use")
+        })
+      it("point removed device spellings at the canonical form", () => {
+          var checks = map[string][]string{
+            "list":    []string{"device", "list"},
+            "status":  []string{"device", "status"},
+            "connect": []string{"device", "connect", "192.168.0.10:37123"},
+            "remove":  []string{"device", "remove", "1"},
+          }
+          var wants = map[string]string{
+            "list":    "tamk device --list",
+            "status":  "plain 'tamk device'",
+            "connect": "tamk device --connect 192.168.0.10:37123",
+            "remove":  "tamk device --remove 1",
+          }
+          for (name, args of checks) {
+            var _, err = runCLI(args)
+            expect(err).not.toBeNull()
+            expect(err.Error()).toContain(wants[name])
+            expect(err.Error()).toContain("is not a command anymore")
+          }
+        })
+      it("keep build flags scoped to build", () => {
+          var _, err = runCLI([]string{"version", "--debug"})
+          expect(err).not.toBeNull()
+          expect(err.Error()).toContain("unknown flag --debug")
+        })
+      it("give the -p migration note for the old password shorthand", () => {
+          var _, err = runCLI([]string{"version", "-p", "secret123"})
+          expect(err).not.toBeNull()
+          expect(err.Error()).toContain("-p now selects the project folder")
+          expect(testStrings.Contains(err.Error(), "secret123")).toBe(false)
+        })
+    })
+}
+
+func TestValidInvocations() {
+  describe("valid invocations", () => {
+      it("show root help with the experimental notice", () => {
+          var out, err = runCLI([]string{"--help"})
+          expect(err).toBeNull()
+          expect(containsAll(out, []string{"experimental", "Available Commands:", "device", "completion"})).toBe(true)
+        })
+      it("show version as experimental", () => {
+          var out, err = runCLI([]string{"version"})
+          expect(err).toBeNull()
+          expect(out).toContain("2.0.0-beta (experimental)")
+          expect(out).toContain("not the official tamk release")
+          var flagOut, flagErr = runCLI([]string{"--version"})
+          expect(flagErr).toBeNull()
+          expect(flagOut).toContain("(experimental)")
+        })
+      it("resolve help topics with hyphen or space for every subcommand", () => {
+          var topics = []string{"create", "build", "dev", "setup", "run", "install", "logs", "device", "device-pair", "device-disconnect", "device-use", "device-methods", "update", "version", "shell", "templates", "libs", "libs-list", "libs-install", "libs-remove", "libs-classpath", "libs-installed", "completion", "completion-bash", "completion-zsh", "completion-fish", "completion-powershell"}
+          for (topic of topics) {
+            var out, err = runCLI([]string{"help", topic})
+            expect(err).toBeNull()
+            expect(testStrings.Contains(out, "Usage:")).toBe(true)
+            var spaced = testStrings.Split(topic, "-")
+            var out2, err2 = runCLI(append([]string{"help"}, spaced...))
+            expect(err2).toBeNull()
+            expect(out2).toBe(out)
+          }
+        })
+      it("generate completions for the four shells", () => {
+          for (shell of []string{"bash", "zsh", "fish", "powershell"}) {
+            var out, err = runCLI([]string{"completion", shell})
+            expect(err).toBeNull()
+            expect(len(out) > 1000).toBe(true)
+            expect(testStrings.Contains(out, "tamk")).toBe(true)
+          }
+        })
+      it("list templates both ways", () => {
+          var out, err = runCLI([]string{"templates"})
+          expect(err).toBeNull()
+          expect(containsAll(out, []string{"simple", "notify", "counter", "Counter", "webLab", "WebLab"})).toBe(true)
+          var out2, err2 = runCLI([]string{"create", "--list-templates"})
+          expect(err2).toBeNull()
+          expect(out2).toBe(out)
+        })
+      it("show the device method matrix and status", () => {
+          var out, err = runCLI([]string{"device", "methods"})
+          expect(err).toBeNull()
+          expect(containsAll(out, []string{"METHOD", "Termux", "wifi", "recommended"})).toBe(true)
+          var status, statusErr = runCLI([]string{"device"})
+          expect(statusErr).toBeNull()
+          expect(status).toContain("Device status")
+        })
+      it("keep the root silent about errors and usage", () => {
+          var root = NewRootCmd()
+          expect(root.SilenceUsage).toBe(true)
+          expect(root.SilenceErrors).toBe(true)
+        })
+    })
+}
+
+func TestCreateFlagValidation() {
+  describe("create flag validation", () => {
+      it("rejects template conflicts before creating anything", () => {
+          var cases = [][]string{
+            []string{"create", "--template", "simple", "--type", "webapp"},
+            []string{"create", "--template", "counter", "--framework", "xml"},
+            []string{"create", "--template", "simple", "--url", "https://example.com"},
+            []string{"create", "--template", "webLab", "--icon", "site"},
+            []string{"create", "--name", "MyApp", "--type", "bogus"},
+            []string{"create", "--name", "MyApp", "--type", "webapp", "--web-mode", "external"},
+            []string{"create", "--name", "MyApp", "--type", "ui_apk", "--icon", "local"},
+            []string{"create", "--list-templates", "--name", "MyApp"},
+          }
+          for (args of cases) {
+            var _, err = runCLI(args)
+            expect(err).not.toBeNull()
+          }
+        })
+    })
+}
+
+func TestRenderingFitsPhoneWidth() {
+  describe("rendering at 44 columns", () => {
+      it("keeps the banner inside the width", () => {
+          for (width of []int{80, 58, 44, 37}) {
+            var banner = renderBanner(width, []string{"Termux APK Manager Kit", "Terminal Wizard"}, styleNone)
+            expect(maxLineRunes(banner) <= width).toBe(true)
+          }
+        })
+      it("resolves banner styles by color depth", () => {
+          expect(bannerStyleFor(false, func(key: string): string { return "truecolor" })).toBe(styleNone)
+          expect(bannerStyleFor(true, func(key: string): string {
+                if (key == "COLORTERM") {
+                  return "truecolor"
+                }
+                return ""
+              })).toBe(styleTrueColor)
+          expect(bannerStyleFor(true, func(key: string): string {
+                if (key == "TERM") {
+                  return "xterm-256color"
+                }
+                return ""
+              })).toBe(style256)
+          expect(bannerStyleFor(true, func(key: string): string { return "xterm" })).toBe(styleBasic)
+        })
+      it("shows the version header only on a terminal", () => {
+          expect(versionHeader(false, 80, styleNone, "2.0.0-beta")).toBe("")
+          expect(testStrings.Contains(versionHeader(true, 80, styleNone, "2.0.0-beta"), "Termux APK Manager Kit")).toBe(true)
+        })
+      it("stacks the device list and matrix at 44 columns", () => {
+          var devices = []testUsecase.DeviceInfo{
+            testUsecase.DeviceInfo{ID: "1", Serial: "192.168.0.10:37123", State: "device", Kind: testUsecase.MethodWiFi, Model: "realme C71", Selected: true},
+            testUsecase.DeviceInfo{ID: "2", Serial: "emulator-5554", State: "offline", Kind: testUsecase.MethodEmulator, Model: "Pixel"},
+          }
+          var out: testBytes.Buffer
+          renderDeviceList(&out, devices, testUsecase.PlatformTermux, 44, true)
+          expect(maxLineRunes(out.String()) <= 44).toBe(true)
+          expect(out.String()).toContain("192.168.0.10:37123")
+          var methods: testBytes.Buffer
+          renderDeviceMethods(&methods, testUsecase.PlatformTermux, 44)
+          expect(maxLineRunes(methods.String()) <= 44).toBe(true)
+          var overview: testBytes.Buffer
+          renderDeviceOverview(&overview, testUsecase.DeviceStatus{Platform: testUsecase.PlatformTermux, Recommended: testUsecase.MethodWiFi, Devices: devices, Selected: "192.168.0.10:37123"}, "install adb", 44)
+          expect(maxLineRunes(overview.String()) <= 44).toBe(true)
+        })
+      it("wraps templates and the success screen at 44 columns", () => {
+          expect(maxLineRunes(renderTemplateList(44)) <= 44).toBe(true)
+          var screen = renderSuccessScreen("notify", "simple", "ui_apk", "xml", "./notify", "com.developer.notify", "", 44)
+          expect(maxLineRunes(screen) <= 44).toBe(true)
+          expect(screen).toContain("cd notify && tamk build")
+          expect(screen).toContain("secret/project.keystore")
+          var console = renderSuccessScreen("tool", "", "console", "", "./tool", "", "", 44)
+          expect(console).toContain("cd tool && tamk run")
+        })
+      it("wraps the install offer and missing tools block", () => {
+          var offer = renderInstallOffer(InstallOffer{title: "JDK 21 not found", explanation: "Android and WebApp projects need a JDK 21 to create the signing key for your app.", command: "pkg install -y openjdk-21", question: "Install it now?", loading: "Installing JDK 21"}, 44)
+          expect(maxLineRunes(offer) <= 44).toBe(true)
+          expect(offer).toContain("pkg install -y openjdk-21")
+        })
+    })
+}
+
+func TestSecretPrompt() {
+  describe("masked secret prompt", () => {
+      it("echoes one asterisk per character", () => {
+          var out: testBytes.Buffer
+          var secret, leftover, err = readMaskedSecret(testStrings.NewReader("hunter2\r"), &out, null)
+          expect(err).toBeNull()
+          expect(secret).toBe("hunter2")
+          expect(out.String()).toContain("*******")
+          expect(testStrings.Contains(out.String(), "hunter")).toBe(false)
+          expect(len(leftover)).toBe(0)
+        })
+      it("handles backspace, ctrl+u, escapes and paste leftovers", () => {
+          var out: testBytes.Buffer
+          var secret, leftover, err = readMaskedSecret(testStrings.NewReader("ab\x7fc\x1b[Dd\rnext"), &out, null)
+          expect(err).toBeNull()
+          expect(secret).toBe("acd")
+          expect(string(leftover)).toBe("next")
+          var out2: testBytes.Buffer
+          var secret2, _, err2 = readMaskedSecret(testStrings.NewReader("abc\x15xy\n"), &out2, null)
+          expect(err2).toBeNull()
+          expect(secret2).toBe("xy")
+        })
+      it("cancels on ctrl+c and ends on closed input", () => {
+          var out: testBytes.Buffer
+          var _, _, err = readMaskedSecret(testStrings.NewReader("\x03"), &out, null)
+          expect(err).toBe(errPromptCanceled)
+          var out2: testBytes.Buffer
+          var _, _, err2 = readMaskedSecret(testStrings.NewReader(""), &out2, null)
+          expect(err2).toBe(errInputClosed)
+        })
+    })
+}
+
+func TestShellAndHelpers() {
+  describe("shell and helpers", () => {
+      it("masks secrets in history", () => {
+          expect(maskSecrets("build --password hunter2")).toBe("build --password ********")
+          expect(maskSecrets("build --password=hunter2")).toBe("build --password=********")
+          expect(maskSecrets("build -p MyApp")).toBe("build -p ********")
+        })
+      it("delegates to the same commands and suggests on typos", () => {
+          var s = &ShellState{cwd: getCwd()}
+          expect(s.exec("templates")).toBeNull()
+          var err = s.exec("device list")
+          expect(err).not.toBeNull()
+          expect(err.Error()).toContain("tamk device --list")
+          var typo = s.exec("buil")
+          expect(typo).not.toBeNull()
+          expect(typo.Error()).toContain("Did you mean 'build'?")
+          expect(s.exec("help device-use")).toBeNull()
+          expect(s.exec("pwd")).toBeNull()
+        })
+      it("parses build targets", () => {
+          var targets, err = parseBuildTargets("apk,aab")
+          expect(err).toBeNull()
+          expect(len(targets)).toBe(2)
+          var _, err2 = parseBuildTargets("bogus")
+          expect(err2).not.toBeNull()
+          var dedup, _ = parseBuildTargets("apk,apk")
+          expect(len(dedup)).toBe(1)
+        })
+      it("finds closest names without wild guesses", () => {
+          expect(closestName("device-usr", []string{"device", "device-use", "dev"})).toBe("device-use")
+          expect(closestName("zzzzzz", []string{"build", "create"})).toBe("")
+          expect(editDistance("build", "buil")).toBe(1)
+        })
+      it("knows clear and next-step rules", () => {
+          expect(clearEnabled(true, "xterm")).toBe(true)
+          expect(clearEnabled(true, "dumb")).toBe(false)
+          expect(clearEnabled(false, "xterm")).toBe(false)
+          expect(nextStepHint("MyApp", "ui_apk")).toBe("cd MyApp && tamk build")
+          expect(nextStepHint("tool", "console")).toBe("cd tool && tamk run")
+        })
+    })
+}
+
+func TestProjectFlagResolution() {
+  describe("project flag resolution", () => {
+      it("resolves folders, bare names and rejects the rest without echoing secrets", () => {
+          var root, _ = testOs.MkdirTemp("", "tamk-proj-test-")
+          var proj = testFilepath.Join(root, "kotlin", "notify")
+          testOs.MkdirAll(proj, 0o755)
+          testOs.WriteFile(testFilepath.Join(proj, "tamk.config"), []byte("name=notify\n"), 0o644)
+          testOs.Setenv("TAMK_PROJECT_DIR", root)
+          var found, err = resolveProjectDir("notify", root)
+          expect(err).toBeNull()
+          expect(found).toBe(proj)
+          var direct, err2 = resolveProjectDir(proj, root)
+          expect(err2).toBeNull()
+          expect(direct).toBe(proj)
+          var _, err3 = resolveProjectDir("missing-secret-value", root)
+          expect(err3).not.toBeNull()
+          expect(testStrings.Contains(err3.Error(), "missing-secret-value")).toBe(false)
+          expect(err3.Error()).toContain("-p now selects the project folder")
+          var _, err4 = resolveProjectDir("", root)
+          expect(err4).not.toBeNull()
+          var inProj, err5 = resolveProjectDir("", proj)
+          expect(err5).toBeNull()
+          expect(inProj).toBe(proj)
+        })
+    })
+}
+
+func TestWizardClosedStdin() {
+  describe("wizard on closed stdin", () => {
+      it("fails promptly instead of spinning", () => {
+          var saved = stdinReader
+          stdinReader = testBufio.NewReader(testStrings.NewReader(""))
+          var err = createProjectInteractive(testContext.Background(), null)
+          stdinReader = saved
+          expect(err).not.toBeNull()
+          expect(err.Error()).toContain("wizard canceled")
+        })
+    })
+}

@@ -1,0 +1,667 @@
+package cli
+
+import rootBufio from "bufio"
+import rootContext from "context"
+import rootIo from "io"
+import rootErrors from "errors"
+import rootOs from "os"
+import rootSignal from "os/signal"
+import rootStrconv from "strconv"
+import rootStrings from "strings"
+import rootSyscall from "syscall"
+import rootCobra from "github.com/spf13/cobra"
+import rootTerm from "golang.org/x/term"
+import rootConfig from "tamk/config"
+import rootEntity from "tamk/entity"
+import rootFilesystem from "tamk/filesystem"
+import rootLogger from "tamk/logger"
+import rootRepository from "tamk/repository"
+import rootTools from "tamk/tools"
+import rootUpdaterepo from "tamk/updaterepo"
+import rootUsecase from "tamk/usecase"
+
+// betaVersion is the experimental line's version. Every surface
+// of this binary says it is experimental: the official release
+// stays in Go on the main line until the migration is proven
+// safe, and nothing here is a stable release.
+const betaVersion = "2.0.0-beta"
+
+var verbose = false
+
+var password = ""
+
+func init() {
+  rootConfig.Version = betaVersion
+}
+
+/**
+ * NewRootCmd wires the whole command tree over the migrated use
+ * cases, with the same commands, flags and help as the official
+ * release, plus the experimental notice on the root surface.
+ */
+func NewRootCmd(): *rootCobra.Command {
+  var cfg = rootConfig.New()
+  var projRepo = rootFilesystem.ProjectRepositoryAsContract()
+  var tmplRepo = rootFilesystem.TemplateRepositoryAsContract(cfg)
+  var buildRepo = rootFilesystem.BuildRepositoryAsContract()
+  var updateRepo = rootUpdaterepo.UpdateRepositoryAsContract()
+  var toolMgr = rootTools.New(rootTools.ConfigFor(cfg))
+  var createUC = rootUsecase.NewCreateProjectUseCase(cfg, projRepo, tmplRepo)
+  var buildUC = rootUsecase.NewBuildProjectUseCase(cfg, buildRepo, projRepo)
+  var setupUC = rootUsecase.NewSetupEnvironmentUseCase(cfg)
+  var devUC = rootUsecase.NewDevModeUseCase(cfg, buildUC, projRepo)
+  var updateUC = rootUsecase.NewUpdateUseCase(cfg, updateRepo)
+  var cmd = &rootCobra.Command{
+    // The entry point prints the returned error once; the
+    // command tree must not also print it plus the full usage
+    // on every failure.
+    SilenceUsage:  true,
+    SilenceErrors: true,
+    Use:           "tamk",
+    Version:       rootConfig.DisplayVersion(),
+    Short:         "Termux APK Manager Kit — build Android APKs from any platform",
+    Long: `T.A.M.K (Termux APK Manager Kit) v${rootConfig.DisplayVersion()} (experimental) — Professional automation framework for native Android app development.
+This is an experimental Gecko build, not the official tamk release.`,
+    PersistentPreRun: func(cmd: *rootCobra.Command, args: []string) {
+      rootLogger.Init(verbose)
+    },
+    Run: func(cmd: *rootCobra.Command, args: []string) {
+      _ = cmd.Help()
+    },
+  }
+  cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "V", false, "Detailed logs, including build tool names and versions (normal logs stay clean)")
+  // No -p shorthand for the password: -p means --project on the
+  // commands that operate on a project. The password prompt is
+  // the normal way in; --password stays for scripts.
+  cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the password prompt; a flag value is visible in shell history and process lists)")
+  cmd.SetFlagErrorFunc(humanFlagError)
+  // Build-only flags (--guardian/--optimize/--parallel/--debug)
+  // live on the build command itself, not here: as persistent
+  // flags they showed up in every command's help and were
+  // silently accepted (and ignored) by version, libs, setup and
+  // friends.
+  cmd.SetVersionTemplate("T.A.M.K v{{.Version}} (experimental)\n")
+  cmd.SetHelpCommand(newHelpCmd())
+  // The default completion command accepts an unknown shell name
+  // and prints help with exit 0; ours validates like every other
+  // command group.
+  cmd.CompletionOptions.DisableDefaultCmd = true
+  cmd.AddCommand(newCreateCmd(createUC))
+  cmd.AddCommand(newTemplatesCmd())
+  cmd.AddCommand(newBuildCmd(buildUC, projRepo))
+  cmd.AddCommand(newDevCmd(devUC, projRepo, cfg))
+  cmd.AddCommand(newSetupCmd(setupUC))
+  cmd.AddCommand(newRunCmd(toolMgr))
+  cmd.AddCommand(newInstallCmd(projRepo, cfg))
+  cmd.AddCommand(newLogsCmd(projRepo, cfg))
+  cmd.AddCommand(newDeviceCmd(cfg))
+  cmd.AddCommand(newUpdateCmd(updateUC))
+  cmd.AddCommand(newVersionCmd())
+  cmd.AddCommand(newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, toolMgr, projRepo))
+  cmd.AddCommand(newLibsCmd(cfg))
+  cmd.AddCommand(newCompletionCmd())
+  return cmd
+}
+
+func newCreateCmd(uc: *rootUsecase.CreateProjectUseCase): *rootCobra.Command {
+  var name = ""
+  var template = ""
+  var listTemplates = false
+  var projType = ""
+  var version = ""
+  var company = ""
+  var webURL = ""
+  var webMode = ""
+  var framework = ""
+  var icon = ""
+  var iconFile = ""
+  var authReturn = ""
+  // Every flag that makes creation non-interactive. Plain
+  // 'tamk create' (none of them typed) is the wizard.
+  var createFlags = []string{"name", "template", "type", "version", "company", "author", "url", "web-mode", "framework", "icon", "icon-file", "auth-return-url"}
+  var cmd = &rootCobra.Command{
+    Use:   "create",
+    Short: "Create a new project",
+    Long: `Create a new T.A.M.K project. Run without flags for the interactive
+wizard, pass --template for a named template, or pass --name and
+--type for a plain starter:
+
+  tamk create --template simple            notify app (XML notifications)
+  tamk create --template counter           Counter app (Compose)
+  tamk create --template webLab            WebLab app (WebApp, internal)
+  tamk create --template webLab --web-mode external --url https://example.com
+  tamk create --name MyApp --type ui_apk   plain starter by type
+
+A template implies its type and framework and supplies a default
+app name when --name is omitted (an informed name always wins).
+Template names ignore case: weblab, WEBLAB and webLab are the same
+template. Run 'tamk templates' (or 'tamk create --list-templates')
+for the full list.`,
+    Args: noArgs("Create with flags, e.g. 'tamk create --template simple', or plain 'tamk create' for the wizard."),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var changed = map[string]bool{}
+      for (flag of createFlags) {
+        changed[flag] = cmd.Flags().Changed(flag)
+      }
+      if (listTemplates) {
+        for (flag of createFlags) {
+          if (changed[flag]) {
+            return error(`--list-templates only lists the templates; drop --${flag} or run 'tamk templates'`)
+          }
+        }
+        print(cmd.OutOrStdout(), renderTemplateList(termWidth()))
+        return null
+      }
+      if (template != "" || (name != "" && projType != "")) {
+        return createProjectFromFlags(cmd.Context(), uc, CreateOptions{
+            name:       name,
+            template:   template,
+            projType:   projType,
+            version:    version,
+            company:    company,
+            webURL:     webURL,
+            webMode:    webMode,
+            framework:  framework,
+            icon:       icon,
+            iconFile:   iconFile,
+            authReturn: authReturn,
+            changed:    changed,
+          })
+      }
+      // Any create flag without a complete non-interactive
+      // form is a script error, not a wizard invitation:
+      // silently dropping the flags the user typed and asking
+      // every question again (forever, on a closed stdin) is
+      // never what they meant.
+      for (flag of createFlags) {
+        if (changed[flag]) {
+          return error("non-interactive create needs --template <simple|counter|webLab> or --name and --type (e.g. tamk create --template simple, or tamk create --name MyApp --type ui_apk); run plain 'tamk create' for the wizard")
+        }
+      }
+      return createProjectInteractive(cmd.Context(), uc)
+    },
+  }
+  cmd.Flags().StringVarP(&name, "name", "n", "", "Project name (with --template, defaults to the template's app name)")
+  cmd.Flags().StringVar(&template, "template", "", "Named template: simple, counter, webLab (case-insensitive; see 'tamk templates')")
+  cmd.Flags().BoolVar(&listTemplates, "list-templates", false, "List the named templates and exit")
+  cmd.Flags().StringVarP(&projType, "type", "t", "", "Project type: ui_apk, webapp, console (implied by --template)")
+  cmd.Flags().StringVarP(&version, "version", "v", "1.0.0", "Version (SEMVER)")
+  cmd.Flags().StringVarP(&company, "company", "c", "Developer", "Company responsible for the project (package: com.<company>.<project>)")
+  // Deprecated alias: scripts written before the rename keep working.
+  cmd.Flags().StringVarP(&company, "author", "a", "Developer", "Deprecated alias for --company")
+  _ = cmd.Flags().MarkDeprecated("author", "use --company instead")
+  cmd.Flags().StringVar(&webURL, "url", "", "WebApp URL (for webapp type / webLab external mode)")
+  cmd.Flags().StringVar(&webMode, "web-mode", "internal", "Web content mode: internal, external")
+  cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose (implied by --template)")
+  cmd.Flags().StringVar(&icon, "icon", "default", "External WebApp icon: default, site (favicon) or local")
+  cmd.Flags().StringVar(&iconFile, "icon-file", "", "Local icon image for --icon local (PNG, JPEG, WebP or ICO)")
+  cmd.Flags().StringVar(&authReturn, "auth-return-url", "", "External WebApp sign-in return link: deep link (myapp://auth/callback) or https app link the site redirects to after Custom Tab sign-in")
+  return cmd
+}
+
+func newBuildCmd(uc: *rootUsecase.BuildProjectUseCase, projRepo: *rootRepository.ProjectRepository): *rootCobra.Command {
+  var buildTarget = ""
+  var projectDir = ""
+  var guardian = false
+  var optimize = false
+  var parallel = false
+  var debug = false
+  var cmd = &rootCobra.Command{
+    Use:   "build",
+    Short: "Build APK or AAB (hardened distribution build by default; --debug for a debuggable build)",
+    Long: `Build the project in the current folder, or the one -p/--project
+points at from anywhere: tamk build -p MyApp. The keystore password
+is asked at a password prompt that shows one asterisk per character
+(or passed with --password). The build log shows only the clean
+stages; add -V/--verbose for tool names, versions and other detail.`,
+    Args: noArgs("To build another project folder, use -p/--project: 'tamk build -p MyApp'."),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var cwd, _ = rootOs.Getwd()
+      var ctx = cmd.Context()
+      // Flag values validate before the project lookup: a
+      // mistyped --target must say so, not "no project found".
+      var targets, targetErr = parseBuildTargets(buildTarget)
+      if (targetErr != null) {
+        return error(`invalid build target ${quote(buildTarget)}`, targetErr)
+      }
+      var projPath, projErr = resolveProjectDir(projectDir, cwd)
+      if (projErr != null) {
+        return projErr
+      }
+      var project, loadErr = projRepo.Load(ctx, projPath)
+      if (loadErr == null && project.Type == rootEntity.ProjectTypeConsole) {
+        return error("console projects do not produce an APK: run it with 'tamk run' instead of 'tamk build'")
+      }
+      // Tool preflight before the password prompt: missing
+      // tools are offered for install/download right here
+      // (interactive) or reported in one short block, never
+      // discovered mid-build.
+      var toolsErr = ensureToolsResolved(ctx, uc.MissingBuildTools(ctx, debug, targets), uc.DownloadMissingBuildTools, func(): []rootTools.MissingTool {
+          return uc.MissingBuildTools(ctx, debug, targets)
+        })
+      if (toolsErr != null) {
+        return toolsErr
+      }
+      var pwd = password
+      if (pwd == "") {
+        var askErr: error
+        pwd, askErr = askSecret("Keystore password:")
+        if (askErr != null) {
+          if (rootErrors.Is(askErr, errPromptCanceled)) {
+            return error("build canceled")
+          }
+          return error("keystore password required: enter it at the prompt, or pass --password")
+        }
+      }
+      var result, err = uc.FullBuild(ctx, rootUsecase.BuildInput{
+          ProjectPath: projPath,
+          Password:    pwd,
+          Targets:     targets,
+          Guardian:    guardian,
+          Optimize:    optimize,
+          Debug:       debug,
+          Parallel:    parallel,
+        })
+      if (err != null) {
+        return err
+      }
+      if (!result.Success) {
+        return error(`${result.ErrorMsg}`)
+      }
+      // FullBuild already confirms each artifact once, with a
+      // path relative to here; repeating it was duplicate noise.
+      return null
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder to build (folder name or path; default: current folder)")
+  cmd.Flags().StringVar(&buildTarget, "target", "apk", "Build target: apk, aab, or apk,aab")
+  cmd.Flags().BoolVar(&guardian, "guardian", false, "Enable Guardian security protection")
+  cmd.Flags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and protected")
+  cmd.Flags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
+  cmd.Flags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
+  return cmd
+}
+
+func parseBuildTargets(s: string): ([]rootEntity.BuildTarget, error) {
+  var parts = rootStrings.Split(s, ",")
+  var targets: []rootEntity.BuildTarget
+  var seen = map[string]bool{}
+  for (part of parts) {
+    var p = rootStrings.TrimSpace(part)
+    if (p == "" || seen[p]) {
+      continue
+    }
+    switch (p) {
+      case `${rootEntity.BuildTargetAPK}`: {
+        targets = append(targets, rootEntity.BuildTargetAPK)
+      }
+      case `${rootEntity.BuildTargetAAB}`: {
+        targets = append(targets, rootEntity.BuildTargetAAB)
+      }
+      default {
+        return null, error(`unknown target ${quote(p)} (valid: apk, aab)`)
+      }
+    }
+    seen[p] = true
+  }
+  if (len(targets) == 0) {
+    return null, error("no valid targets specified (use: apk, aab, or apk,aab)")
+  }
+  return targets, null
+}
+
+func newDevCmd(uc: *rootUsecase.DevModeUseCase, projRepo: *rootRepository.ProjectRepository, cfg: *rootConfig.Config): *rootCobra.Command {
+  var projectDir = ""
+  var noWS = false
+  var cmd = &rootCobra.Command{
+    Use:   "dev",
+    Short: "Start development mode with live preview",
+    Args:  noArgs(""),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var cwd, _ = rootOs.Getwd()
+      var ctx, cancel = rootSignal.NotifyContext(cmd.Context(), rootOs.Interrupt, rootSyscall.SIGTERM)
+      defer cancel()
+      var projPath, projErr = resolveProjectDir(projectDir, cwd)
+      if (projErr != null) {
+        return projErr
+      }
+      uc.SetNoWebSocket(noWS)
+      // Interactive session: ask the keystore password once
+      // at start so asset rebuilds never prompt (or fail)
+      // mid-session. Without a terminal there is no prompt;
+      // the dev session explains the preview-only mode.
+      if (stdinIsTerminal()) {
+        uc.SetPasswordPrompt(func(): string {
+            var pwd, _ = askSecret("Keystore password (once for this dev session, empty = preview only):")
+            return pwd
+          })
+      } else {
+        uc.SetPasswordPrompt(null)
+      }
+      var startErr = uc.Start(ctx, projPath, password)
+      if (startErr != null) {
+        return startErr
+      }
+      defer uc.Stop(ctx)
+      var done = ctx.Done()
+      _ = <-done
+      return null
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder to run dev mode for (folder name or path; default: current folder)")
+  cmd.Flags().BoolVar(&noWS, "no-ws", false, "Plain HTTP preview without the live-reload websocket (refresh by hand; no bridge is injected)")
+  return cmd
+}
+
+func newSetupCmd(uc: *rootUsecase.SetupEnvironmentUseCase): *rootCobra.Command {
+  return &rootCobra.Command{
+    Use:   "setup",
+    Short: "Download the build tools, prepare the Android platform, and create the debug signing key",
+    Long: `Download the pinned build tools tamk was tested with, prepare
+the Android platform jar that ships inside tamk, and create the
+debug signing key. Tools already on this device at a supported
+version are left alone; missing or outdated ones are provisioned
+so builds use the pinned copies.`,
+    Args: noArgs(""),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var ctx = cmd.Context()
+      // On an interactive Termux terminal, offer the pkg
+      // install for the native tools (and the JDK) before
+      // setup proper; the jars download inside Execute.
+      // Without a TTY, Execute still downloads the jars and
+      // reports the exact pkg command for the rest.
+      var toolsErr = ensureToolsResolved(ctx, uc.MissingSetupTools(ctx), uc.DownloadMissingSetupTools, func(): []rootTools.MissingTool {
+          return uc.MissingSetupTools(ctx)
+        })
+      if (toolsErr != null && stdinIsTerminal()) {
+        return toolsErr
+      }
+      return uc.Execute(ctx)
+    },
+  }
+}
+
+func newRunCmd(toolMgr: *rootTools.ToolManager): *rootCobra.Command {
+  var runUC = rootUsecase.NewRunUseCase(toolMgr)
+  return &rootCobra.Command{
+    Use:   "run [file]",
+    Short: "Execute Kotlin/Java snippet",
+    Long:  "Compile and run a Kotlin or Java file. If no file is specified, looks for Main.kt in src/",
+    Args:  maxArgs(1, "Run one file at a time: 'tamk run Main.kt'."),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var cwd, _ = rootOs.Getwd()
+      var fileName = ""
+      if (len(args) > 0) {
+        fileName = args[0]
+      }
+      var result, err = runUC.Execute(cmd.Context(), rootUsecase.RunInput{
+          ProjectPath: cwd,
+          FileName:    fileName,
+        })
+      if (err != null) {
+        return err
+      }
+      if (result.ExitCode != 0) {
+        return error(`process exited with code ${result.ExitCode}`)
+      }
+      return null
+    },
+  }
+}
+
+func newInstallCmd(projRepo: *rootRepository.ProjectRepository, cfg: *rootConfig.Config): *rootCobra.Command {
+  var installUC = rootUsecase.NewInstallUseCase(cfg)
+  var projectDir = ""
+  var device = ""
+  var methodName = ""
+  var viaADB = false
+  var cmd = &rootCobra.Command{
+    Use:   "install [port]",
+    Short: "Install the APK: QR page on the local network, or straight to a connected device",
+    Long: `Install the built APK of the project in the current folder, or the
+one -p/--project points at: tamk install -p MyApp.
+
+By default tamk serves a download page on the local network with a
+QR code (the lan method): scan it with the phone, no adb needed, on
+every system including Termux. The optional [port] chooses the page
+port (default 9090).
+
+With --adb, --device or an adb --method, the APK goes straight to a
+connected device instead: USB, an emulator, or Wi-Fi (wireless
+debugging, including to this same phone from Termux). --device
+takes a known-device id from 'tamk device --list', a serial, or a
+Wi-Fi host:port, which is connected first; the device's real state
+is verified before installing. Without --device, the remembered device from
+'tamk device --connect' is used, else the only ready one.
+
+  tamk install                          QR page (local network)
+  tamk install 8080                     QR page on port 8080
+  tamk install --adb                    remembered / only device
+  tamk install --device 1               known device 1 (ids: 'tamk device --list')
+  tamk install --device emulator-5554   that emulator
+  tamk install --device 192.168.0.10:37123   Wi-Fi device
+  tamk install --method usb             the USB device
+  tamk install --method local           Termux: open the page on this phone
+
+A method that does not exist on this system (for example usb in
+Termux, or local on a computer) says so and names the method to
+use instead. 'tamk device methods' shows the full matrix.`,
+    Args: installArgs,
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var cwd, _ = rootOs.Getwd()
+      var ctx, cancel = rootSignal.NotifyContext(cmd.Context(), rootOs.Interrupt, rootSyscall.SIGTERM)
+      defer cancel()
+      var method, methodErr = rootUsecase.ParseDeviceMethod(methodName)
+      if (methodErr != null) {
+        return methodErr
+      }
+      // Unsupported here fails first, before any project or
+      // port handling, with the recommended alternative.
+      var checkErr = installUC.Devices().CheckMethod(method, rootUsecase.PurposeInstall)
+      if (checkErr != null) {
+        return checkErr
+      }
+      var toDevice = viaADB || device != "" || method == rootUsecase.MethodUSB || method == rootUsecase.MethodWiFi || method == rootUsecase.MethodEmulator
+      if (toDevice && (method == rootUsecase.MethodLAN || method == rootUsecase.MethodLocal)) {
+        return error(`--method ${method} serves the install page and takes no --device/--adb; drop one side (for a connected device use --method usb, wifi or emulator)`)
+      }
+      if (toDevice && len(args) > 0) {
+        return error(`the [port] argument belongs to the QR page; installing to a device takes no port. Drop ${quote(args[0])}, or drop --device/--adb/--method to serve the page`)
+      }
+      var port = 9090
+      if (len(args) > 0) {
+        var parsed, parseErr = rootStrconv.Atoi(args[0])
+        if (parseErr != null || parsed < 1 || parsed > 65535) {
+          return error(`invalid port ${quote(args[0])}: the positional argument is the QR page port, a number between 1 and 65535 (e.g. 'tamk install 8080'). To install to a device instead, use 'tamk install --device <id>'`)
+        }
+        port = parsed
+      }
+      var projPath, projErr = resolveProjectDir(projectDir, cwd)
+      if (projErr != null) {
+        return projErr
+      }
+      if (toDevice) {
+        var serial, installErr = installUC.InstallOnDevice(ctx, projPath, device, method, cmd.OutOrStdout())
+        if (installErr != null) {
+          return installErr
+        }
+        println(cmd.OutOrStdout(), `Installed on ${serial}. See its logs with 'tamk logs'.`)
+        return null
+      }
+      if (method == rootUsecase.MethodLocal) {
+        println(cmd.OutOrStdout(), "Same-phone install: open the URL below in this phone's browser and install the download.")
+      }
+      var _, serveErr = installUC.Serve(ctx, projPath, port)
+      if (serveErr != null) {
+        return serveErr
+      }
+      var done = ctx.Done()
+      _ = <-done
+      return null
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder whose APK to install (folder name or path; default: current folder)")
+  cmd.Flags().StringVar(&device, "device", "", "Install straight to this device: a known-device id from 'tamk device --list', a serial, or a Wi-Fi host:port")
+  cmd.Flags().StringVar(&methodName, "method", "", "Install method: lan (QR page, default), usb, wifi, emulator, or local (Termux, same phone)")
+  cmd.Flags().BoolVar(&viaADB, "adb", false, "Install to the connected device (the remembered one, else the only ready one) instead of serving the QR page")
+  return cmd
+}
+
+func newUpdateCmd(uc: *rootUsecase.UpdateUseCase): *rootCobra.Command {
+  return &rootCobra.Command{
+    Use:   "update",
+    Short: "Check and install updates",
+    Args:  noArgs(""),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var _, err = runUpdateFlow(cmd.Context(), uc, func(): (string, error) {
+          var answer = ""
+          var _, scanErr = scanWord(cmd.InOrStdin(), &answer)
+          return answer, scanErr
+        })
+      return err
+    },
+  }
+}
+
+// runUpdateFlow is the one update flow, shared by `tamk update`
+// and the shell's update command: check, show what is available,
+// then install — automatically for a critical release, after a
+// prompt for every other level, patch and optional included. It
+// reports whether an install happened so the shell can tell the
+// user to restart into the new binary. prompt reads one answer;
+// each surface supplies its own input (command stdin, the shell
+// scanner) so buffered input is never split between two readers.
+func runUpdateFlow(ctx: rootContext.Context, uc: *rootUsecase.UpdateUseCase, prompt: func(): (string, error)): (bool, error) {
+  var info, err = uc.Check(ctx)
+  if (err != null) {
+    return false, err
+  }
+  if (info == null) {
+    rootLogger.Info("No updates available")
+    return false, null
+  }
+  uc.PrintUpdateInfo(info)
+  if (uc.ShouldAutoInstall(info)) {
+    rootLogger.Info("Auto-installing update...")
+    return true, uc.Install(ctx, info)
+  }
+  if (uc.ShouldPrompt(info)) {
+    print(rootOs.Stdout, "\nInstall update? [y/N] ")
+    var answer, _ = prompt()
+    if (rootStrings.EqualFold(answer, "y") || rootStrings.EqualFold(answer, "yes")) {
+      return true, uc.Install(ctx, info)
+    }
+    rootLogger.Info("Update skipped")
+  }
+  return false, null
+}
+
+func newVersionCmd(): *rootCobra.Command {
+  return &rootCobra.Command{
+    Use:   "version",
+    Short: "Show version information",
+    Args:  noArgs(""),
+    Run: func(cmd: *rootCobra.Command, args: []string) {
+      var cfg = rootConfig.New()
+      // Logo only on a terminal; piped version output stays
+      // plain and stable. Help deliberately carries no art:
+      // it is reference text, often piped or captured.
+      var out = cmd.OutOrStdout()
+      print(out, versionHeader(rootTerm.IsTerminal(int(rootOs.Stdout.Fd())), termWidth(), currentBannerStyle(), rootConfig.DisplayVersion()))
+      println(out, `T.A.M.K v${rootConfig.DisplayVersion()} (experimental)`)
+      println(out, "This is an experimental Gecko build, not the official tamk release.")
+      println(out, `Environment: ${cfg.Env}`)
+      println(out, `TAMK Home: ${cfg.TAMKHome}`)
+    },
+  }
+}
+
+func newLibsCmd(cfg: *rootConfig.Config): *rootCobra.Command {
+  var libMgr = rootUsecase.NewLibraryManager(cfg)
+  var cmd = &rootCobra.Command{
+    Use:   "libs",
+    Short: "Manage Android libraries",
+    Long:  "Download, install, and manage Android libraries (AndroidX, Jetpack, etc.)",
+    Args:  groupArgs,
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      return cmd.Help()
+    },
+  }
+  var listCmd = &rootCobra.Command{
+    Use:   "list",
+    Short: "List available libraries",
+    Args:  noArgs(""),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      return libMgr.ListLibraries()
+    },
+  }
+  var installCmd = &rootCobra.Command{
+    Use:   "install [artifact]",
+    Short: "Install a library",
+    Args:  exactArgs(1, "one library artifact, e.g. 'tamk libs install okhttp3'"),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      return libMgr.InstallLibrary(cmd.Context(), args[0])
+    },
+  }
+  var removeCmd = &rootCobra.Command{
+    Use:   "remove [artifact]",
+    Short: "Remove an installed library",
+    Args:  exactArgs(1, "one library artifact, e.g. 'tamk libs remove okhttp3'"),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      return libMgr.RemoveLibrary(args[0])
+    },
+  }
+  var cpCmd = &rootCobra.Command{
+    Use:   "classpath",
+    Short: "Show library classpath",
+    Args:  noArgs(""),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var cp, err = libMgr.GetClasspath()
+      if (err != null) {
+        return err
+      }
+      if (cp == "") {
+        println("No libraries installed")
+        return null
+      }
+      println(cp)
+      return null
+    },
+  }
+  var installedCmd = &rootCobra.Command{
+    Use:   "installed",
+    Short: "List installed libraries",
+    Args:  noArgs(""),
+    RunE: func(cmd: *rootCobra.Command, args: []string): error {
+      var libs = libMgr.GetInstalledLibraries()
+      if (len(libs) == 0) {
+        println("No libraries installed")
+        return null
+      }
+      println("Installed libraries:")
+      for (lib of libs) {
+        println(`  - ${lib}`)
+      }
+      return null
+    },
+  }
+  cmd.AddCommand(listCmd)
+  cmd.AddCommand(installCmd)
+  cmd.AddCommand(removeCmd)
+  cmd.AddCommand(cpCmd)
+  cmd.AddCommand(installedCmd)
+  return cmd
+}
+
+// scanWord reads one whitespace-separated answer from r.
+func scanWord(r: rootIo.Reader, answer: *string): (int, error) {
+  var line, err = rootBufio.NewReader(r).ReadString('\n')
+  var fields = rootStrings.Fields(line)
+  if (len(fields) > 0) {
+    *answer = fields[0]
+    return 1, null
+  }
+  return 0, err
+}
+
+export { NewRootCmd }

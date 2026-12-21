@@ -1,0 +1,350 @@
+package cli
+
+import shellBufio from "bufio"
+import shellContext from "context"
+import shellOs from "os"
+import shellSignal from "os/signal"
+import shellFilepath from "path/filepath"
+import shellStrings from "strings"
+import shellSyscall from "syscall"
+import shellCobra from "github.com/spf13/cobra"
+import shellConfig from "tamk/config"
+import shellRepository from "tamk/repository"
+import shellTools from "tamk/tools"
+import shellUsecase from "tamk/usecase"
+
+// ShellState is the interactive shell session: its scanner,
+// history, working directory and the same use cases the CLI
+// commands run, so delegating never drifts from the CLI.
+interface ShellState {
+  scanner: *shellBufio.Scanner
+  history: []string
+  cwd: string
+  cfg: *shellConfig.Config
+  createUC: *shellUsecase.CreateProjectUseCase
+  buildUC: *shellUsecase.BuildProjectUseCase
+  devUC: *shellUsecase.DevModeUseCase
+  setupUC: *shellUsecase.SetupEnvironmentUseCase
+  updateUC: *shellUsecase.UpdateUseCase
+  toolMgr: *shellTools.ToolManager
+  projRepo: *shellRepository.ProjectRepository
+}
+
+func newShellCmd(cfg: *shellConfig.Config, createUC: *shellUsecase.CreateProjectUseCase, buildUC: *shellUsecase.BuildProjectUseCase, devUC: *shellUsecase.DevModeUseCase, setupUC: *shellUsecase.SetupEnvironmentUseCase, updateUC: *shellUsecase.UpdateUseCase, toolMgr: *shellTools.ToolManager, projRepo: *shellRepository.ProjectRepository): *shellCobra.Command {
+  return &shellCobra.Command{
+    Use:   "shell",
+    Short: "Start interactive development shell",
+    Args:  noArgs(""),
+    Long: `Open an interactive shell with the same commands as the CLI
+(create, build, dev, install, logs, device, libs, templates,
+setup, update, run, version) plus cd, pwd, history and help.
+'help' lists them; 'help device-use' shows a command's full help,
+exactly like 'tamk help device-use'.`,
+    RunE: func(cmd: *shellCobra.Command, args: []string): error {
+      var s = &ShellState{
+        cwd:      getCwd(),
+        cfg:      cfg,
+        createUC: createUC,
+        buildUC:  buildUC,
+        devUC:    devUC,
+        setupUC:  setupUC,
+        updateUC: updateUC,
+        toolMgr:  toolMgr,
+        projRepo: projRepo,
+      }
+      return s.run()
+    },
+  }
+}
+
+func getCwd(): string {
+  var cwd, err = shellOs.Getwd()
+  if (err != null) {
+    return "."
+  }
+  return cwd
+}
+
+func (s: *ShellState) run(): error {
+  var scanner = shellBufio.NewScanner(shellOs.Stdin)
+  s.scanner = scanner
+  // Default scanner limit is 64K; long pasted commands must not
+  // kill the shell.
+  scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+  var style = currentBannerStyle()
+  println(renderBanner(termWidth(), []string{`Shell · v${shellConfig.DisplayVersion()} (experimental)`, "Type 'help' for commands"}, style))
+  println("")
+  for (true) {
+    print(shellOs.Stdout, `${paint(style, paintWordmark, "tamk")}> `)
+    if (!scanner.Scan()) {
+      break
+    }
+    var input = shellStrings.TrimSpace(scanner.Text())
+    if (input == "") {
+      continue
+    }
+    var recorded = maskSecrets(input)
+    if (len(s.history) == 0 || s.history[len(s.history)-1] != recorded) {
+      s.history = append(s.history, recorded)
+      if (len(s.history) > 500) {
+        s.history = s.history[len(s.history)-500:]
+      }
+    }
+    var err = s.exec(input)
+    if (err != null) {
+      println(shellOs.Stderr, paintError(style, err))
+    }
+    println("")
+  }
+  println(paint(style, paintRobot, "Goodbye!"))
+  return scanner.Err()
+}
+
+// shellCommands is every word the shell accepts, for help and
+// for "did you mean" suggestions. The CLI commands in it run
+// the very same command as outside the shell (delegate), so
+// flags, validation and error wording can never drift between
+// the two surfaces.
+var shellCommands = []string{"help", "create", "templates", "build", "dev", "run", "install", "logs", deviceCommandName, "libs", "setup", "update", "version", "cd", "pwd", "history", "exit", "quit"}
+
+func (s: *ShellState) exec(input: string): error {
+  var parts = shellStrings.Fields(input)
+  if (len(parts) == 0) {
+    return null
+  }
+  var cmd = parts[0]
+  var args = parts[1:]
+  switch (cmd) {
+    case "help": {
+      if (len(args) == 0) {
+        return s.showHelp()
+      }
+      // help <topic>, hyphen or space form, is the CLI help.
+      var root = NewRootCmd()
+      root.SetOut(shellOs.Stdout)
+      root.SetErr(shellOs.Stderr)
+      root.SetArgs(append([]string{"help"}, args...))
+      return executeCommand(shellContext.Background(), root)
+    }
+    case "exit", "quit": {
+      if (len(args) > 0) {
+        return error(`'${cmd}' takes no arguments, but got ${quoteArgs(args)}`)
+      }
+      println(paint(currentBannerStyle(), paintRobot, "Goodbye!"))
+      shellOs.Exit(0)
+      return null
+    }
+    case "history": {
+      if (len(args) > 0) {
+        return error(`'history' takes no arguments, but got ${quoteArgs(args)}`)
+      }
+      return s.showHistory()
+    }
+    case "pwd": {
+      if (len(args) > 0) {
+        return error(`'pwd' takes no arguments, but got ${quoteArgs(args)}`)
+      }
+      println(s.cwd)
+      return null
+    }
+    case "cd": {
+      return s.changeDir(args)
+    }
+    case "version": {
+      if (len(args) > 0) {
+        return s.delegate(newVersionCmd(), args)
+      }
+      return s.showVersion()
+    }
+    case "create": {
+      return s.delegate(newCreateCmd(s.createUC), args)
+    }
+    case "templates": {
+      return s.delegate(newTemplatesCmd(), args)
+    }
+    case "build": {
+      return s.delegate(newBuildCmd(s.buildUC, s.projRepo), args)
+    }
+    case "dev": {
+      return s.delegate(newDevCmd(s.devUC, s.projRepo, s.cfg), args)
+    }
+    case "setup": {
+      return s.delegate(newSetupCmd(s.setupUC), args)
+    }
+    case "update": {
+      if (len(args) > 0) {
+        return error(`'update' takes no arguments, but got ${quoteArgs(args)}`)
+      }
+      return s.doUpdate()
+    }
+    case "run": {
+      return s.delegate(newRunCmd(s.toolMgr), args)
+    }
+    case "install": {
+      return s.delegate(newInstallCmd(s.projRepo, s.cfg), args)
+    }
+    case "logs": {
+      return s.delegate(newLogsCmd(s.projRepo, s.cfg), args)
+    }
+    case deviceCommandName: {
+      return s.delegate(newDeviceCmd(s.cfg), args)
+    }
+    case "libs": {
+      return s.delegate(newLibsCmd(s.cfg), args)
+    }
+    default {
+      var msg = `unknown command ${quote(cmd)}.`
+      var near = closestName(cmd, shellCommands)
+      if (near != "") {
+        msg += `
+  Did you mean '${near}'?`
+      }
+      msg += "\n  Type 'help' for the available commands."
+      return error(`${msg}`)
+    }
+  }
+}
+
+// delegate runs one CLI command inside the shell, with the same
+// flags, validation and human error format as outside. Ctrl+C
+// cancels the command and returns to the shell instead of
+// killing it; the shell's working directory is the process
+// directory, so -p/--project and relative paths mean the same
+// as in the CLI.
+func (s: *ShellState) delegate(cmd: *shellCobra.Command, args: []string): error {
+  var ctx, cancel = shellSignal.NotifyContext(shellContext.Background(), shellOs.Interrupt, shellSyscall.SIGTERM)
+  defer cancel()
+  cmd.SetArgs(args)
+  cmd.SetOut(shellOs.Stdout)
+  cmd.SetErr(shellOs.Stderr)
+  return executeCommand(ctx, cmd)
+}
+
+// ShellEntry is one row of the shell help list.
+interface ShellEntry {
+  cmd: string
+  desc: string
+}
+
+func (s: *ShellState) showHelp(): error {
+  var style = currentBannerStyle()
+  println("")
+  println(paint(style, paintWordmark, "Available commands:"))
+  println("")
+  var entries = []ShellEntry{
+    ShellEntry{cmd: "help [topic]", desc: "This list, or a command's full help: 'help device-use'"},
+    ShellEntry{cmd: "create [--template <name>]", desc: "Create a project (wizard with no flags)"},
+    ShellEntry{cmd: "templates", desc: "List the named templates (simple, counter, webLab)"},
+    ShellEntry{cmd: "build [-p <project>]", desc: "Build APK/AAB (--target, --debug, --guardian, --parallel)"},
+    ShellEntry{cmd: "dev [-p <project>] [--no-ws]", desc: "Development mode with live preview"},
+    ShellEntry{cmd: "run [file]", desc: "Execute a Kotlin/Java file"},
+    ShellEntry{cmd: "install [port] [--device <id>]", desc: "Install the APK: QR page, or straight to a device"},
+    ShellEntry{cmd: "logs [--device <id>] [--all]", desc: "The installed app's logs (Ctrl+C stops following)"},
+    ShellEntry{cmd: "device [--list|--connect|--remove <id>]", desc: "Status, known devices, guided Wi-Fi connect, remove"},
+    ShellEntry{cmd: "device pair|disconnect|use|methods", desc: "Pairing, disconnect, remembered default, method matrix"},
+    ShellEntry{cmd: "libs [list|install|remove|installed|classpath]", desc: "Manage Android libraries"},
+    ShellEntry{cmd: "setup", desc: "Download build tools and create the debug signing key"},
+    ShellEntry{cmd: "update", desc: "Check for and install updates"},
+    ShellEntry{cmd: "version", desc: "Version, environment and working directory"},
+    ShellEntry{cmd: "cd <dir>", desc: "Change working directory"},
+    ShellEntry{cmd: "pwd", desc: "Show current working directory"},
+    ShellEntry{cmd: "history", desc: "Show command history (passwords masked)"},
+    ShellEntry{cmd: "exit / quit", desc: "Exit the shell"},
+  }
+  for (e of entries) {
+    println(`  ${paint(style, paintWordmark, padRight(e.cmd, 42))} ${e.desc}`)
+  }
+  println("")
+  println("Every command accepts the same flags as in the CLI; '<command> --help' shows them.")
+  return null
+}
+
+func (s: *ShellState) showHistory(): error {
+  if (len(s.history) == 0) {
+    println(paint(currentBannerStyle(), paintCaption, "(no commands yet)"))
+    return null
+  }
+  for (i, h of s.history) {
+    println(`  ${paint(currentBannerStyle(), paintCaption, padLeftNumber(i+1, 3))}  ${h}`)
+  }
+  return null
+}
+
+func padLeftNumber(n: int, width: int): string {
+  var s = `${n}`
+  if (len(s) >= width) {
+    return s
+  }
+  return shellStrings.Repeat(" ", width-len(s)) + s
+}
+
+func (s: *ShellState) changeDir(args: []string): error {
+  if (len(args) > 1) {
+    return error(`'cd' takes one directory, but got ${quoteArgs(args)}`)
+  }
+  var target = "."
+  if (len(args) > 0) {
+    target = args[0]
+  }
+  var newDir = target
+  if (!shellFilepath.IsAbs(target)) {
+    newDir = shellFilepath.Join(s.cwd, target)
+  }
+  var info, statErr = shellOs.Stat(newDir)
+  if (statErr != null) {
+    return error(`cannot access ${target}`, statErr)
+  }
+  if (!info.IsDir()) {
+    return error(`${target} is not a directory`)
+  }
+  var chdirErr = shellOs.Chdir(newDir)
+  if (chdirErr != null) {
+    return error("failed to change directory", chdirErr)
+  }
+  s.cwd = newDir
+  println(paint(currentBannerStyle(), paintCaption, "changed to "+s.cwd))
+  return null
+}
+
+func (s: *ShellState) showVersion(): error {
+  println(`T.A.M.K ${paint(currentBannerStyle(), paintWordmark, "v"+shellConfig.DisplayVersion())} (experimental)`)
+  println(`Environment: ${s.cfg.Env}`)
+  println(`TAMK Home: ${s.cfg.TAMKHome}`)
+  println(`Working dir: ${s.cwd}`)
+  return null
+}
+
+func (s: *ShellState) doUpdate(): error {
+  var ctx, cancel = shellSignal.NotifyContext(shellContext.Background(), shellOs.Interrupt, shellSyscall.SIGTERM)
+  defer cancel()
+  // The same flow as `tamk update`: prompt and install, patch
+  // and optional included, reading the answer through the
+  // shell's own scanner so buffered input is not split between
+  // readers.
+  var installed, err = runUpdateFlow(ctx, s.updateUC, func(): (string, error) {
+      if (s.scanner != null && s.scanner.Scan()) {
+        return shellStrings.TrimSpace(s.scanner.Text()), null
+      }
+      return "", error("no answer")
+    })
+  if (err != null) {
+    return err
+  }
+  if (installed) {
+    println(paint(currentBannerStyle(), paintRobot, "Update installed. Restart the shell to run the new version."))
+  }
+  return null
+}
+
+func maskSecrets(input: string): string {
+  var parts = shellStrings.Fields(input)
+  for (i, part of parts) {
+    if ((part == "-p" || part == "--password") && i+1 < len(parts)) {
+      parts[i+1] = "********"
+    }
+    if (shellStrings.HasPrefix(part, "--password=")) {
+      parts[i] = "--password=********"
+    }
+  }
+  return shellStrings.Join(parts, " ")
+}

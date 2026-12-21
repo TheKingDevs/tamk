@@ -1,0 +1,206 @@
+package cli
+
+import bannerOs from "os"
+import bannerStrings from "strings"
+import bannerUtf8 from "unicode/utf8"
+import bannerAssets from "tamk/assets"
+import bannerLogger from "tamk/logger"
+
+// bannerStyle is the color depth the banner may use. The art
+// itself is plain text (the embedded logo); color is applied
+// here, per region, so the layout is byte-identical with and
+// without color.
+type bannerStyle int
+
+const styleNone: bannerStyle = 0
+
+const styleBasic: bannerStyle = 1
+
+const style256: bannerStyle = 2
+
+const styleTrueColor: bannerStyle = 3
+
+// Palette: Android green for the robot, sky blue for the
+// wordmark, muted gray for captions. Sky and gray stay readable
+// on light and dark terminal themes; the green is the mascot's
+// brand color.
+func bannerPalette(style: bannerStyle): [3]string {
+  switch (style) {
+    case styleBasic: {
+      return [3]string{bannerLogger.AnsiGreen, bannerLogger.AnsiCyan + bannerLogger.AnsiBold, bannerLogger.AnsiGray}
+    }
+    case style256: {
+      return [3]string{"\033[38;5;42m", "\033[1;38;5;39m", "\033[38;5;245m"}
+    }
+    case styleTrueColor: {
+      return [3]string{"\033[38;2;61;220;132m", "\033[1;38;2;56;189;248m", "\033[38;2;139;148;158m"}
+    }
+    default {
+      return [3]string{"", "", ""}
+    }
+  }
+}
+
+const paintRobot = 0
+
+const paintWordmark = 1
+
+const paintCaption = 2
+
+// currentBannerStyle resolves the style for this process: no
+// color at all unless the logger allows it, then the deepest
+// palette the terminal advertises.
+func currentBannerStyle(): bannerStyle {
+  return bannerStyleFor(bannerLogger.ColorEnabled(), bannerOs.Getenv)
+}
+
+func bannerStyleFor(colorEnabled: bool, getenv: func(key: string): string): bannerStyle {
+  if (!colorEnabled) {
+    return styleNone
+  }
+  switch (getenv("COLORTERM")) {
+    case "truecolor", "24bit": {
+      return styleTrueColor
+    }
+  }
+  if (bannerStrings.Contains(getenv("TERM"), "256color")) {
+    return style256
+  }
+  return styleBasic
+}
+
+// paint wraps text in a palette color, or returns it untouched
+// when color is off. Used by the banner and the shell's own
+// chrome so no escape code reaches a pipe or log.
+func paint(style: bannerStyle, region: int, text: string): string {
+  if (style == styleNone || text == "") {
+    return text
+  }
+  return bannerPalette(style)[region] + text + bannerLogger.AnsiReset
+}
+
+// renderBanner renders the logo for a terminal of the given
+// width: the full art when it fits, the compact art on narrow
+// terminals (a phone in portrait), and a plain text wordmark
+// below that, so the robot is never truncated or wrapped
+// mid-drawing. Captions sit right of the robot when they fit
+// there and move below the art when they do not. The result is
+// centered as a block with one uniform left pad, preserving
+// alignment.
+func renderBanner(width: int, captions: []string, style: bannerStyle): string {
+  var full, compact, err = bannerAssets.Logo()
+  if (err != null) {
+    return renderTextBanner(captions, style)
+  }
+  var variant = full
+  if (width < full.Width) {
+    variant = compact
+  }
+  if (width < variant.Width) {
+    return renderTextBanner(captions, style)
+  }
+  // Captions align with the wordmark column, derived from the
+  // art itself (robot + gap), so variants may use different gaps.
+  var captionCol = variant.RobotWidth + 3
+  for (line of variant.Lines) {
+    var runes = []rune(line)
+    if (len(runes) <= variant.RobotWidth) {
+      continue
+    }
+    for (col = variant.RobotWidth; col < len(runes); col++) {
+      if (runes[col] != ' ') {
+        captionCol = col
+        break
+      }
+    }
+    break
+  }
+  var beside = true
+  for (caption of captions) {
+    if (captionCol+bannerUtf8.RuneCountInString(caption) > width) {
+      beside = false
+    }
+  }
+  var lines = make([]string, len(variant.Lines))
+  for (i, line of variant.Lines) {
+    lines[i] = colorizeArtLine(line, variant.RobotWidth, style)
+  }
+  if (beside) {
+    for (i, caption of captions) {
+      var row = variant.CaptionRow + i
+      while (row >= len(lines)) {
+        lines = append(lines, "")
+      }
+      var plain = stripANSI(lines[row])
+      var pad = captionCol - bannerUtf8.RuneCountInString(plain)
+      if (pad < 1) {
+        pad = 1
+      }
+      lines[row] += bannerStrings.Repeat(" ", pad) + paint(style, paintCaption, caption)
+    }
+  } else {
+    for (caption of captions) {
+      lines = append(lines, paint(style, paintCaption, caption))
+    }
+  }
+  var pad = (width - variant.Width) / 2
+  if (pad < 0) {
+    pad = 0
+  }
+  var indent = bannerStrings.Repeat(" ", pad)
+  for (i in lines) {
+    if (lines[i] != "") {
+      lines[i] = indent + lines[i]
+    }
+  }
+  return bannerStrings.Join(lines, "\n")
+}
+
+// colorizeArtLine paints the robot columns green and the
+// wordmark columns sky blue. Splitting by rune keeps block
+// characters (three bytes each) aligned; trailing spaces are
+// dropped so no color code wraps blank cells.
+func colorizeArtLine(line: string, robotWidth: int, style: bannerStyle): string {
+  if (style == styleNone) {
+    return line
+  }
+  var runes = []rune(line)
+  if (len(runes) <= robotWidth) {
+    return paint(style, paintRobot, bannerStrings.TrimRight(line, " "))
+  }
+  var robot = bannerStrings.TrimRight(string(runes[:robotWidth]), " ")
+  var rest = string(runes[robotWidth:])
+  var gap = len(rest) - len(bannerStrings.TrimLeft(rest, " "))
+  return paint(style, paintRobot, robot) + bannerStrings.Repeat(" ", robotWidth-bannerUtf8.RuneCountInString(robot)+gap) + paint(style, paintWordmark, bannerStrings.TrimRight(rest[gap:], " "))
+}
+
+// renderTextBanner is the fallback for terminals too narrow for
+// even the compact art: a clean wordmark with the captions under
+// it, wrapping as ordinary text instead of breaking the drawing.
+func renderTextBanner(captions: []string, style: bannerStyle): string {
+  var lines = []string{paint(style, paintWordmark, "TAMK")}
+  for (caption of captions) {
+    lines = append(lines, paint(style, paintCaption, caption))
+  }
+  return bannerStrings.Join(lines, "\n")
+}
+
+// paintError renders a shell error in the same format as the
+// CLI's own error line ([ERROR] ...), red when color is allowed
+// and plain otherwise. No date, no second format to learn.
+func paintError(style: bannerStyle, err: error): string {
+  if (style == styleNone) {
+    return "[ERROR] " + err.Error()
+  }
+  return bannerLogger.AnsiRed + "[ERROR]" + bannerLogger.AnsiReset + " " + err.Error()
+}
+
+// versionHeader is the logo shown above `tamk version` details.
+// It appears only on a real terminal: piped or redirected version
+// output keeps its stable plain-text shape for scripts.
+func versionHeader(isTerminal: bool, width: int, style: bannerStyle, version: string): string {
+  if (!isTerminal) {
+    return ""
+  }
+  return renderBanner(width, []string{"Termux APK Manager Kit", "v" + version}, style) + "\n\n"
+}

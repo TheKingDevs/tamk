@@ -5,6 +5,14 @@
     "https://github.com/TheKingDevs/gecko"
   ],
   "dependencies": {
+    "github.com/cpuguy83/go-md2man/v2": {
+      "version": "v2.0.6",
+      "sum": "h1:XJtiaUW6dEEqVuZiMTn1ldk455QWwEIsMIJlo5vtkx0=",
+      "manifestSum": "h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=",
+      "indirect": true,
+      "path": ".gecko/packages/github.com_cpuguy83_go-md2man_v2-7fd9758c@v2.0.6",
+      "time": "2024-12-16T17:50:50Z"
+    },
     "github.com/fsnotify/fsnotify": {
       "version": "v1.10.1",
       "sum": "h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=",
@@ -27,12 +35,42 @@
       "path": ".gecko/packages/github.com_gorilla_websocket-397b20ce@v1.5.3",
       "time": "2024-06-14T03:18:03Z"
     },
+    "github.com/inconshreveable/mousetrap": {
+      "version": "v1.1.0",
+      "sum": "h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=",
+      "manifestSum": "h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=",
+      "indirect": true,
+      "path": ".gecko/packages/github.com_inconshreveable_mousetrap-bbea12fa@v1.1.0",
+      "time": "2022-11-27T22:01:53Z"
+    },
+    "github.com/russross/blackfriday/v2": {
+      "version": "v2.1.0",
+      "sum": "h1:JIOH55/0cWyOuilr9/qlrm0BSXldqnqwMsf35Ld67mk=",
+      "manifestSum": "h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=",
+      "indirect": true,
+      "path": ".gecko/packages/github.com_russross_blackfriday_v2-c8d3a9f0@v2.1.0",
+      "time": "2020-10-27T03:47:54Z"
+    },
     "github.com/skip2/go-qrcode": {
       "version": "v0.0.0-20200617195104-da1b6568686e",
       "sum": "h1:MRM5ITcdelLK2j1vwZ3Je0FKVCfqOLp5zO6trqMLYs0=",
       "manifestSum": "h1:XV66xRDqSt+GTGFMVlhk3ULuV0y9ZmzeVGR4mloJI3M=",
       "path": ".gecko/packages/github.com_skip2_go-qrcode-b5372812@v0.0.0-20200617195104-da1b6568686e",
       "time": "2020-06-17T19:51:04Z"
+    },
+    "github.com/spf13/cobra": {
+      "version": "v1.10.2",
+      "sum": "h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=",
+      "manifestSum": "h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=",
+      "path": ".gecko/packages/github.com_spf13_cobra-c1f8de6e@v1.10.2",
+      "time": "2025-12-03T23:51:15Z"
+    },
+    "github.com/spf13/pflag": {
+      "version": "v1.1.0",
+      "sum": "h1:6W6MbVUrnMb8PEhjkqwsVLY7ryuzRfFHF4mQd7L94ag=",
+      "manifestSum": "h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An2Bg=",
+      "path": ".gecko/packages/github.com_spf13_pflag-9df87275@v1.1.0",
+      "time": "2026-10-29T22:26:56Z"
     },
     "github.com/yuin/goldmark": {
       "version": "v1.4.13",
@@ -41,6 +79,14 @@
       "indirect": true,
       "path": ".gecko/packages/github.com_yuin_goldmark-b218bd9c@v1.4.13",
       "time": "2022-07-09T07:22:17Z"
+    },
+    "go.yaml.in/yaml/v3": {
+      "version": "v3.0.4",
+      "sum": "h1:tfq32ie2Jv2UxXFdLJdh3jXuOzWiL1fo0bu/FbuKpbc=",
+      "manifestSum": "h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=",
+      "indirect": true,
+      "path": ".gecko/packages/go.yaml.in_yaml_v3-eb1524b7@v3.0.4",
+      "time": "2025-06-29T14:09:51Z"
     },
     "golang.org/x/crypto": {
       "version": "v0.59.0",
@@ -119,6 +165,14 @@
       "indirect": true,
       "path": ".gecko/packages/golang.org_x_tools-11931d27@v0.53.0",
       "time": "2026-11-17T19:04:59Z"
+    },
+    "gopkg.in/check.v1": {
+      "version": "v0.0.0-20161208181325-20d25e280405",
+      "sum": "h1:yhCVgyC4o1eVCa2tZl7eS0r+SDo693bJlVdllGtEeKM=",
+      "manifestSum": "h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=",
+      "indirect": true,
+      "path": ".gecko/packages/gopkg.in_check.v1-0c4c735c@v0.0.0-20161208181325-20d25e280405",
+      "time": "2016-12-08T18:13:25Z"
     }
   }
 }

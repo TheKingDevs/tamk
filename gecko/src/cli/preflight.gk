@@ -1,0 +1,376 @@
+package cli
+
+import preflightContext from "context"
+import preflightErrors from "errors"
+import preflightOs from "os"
+import preflightExec from "os/exec"
+import preflightFilepath from "path/filepath"
+import preflightStrings from "strings"
+import preflightTerm from "golang.org/x/term"
+import preflightConfig from "tamk/config"
+import preflightLogger from "tamk/logger"
+import preflightProgress from "tamk/progress"
+import preflightTools from "tamk/tools"
+import preflightUsecase from "tamk/usecase"
+
+// Seams for tests: the install offer only exists on a real
+// Termux terminal, so tests substitute the TTY check and put a
+// fake pkg on the PATH instead of installing anything.
+var stdinIsTerminal = func(): bool {
+  return preflightTerm.IsTerminal(int(preflightOs.Stdin.Fd())) && preflightTerm.IsTerminal(int(preflightOs.Stdout.Fd()))
+}
+
+// runTermuxPkgInstall runs the package manager with a fixed
+// argv (no shell; package names come from the tools catalog,
+// never from user input). Its output goes to logPath, never to
+// the terminal: the caller shows a loading spinner instead of
+// the package manager's raw history, and the log stays on disk
+// so a failure can show its tail and point at the full record.
+// Stdin is the null device — with -y the install needs no
+// answers, and an unexpected prompt fails fast into the log
+// instead of hanging behind the spinner.
+var runTermuxPkgInstall = func(ctx: preflightContext.Context, logPath: string, packages: []string): error {
+  var logFile, err = preflightOs.OpenFile(logPath, preflightOs.O_CREATE|preflightOs.O_WRONLY|preflightOs.O_TRUNC, 0o600)
+  if (err != null) {
+    return err
+  }
+  defer logFile.Close()
+  var argv = append([]string{"install", "-y"}, packages...)
+  var cmd = preflightExec.CommandContext(ctx, "pkg", argv...)
+  cmd.Stdout = logFile
+  cmd.Stderr = logFile
+  return cmd.Run()
+}
+
+// InstallOffer is everything the missing-dependency block needs
+// to present one installable requirement. The presentation is
+// shared so any future offer (another package, another
+// platform) gets the same breathing room, wrapping and loading
+// behavior instead of a new ad-hoc print.
+interface InstallOffer {
+  title: string
+  explanation: string
+  command: string
+  question: string
+  loading: string
+}
+
+// renderInstallOffer prints the offer block: blank line before
+// and after, a warning title, the explanation word-wrapped to
+// the real terminal width (never breaking a word in the
+// middle), and the exact command on its own highlighted line.
+// The question itself is asked by the caller right after, so
+// the block and the prompt read as one unit with air around
+// them instead of glued to the previous wizard answers.
+func renderInstallOffer(offer: InstallOffer, width: int): string {
+  if (width <= 0) {
+    width = termWidth()
+  }
+  // Prose stays in a readable column even on wide terminals;
+  // the command line may use the full width.
+  var textWidth = width - 5
+  if (textWidth > 64) {
+    textWidth = 64
+  }
+  if (textWidth < 24) {
+    textWidth = 24
+  }
+  var b: preflightStrings.Builder
+  b.WriteString("\n")
+  b.WriteString("  " + tint(preflightLogger.AnsiYellow+preflightLogger.AnsiBold, "⚠  "+offer.title) + "\n\n")
+  for (line of preflightProgress.WrapText(offer.explanation, textWidth)) {
+    b.WriteString("     " + tint(preflightLogger.AnsiGray, line) + "\n")
+  }
+  b.WriteString("\n")
+  b.WriteString("     " + tint(preflightLogger.AnsiGray, "Install command:") + "\n")
+  b.WriteString("       " + tint(preflightLogger.AnsiCyan+preflightLogger.AnsiBold, offer.command) + "\n\n")
+  return b.String()
+}
+
+// logTail returns the last n non-empty lines of a captured
+// install log, for showing the relevant end of a failure
+// without dumping the whole history. Missing or unreadable logs
+// yield no lines.
+func logTail(logPath: string, n: int): []string {
+  var data, err = preflightOs.ReadFile(logPath)
+  if (err != null) {
+    return null
+  }
+  var lines: []string
+  for (line0 of preflightStrings.Split(string(data), "\n")) {
+    var line = line0
+    // Package managers emit carriage-return progress rewrites;
+    // keep only the final state of each line.
+    var i = preflightStrings.LastIndex(line, "\r")
+    if (i >= 0) {
+      line = line[i+1:]
+    }
+    if (preflightStrings.TrimSpace(line) != "") {
+      lines = append(lines, preflightStrings.TrimRight(line, " \t"))
+    }
+  }
+  if (len(lines) > n) {
+    lines = lines[len(lines)-n:]
+  }
+  return lines
+}
+
+// installLogPath resolves where the captured package-manager
+// output lives: the tamk temp root (Termux-safe), never a bare
+// /tmp.
+func installLogPath(): string {
+  return installLogPathFor(preflightTools.TermuxJDKPackage)
+}
+
+func installLogPathFor(name: string): string {
+  var dir, err = preflightConfig.TempDir()
+  if (err != null) {
+    dir = preflightConfig.HomeDir()
+  }
+  return preflightFilepath.Join(dir, "tamk-install-"+name+".log")
+}
+
+// installTermuxPackages installs packages behind the loading
+// spinner with the package manager output captured to a log. On
+// failure it prints the log tail and where the full log lives,
+// and returns the raw install error; the caller adds its own
+// context (what was not created/built) and guidance.
+func installTermuxPackages(ctx: preflightContext.Context, packages: []string, loading: string, logName: string): error {
+  println("")
+  var logPath = installLogPathFor(logName)
+  var spinner = preflightProgress.Start(preflightOs.Stdout, loading, preflightProgress.WithIndent("  "))
+  var installErr = runTermuxPkgInstall(ctx, logPath, packages)
+  if (installErr == null) {
+    spinner.DoneMsg(loading + " — done")
+    println("")
+    return null
+  }
+  if (preflightErrors.Is(ctx.Err(), preflightContext.Canceled) || preflightErrors.Is(installErr, preflightContext.Canceled)) {
+    spinner.Stop()
+    println("  Installation interrupted.")
+    println("  If pkg was stopped mid-configuration, finish it first: dpkg --configure -a")
+    println("")
+    return installErr
+  }
+  spinner.FailMsg(loading + " failed")
+  var tail = logTail(logPath, 8)
+  if (len(tail) > 0) {
+    println("")
+    for (line of tail) {
+      println("    " + line)
+    }
+  }
+  println("")
+  println("  Full install log: " + logPath)
+  println("")
+  return installErr
+}
+
+// ensureKeytool is the wizard/CLI keystore preflight. It runs as
+// soon as the project type is known to need a keystore — before
+// the framework questions and before the password prompt — so a
+// missing JDK fails in seconds with the exact install command
+// instead of after the whole wizard.
+//
+// On an interactive Termux terminal it offers to install the
+// JDK package right there, with explicit consent, behind a
+// loading spinner (the package manager's output is captured to
+// a log, not dumped on the terminal). Everywhere else (no TTY,
+// not Termux, flags instead of the wizard) it never installs
+// anything: it only reports how.
+func ensureKeytool(ctx: preflightContext.Context, uc: *preflightUsecase.CreateProjectUseCase, interactive: bool): error {
+  var _, preflightErr = uc.PreflightKeystore()
+  if (preflightErr == null) {
+    return null
+  }
+  if (!interactive || !preflightConfig.IsTermuxEnv() || !stdinIsTerminal()) {
+    return preflightErr
+  }
+  var offer = InstallOffer{
+    title:       "JDK 21 not found",
+    explanation: "Android and WebApp projects need a JDK 21 to create " + "the signing key for your app.",
+    command:     "pkg install -y " + preflightTools.TermuxJDKPackage,
+    question:    "Install it now?",
+    loading:     "Installing JDK 21",
+  }
+  print(preflightOs.Stdout, renderInstallOffer(offer, termWidth()))
+  var _, lookErr = preflightExec.LookPath("pkg")
+  if (lookErr != null) {
+    var _, resolveErr = uc.PreflightKeystore()
+    return resolveErr
+  }
+  var answer = askOrDefault(offer.question, "y/N")
+  switch (preflightStrings.ToLower(preflightStrings.TrimSpace(answer))) {
+    case "y", "yes", "s", "sim": {
+    }
+    default {
+      var _, resolveErr = uc.PreflightKeystore()
+      return error("the signing key cannot be created without a JDK 21; no project was created", resolveErr)
+    }
+  }
+  var installErr = installTermuxPackages(ctx, []string{preflightTools.TermuxJDKPackage}, offer.loading, preflightTools.TermuxJDKPackage)
+  if (installErr != null) {
+    if (preflightErrors.Is(ctx.Err(), preflightContext.Canceled) || preflightErrors.Is(installErr, preflightContext.Canceled)) {
+      println("  Run the wizard again, or install by hand: " + offer.command)
+      println("")
+      return error(`installing ${preflightTools.TermuxJDKPackage} was interrupted; no project was created`)
+    }
+    println("  You can also install by hand: " + offer.command)
+    println("")
+    var _, resolveErr = uc.PreflightKeystore()
+    return error(`installing ${preflightTools.TermuxJDKPackage} failed (${installErr}); no project was created`, resolveErr)
+  }
+  var _, afterErr = uc.PreflightKeystore()
+  if (afterErr != null) {
+    println("  JDK 21 was installed, but tamk still cannot find it")
+    println("  Full install log: " + installLogPath())
+    println("")
+    return error("JDK 21 was installed but tamk still cannot find it; no project was created", afterErr)
+  }
+  println("  ✓ JDK 21 ready")
+  println("")
+  return null
+}
+
+// renderMissingToolsBlock prints the one missing-tools block:
+// the names once, how each group is obtained, and the exact pkg
+// command when Termux packages are involved. It replaces the
+// old per-tool error list, which repeated a giant tools-dir
+// path for every tool and broke words mid-line on a phone
+// terminal.
+func renderMissingToolsBlock(missing: []preflightTools.MissingTool, width: int): string {
+  if (width <= 0) {
+    width = termWidth()
+  }
+  var textWidth = width - 5
+  if (textWidth > 64) {
+    textWidth = 64
+  }
+  if (textWidth < 24) {
+    textWidth = 24
+  }
+  var packages: []string
+  if (preflightConfig.IsTermuxEnv()) {
+    packages = preflightTools.TermuxPackages(missing)
+  }
+  var downloads = preflightTools.DownloadableNames(missing)
+  var b: preflightStrings.Builder
+  b.WriteString("\n")
+  b.WriteString("  " + tint(preflightLogger.AnsiYellow+preflightLogger.AnsiBold, "⚠  Build tools missing") + "\n\n")
+  writeWrappedGray(&b, preflightStrings.Join(preflightTools.Names(missing), ", "), textWidth)
+  b.WriteString("\n")
+  switch () {
+    case len(packages) > 0 && len(downloads) > 0: {
+      writeWrappedGray(&b, "Some come from Termux packages and the rest tamk "+"downloads for you, in the versions it was tested with.", textWidth)
+    }
+    case len(packages) > 0: {
+      writeWrappedGray(&b, "These come from Termux packages.", textWidth)
+    }
+    default {
+      writeWrappedGray(&b, "tamk can download them for you, in the versions it was tested with.", textWidth)
+    }
+  }
+  if (len(packages) > 0) {
+    b.WriteString("\n")
+    b.WriteString("     " + tint(preflightLogger.AnsiGray, "Install command:") + "\n")
+    b.WriteString("       " + tint(preflightLogger.AnsiCyan+preflightLogger.AnsiBold, "pkg install -y "+preflightStrings.Join(packages, " ")) + "\n")
+  }
+  if (len(downloads) > 0) {
+    b.WriteString("\n")
+    b.WriteString("     " + tint(preflightLogger.AnsiGray, "Download:") + "\n")
+    for (line of preflightProgress.WrapText(preflightStrings.Join(downloads, ", "), textWidth-2)) {
+      b.WriteString("       " + tint(preflightLogger.AnsiCyan+preflightLogger.AnsiBold, line) + "\n")
+    }
+  }
+  b.WriteString("\n")
+  return b.String()
+}
+
+func writeWrappedGray(b: *preflightStrings.Builder, text: string, textWidth: int) {
+  for (line of preflightProgress.WrapText(text, textWidth)) {
+    b.WriteString("     " + tint(preflightLogger.AnsiGray, line) + "\n")
+  }
+}
+
+// ensureToolsResolved is the build/setup tool preflight. When
+// tools are missing on an interactive terminal it offers to fix
+// them right there — pkg install with explicit consent for the
+// Termux native tools (loading spinner, captured log), pinned
+// downloads with real byte progress for the jars — instead of
+// only listing the failure. Without a TTY, or when the user
+// declines, nothing is installed and the error is the short
+// guidance block. A missing JDK outside Termux cannot be fixed
+// here, so it only guides.
+func ensureToolsResolved(ctx: preflightContext.Context, missing: []preflightTools.MissingTool, download: func(ctx: preflightContext.Context, names: []string): error, recheck: func(): []preflightTools.MissingTool): error {
+  if (len(missing) == 0) {
+    return null
+  }
+  var guidance = preflightTools.MissingGuidance(missing)
+  if (!stdinIsTerminal()) {
+    return error(`${guidance}`)
+  }
+  var termux = preflightConfig.IsTermuxEnv()
+  var packages: []string
+  if (termux) {
+    packages = preflightTools.TermuxPackages(missing)
+  }
+  var downloads = preflightTools.DownloadableNames(missing)
+  if (!termux) {
+    for (m of missing) {
+      if (preflightTools.IsJDKTool(m.Name)) {
+        return error(`${guidance}`)
+      }
+    }
+  }
+  if (len(packages) == 0 && len(downloads) == 0) {
+    return error(`${guidance}`)
+  }
+  print(preflightOs.Stdout, renderMissingToolsBlock(missing, termWidth()))
+  if (len(packages) > 0) {
+    var _, lookErr = preflightExec.LookPath("pkg")
+    if (lookErr != null) {
+      return error(`${guidance}`)
+    }
+  }
+  var question = "Install/download them now?"
+  if (len(packages) == 0) {
+    question = "Download them now?"
+  } else if (len(downloads) == 0) {
+    question = "Install them now?"
+  }
+  switch (preflightStrings.ToLower(preflightStrings.TrimSpace(askOrDefault(question, "y/N")))) {
+    case "y", "yes", "s", "sim": {
+    }
+    default {
+      return error(`nothing was installed.
+${guidance}`)
+    }
+  }
+  if (len(packages) > 0) {
+    var loading = "Installing " + preflightStrings.Join(packages, " ")
+    var installErr = installTermuxPackages(ctx, packages, loading, "build-tools")
+    if (installErr != null) {
+      if (preflightErrors.Is(ctx.Err(), preflightContext.Canceled) || preflightErrors.Is(installErr, preflightContext.Canceled)) {
+        return error(`installing build tools was interrupted
+${guidance}`)
+      }
+      return error(`installing ${preflightStrings.Join(packages, " ")} failed (${installErr})
+${guidance}`)
+    }
+  }
+  if (len(downloads) > 0) {
+    var downloadErr = download(ctx, downloads)
+    if (downloadErr != null) {
+      return error(`downloading build tools failed
+${guidance}`, downloadErr)
+    }
+  }
+  var still = recheck()
+  if (len(still) > 0) {
+    return error(`some build tools are still missing:
+${preflightTools.MissingGuidance(still)}`)
+  }
+  println("  ✓ Build tools ready")
+  println("")
+  return null
+}

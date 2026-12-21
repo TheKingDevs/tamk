@@ -1,0 +1,954 @@
+package cli
+
+import wizardBufio from "bufio"
+import wizardContext from "context"
+import wizardImage from "image"
+import wizardUrl from "net/url"
+import wizardOs from "os"
+import wizardRegexp from "regexp"
+import wizardStrings from "strings"
+import wizardUtf8 from "unicode/utf8"
+import wizardTerm from "golang.org/x/term"
+import wizardConfig from "tamk/config"
+import wizardEntity from "tamk/entity"
+import wizardLogger from "tamk/logger"
+import wizardUsecase from "tamk/usecase"
+import wizardValueobject from "tamk/valueobject"
+
+var stdinReader = wizardBufio.NewReader(wizardOs.Stdin)
+
+const clr = "\033[2K\r"
+
+const up = "\033[A"
+
+func termWidth(): int {
+  var w, _, err = wizardTerm.GetSize(int(wizardOs.Stdout.Fd()))
+  if (err != null) {
+    w, _, err = wizardTerm.GetSize(int(wizardOs.Stderr.Fd()))
+  }
+  if (err != null || w <= 0) {
+    return 80
+  }
+  return w
+}
+
+func separator(char: string, color: string, width: int): string {
+  if (width <= 0) {
+    width = termWidth()
+  }
+  var line = wizardStrings.Repeat(char, width)
+  if (!wizardLogger.ColorEnabled()) {
+    return line
+  }
+  return color + line + wizardLogger.AnsiReset
+}
+
+var ansiRe = wizardRegexp.MustCompile("\\x1b\\[[0-9;]*[mGKF]")
+
+func stripANSI(s: string): string {
+  return ansiRe.ReplaceAllString(s, "")
+}
+
+// errInputClosed is returned when stdin ends (EOF, closed pipe,
+// or the context watcher closing it on Ctrl+C/SIGTERM) before a
+// prompt is answered. Prompts must fail with it instead of
+// treating EOF as an empty answer forever: the password loop
+// spun at full CPU on a closed stdin and ignored SIGTERM,
+// because the signal context was canceled but nothing ever
+// unblocked the read.
+var errInputClosed = error("input closed before the question was answered")
+
+func readLine(): (string, error) {
+  var input, err = stdinReader.ReadString('\n')
+  if (err != null) {
+    if (input == "") {
+      return "", errInputClosed
+    }
+    // A final line without a trailing newline is still an answer.
+    return wizardStrings.TrimRight(input, "\n\r"), null
+  }
+  return wizardStrings.TrimRight(input, "\n\r"), null
+}
+
+func ask(question: string, defaultVal: string): (string, error) {
+  // No default means no empty "()" in the prompt.
+  var suffix = ""
+  if (defaultVal != "") {
+    suffix = " (" + defaultVal + ")"
+  }
+  if (!wizardLogger.ColorEnabled()) {
+    // Pipe, log, NO_COLOR or dumb terminal: plain prompt, no
+    // escape codes leaking into captured output.
+    wizardOs.Stdout.WriteString("  " + question + suffix + " ❯ ")
+  } else {
+    var prompt = wizardLogger.AnsiCyan + wizardLogger.AnsiBold + question + wizardLogger.AnsiReset
+    if (suffix != "") {
+      prompt += " " + wizardLogger.AnsiGray + "(" + defaultVal + ")" + wizardLogger.AnsiReset
+    }
+    prompt += " " + wizardLogger.AnsiCyan + "❯" + wizardLogger.AnsiReset + " "
+    wizardOs.Stdout.WriteString(clr + "  " + prompt)
+  }
+  var input, err = readLine()
+  if (err != null) {
+    return "", err
+  }
+  if (input == "") {
+    return defaultVal, null
+  }
+  return input, null
+}
+
+// askOrDefault is for consent prompts (install offers): a closed
+// stdin declines, exactly like answering with the default.
+func askOrDefault(question: string, defaultVal: string): string {
+  var answer, err = ask(question, defaultVal)
+  if (err != null) {
+    return defaultVal
+  }
+  return answer
+}
+
+func showBanner() {
+  clearStage()
+  if (!clearEnabled(wizardTerm.IsTerminal(int(wizardOs.Stdout.Fd())), wizardOs.Getenv("TERM"))) {
+    // Pipe, log, CI or dumb terminal: a plain title line, no
+    // banner art and no escape sequences in captured output.
+    println(`Termux APK Manager Kit · Terminal Wizard · v${wizardConfig.DisplayVersion()} (experimental)`)
+    println("")
+    return
+  }
+  var w = termWidth()
+  println(renderBanner(w, []string{"Termux APK Manager Kit", `Wizard · v${wizardConfig.DisplayVersion()} (experimental)`}, currentBannerStyle()))
+  println("")
+  // One column short of the terminal: a rule exactly as wide as
+  // the screen leaves some terminals in pending-wrap and the
+  // newline then drops a stray blank line under it.
+  println(separator("─", wizardLogger.AnsiGray, w-1))
+  println("")
+}
+
+func showSuccessBanner(name: string, template: string, projType: string, framework: string, projPath: string, pkg: string, iconLabel: string) {
+  print(wizardOs.Stdout, renderSuccessScreen(name, template, projType, framework, projPath, pkg, iconLabel, termWidth()))
+}
+
+// renderSuccessScreen is the post-password confirmation, with
+// the same discipline as the install-offer block: air before and
+// after, one language (the wizard's English), every line inside
+// the real terminal width, and paths relative to where the user
+// stands instead of the absolute Termux path that used to wrap
+// mid-word across the phone screen. No decorative rule: the old
+// double-line box was wider than the terminal and left residue
+// on the next line.
+func renderSuccessScreen(name: string, template: string, projType: string, framework: string, projPath: string, pkg: string, iconLabel: string, width: int): string {
+  if (width <= 0) {
+    width = termWidth()
+  }
+  if (width < 24) {
+    width = 24
+  }
+  // Prose stays in a readable column even on wide terminals.
+  var textWidth = width - 4
+  if (textWidth > 64) {
+    textWidth = 64
+  }
+  var b: wizardStrings.Builder
+  b.WriteString("\n")
+  for (i, line of wrapDisplay(`✓ Project '${name}' created`, width-2)) {
+    var indent = "  "
+    if (i > 0) {
+      indent = "    "
+    }
+    b.WriteString(indent + tint(wizardLogger.AnsiGreen+wizardLogger.AnsiBold, line) + "\n")
+  }
+  b.WriteString("\n")
+  var fields: [][2]string
+  if (template != "") {
+    fields = append(fields, [2]string{"Template", template})
+  }
+  fields = append(fields, [2]string{"Type", projectTypeLabel(projType, framework)})
+  if (iconLabel != "") {
+    fields = append(fields, [2]string{"Icon", iconLabel})
+  }
+  if (projType != `${wizardEntity.ProjectTypeConsole}`) {
+    fields = append(fields, [2]string{"Package", pkg})
+  }
+  fields = append(fields, [2]string{"Folder", wizardConfig.DisplayPath(projPath)})
+  if (projType != `${wizardEntity.ProjectTypeConsole}`) {
+    fields = append(fields, [2]string{"Keystore", "secret/project.keystore"})
+  }
+  for (field of fields) {
+    b.WriteString(renderField(field[0], field[1], width))
+  }
+  b.WriteString("\n")
+  b.WriteString("  " + tint(wizardLogger.AnsiYellow+wizardLogger.AnsiBold, "Next step") + "\n")
+  for (line of wrapDisplay(nextStepHint(name, projType), textWidth)) {
+    b.WriteString("    " + tint(wizardLogger.AnsiCyan+wizardLogger.AnsiBold, line) + "\n")
+  }
+  if (projType != `${wizardEntity.ProjectTypeConsole}`) {
+    var note = "tamk build asks for the keystore password itself, " + "so it never goes on the command line."
+    for (line of wrapDisplay(note, textWidth)) {
+      b.WriteString("    " + tint(wizardLogger.AnsiGray, line) + "\n")
+    }
+  }
+  b.WriteString("\n")
+  return b.String()
+}
+
+// renderField renders one "Label   value" row. The value wraps
+// under itself (hanging indent aligned with the value column),
+// never under the label and never past the terminal width; on
+// very narrow terminals the label stacks above the value
+// instead of squeezing both into unreadable columns.
+func renderField(label: string, value: string, width: int): string {
+  var indent = "    "
+  var labelCol = 10
+  var valueWidth = width - len(indent) - labelCol
+  var b: wizardStrings.Builder
+  if (valueWidth < 12) {
+    b.WriteString(indent + tint(wizardLogger.AnsiGray, label) + "\n")
+    for (line of wrapDisplay(value, width-len(indent)-2)) {
+      b.WriteString(indent + "  " + line + "\n")
+    }
+    return b.String()
+  }
+  var padded = label + wizardStrings.Repeat(" ", labelCol-wizardUtf8.RuneCountInString(label))
+  for (i, line of wrapDisplay(value, valueWidth)) {
+    if (i == 0) {
+      b.WriteString(indent + tint(wizardLogger.AnsiGray, padded) + line + "\n")
+    } else {
+      b.WriteString(indent + wizardStrings.Repeat(" ", labelCol) + line + "\n")
+    }
+  }
+  return b.String()
+}
+
+// projectTypeLabel names the engine the way the wizard offered
+// it, not by its internal identifier ("ui_apk").
+func projectTypeLabel(projType: string, framework: string): string {
+  switch (projType) {
+    case `${wizardEntity.ProjectTypeConsole}`: {
+      return "Console"
+    }
+    case `${wizardEntity.ProjectTypeWebApp}`: {
+      return "WebApp"
+    }
+    case `${wizardEntity.ProjectTypeUIAPK}`: {
+      if (framework == `${wizardEntity.UIFrameworkCompose}`) {
+        return "Android · Compose"
+      }
+      return "Android · XML"
+    }
+    default {
+      return projType
+    }
+  }
+}
+
+// nextStepHint returns the command that actually works for the
+// project type: console projects run, they do not build an APK.
+// The build hint carries no password flag: tamk build asks for
+// the keystore password with a password prompt, and suggesting
+// it in argv would put the secret in shell history and the
+// process list.
+func nextStepHint(name: string, projType: string): string {
+  if (projType == `${wizardEntity.ProjectTypeConsole}`) {
+    return "cd " + name + " && tamk run"
+  }
+  return "cd " + name + " && tamk build"
+}
+
+// wrapDisplay word-wraps text to width columns and guarantees no
+// line exceeds it. A single token longer than the width (a
+// package name, a path) breaks at its last separator inside the
+// width — after "/" or "." — so it reads as a path continuing,
+// not a word cut in half; only a token with no separator at all
+// is hard-split.
+func wrapDisplay(text: string, width: int): []string {
+  if (width < 8) {
+    width = 8
+  }
+  var lines: []string
+  var current = ""
+  for (word0 of wizardStrings.Fields(text)) {
+    var word = word0
+    while (wizardUtf8.RuneCountInString(word) > width) {
+      if (current != "") {
+        lines = append(lines, current)
+        current = ""
+      }
+      var head, tail = splitLongToken(word, width)
+      lines = append(lines, head)
+      word = tail
+    }
+    switch () {
+      case current == "": {
+        current = word
+      }
+      case wizardUtf8.RuneCountInString(current)+1+wizardUtf8.RuneCountInString(word) <= width: {
+        current += " " + word
+      }
+      default {
+        lines = append(lines, current)
+        current = word
+      }
+    }
+  }
+  if (current != "") {
+    lines = append(lines, current)
+  }
+  if (len(lines) == 0) {
+    return []string{""}
+  }
+  return lines
+}
+
+func splitLongToken(token: string, width: int): (string, string) {
+  var runes = []rune(token)
+  var cut = width
+  for (i = width - 1; i >= 4; i--) {
+    if (wizardStrings.ContainsRune("/._-", runes[i])) {
+      cut = i + 1
+      break
+    }
+  }
+  return string(runes[:cut]), string(runes[cut:])
+}
+
+// clearStage wipes the terminal between wizard stages so each
+// stage stands alone on a phone screen: project details, then
+// only the engine question, then only the framework/web/icon
+// question, then only the keystore password, then only the
+// success screen. Validation errors never trigger a clear: the
+// stage stays on screen with the error above the re-asked field
+// until the answer is valid, so an error is never erased before
+// it is read and fixed.
+//
+// Clearing is a terminal operation: the escape sequence is
+// emitted only when stdout is a real terminal that understands
+// it (TERM=dumb excluded). NO_COLOR does not block it — clearing
+// is not color — and pipes, logs and CI never receive the
+// sequence.
+func clearStage() {
+  if (clearEnabled(wizardTerm.IsTerminal(int(wizardOs.Stdout.Fd())), wizardOs.Getenv("TERM"))) {
+    wizardOs.Stdout.WriteString("\033[H\033[2J")
+  }
+}
+
+func clearEnabled(isTerminal: bool, termName: string): bool {
+  return isTerminal && termName != "dumb"
+}
+
+// tint wraps text in an ANSI code only when color is enabled,
+// so menus and errors stay plain in pipes, logs, NO_COLOR and
+// TERM=dumb.
+func tint(code: string, text: string): string {
+  if (!wizardLogger.ColorEnabled()) {
+    return text
+  }
+  return code + text + wizardLogger.AnsiReset
+}
+
+// stageTitle prints one wizard stage heading.
+func stageTitle(title: string) {
+  println("  " + tint(wizardLogger.AnsiBold+wizardLogger.AnsiYellow, title))
+  println("")
+}
+
+// fieldError prints a validation error directly above the field
+// that is about to be re-asked. It never moves the cursor or
+// clears a line: on a narrow terminal the previous prompt may
+// have wrapped, and cursor-up arithmetic would erase the wrong
+// line and could hide the error itself.
+func fieldError(message: string) {
+  println("  " + tint(wizardLogger.AnsiRed, "✖") + " " + message)
+}
+
+func createProjectInteractive(ctx: wizardContext.Context, uc: *wizardUsecase.CreateProjectUseCase): error {
+  // Ctrl+C/SIGTERM cancels ctx, but a blocked stdin read does
+  // not notice: close stdin so the current prompt fails and the
+  // wizard exits instead of ignoring the signal until Enter is
+  // pressed.
+  var done = make(chan int)
+  defer close(done)
+  go func() {
+    select {
+      case _ = <-ctx.Done(): {
+        wizardOs.Stdin.Close()
+      }
+      case _ = <-done: {
+      }
+    }
+  }()
+  // Stage 1: the template choice under the banner. It comes
+  // first because it decides the default app name offered in
+  // the details stage (notify/Counter/WebLab) and whether a
+  // keystore is needed at all, so the keytool preflight can run
+  // before any detail is asked. Console and the plain starters
+  // stay reachable: console directly, the rest through "custom".
+  showBanner()
+  // Every prompt funnels through askQ: the first input error
+  // (EOF/closed stdin) sticks and is reported once, instead of
+  // each stage inventing defaults for answers nobody gave.
+  var inputErr: error
+  var askQ = func(question: string, defaultVal: string): string {
+    if (inputErr != null) {
+      return defaultVal
+    }
+    var answer, err = ask(question, defaultVal)
+    if (err != null) {
+      inputErr = err
+      return defaultVal
+    }
+    return answer
+  }
+  stageTitle("SELECT TEMPLATE")
+  for (i, tmpl of wizardEntity.NamedTemplates) {
+    println(`  ${tint(wizardLogger.AnsiCyan, `[${i+1}]`)} ${tmpl.Name} — ${tmpl.DefaultName}`)
+    // Wrap the description inside the terminal: on a phone the
+    // simple line is far past the edge and would wrap mid-word
+    // under the menu number.
+    for (j, line of wrapDisplay(tmpl.TypeLabel()+" · "+tmpl.Description, termWidth()-9)) {
+      if (j == 0) {
+        println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, line)}`)
+      } else {
+        println(`       ${tint(wizardLogger.AnsiGray, line)}`)
+      }
+    }
+    println("")
+  }
+  println(`  ${tint(wizardLogger.AnsiGreen, "[4]")} console`)
+  println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Kotlin CLI scripts and automation")}`)
+  println("")
+  println(`  ${tint(wizardLogger.AnsiPurple, "[5]")} custom`)
+  println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Choose engine and framework yourself")}`)
+  println("")
+  var templateName = ""
+  var projType: wizardEntity.ProjectType
+  var uiFw: wizardEntity.UIFramework
+  var custom = false
+  while (inputErr == null) {
+    var choice = wizardStrings.TrimSpace(askQ("Template (1-5 or name)", "1"))
+    var valid = true
+    switch () {
+      case choice == "1" || wizardStrings.EqualFold(choice, "simple"): {
+        templateName = "simple"
+      }
+      case choice == "2" || wizardStrings.EqualFold(choice, "counter"): {
+        templateName = "counter"
+      }
+      case choice == "3" || wizardStrings.EqualFold(choice, "webLab"): {
+        templateName = "webLab"
+      }
+      case choice == "4" || wizardStrings.EqualFold(choice, "console"): {
+        projType = wizardEntity.ProjectTypeConsole
+      }
+      case choice == "5" || wizardStrings.EqualFold(choice, "custom"): {
+        custom = true
+      }
+      default {
+        fieldError("Invalid template. Use 1-5 or a name: simple, counter, webLab, console, custom.")
+        valid = false
+      }
+    }
+    if (valid) {
+      break
+    }
+  }
+  if (inputErr != null) {
+    return wizardClosedError(inputErr)
+  }
+  if (templateName != "") {
+    var tmpl, _ = wizardEntity.LookupNamedTemplate(templateName)
+    projType = tmpl.Type
+    uiFw = tmpl.Framework
+  }
+  if (custom) {
+    // Stage 2 (custom only): only the engine question.
+    clearStage()
+    stageTitle("SELECT ENGINE")
+    println(`  ${tint(wizardLogger.AnsiCyan, "[1]")} Standard Console`)
+    println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "CLI scripts and automation")}`)
+    println("")
+    println(`  ${tint(wizardLogger.AnsiGreen, "[2]")} Native Android (UI/APK)`)
+    println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Native XML/Kotlin interface")}`)
+    println("")
+    println(`  ${tint(wizardLogger.AnsiPurple, "[3]")} Universal WebApp (HTML/JS)`)
+    println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Hybrid WebView")}`)
+    println("")
+    var choice = askQ("Engine (1-3)", "2")
+    if (inputErr != null) {
+      return wizardClosedError(inputErr)
+    }
+    switch (wizardStrings.TrimSpace(choice)) {
+      case "1": {
+        projType = wizardEntity.ProjectTypeConsole
+      }
+      case "3": {
+        projType = wizardEntity.ProjectTypeWebApp
+      }
+      default {
+        projType = wizardEntity.ProjectTypeUIAPK
+      }
+    }
+  }
+  // Keystore preflight the moment the engine is known to need
+  // one: before detail questions and before the password
+  // prompt, so a missing JDK stops the wizard here with the
+  // install command — or the offer to install it — instead of
+  // after every answer. Console projects never sign an APK. Its
+  // output stays on this stage; the next clear happens only
+  // after it succeeds, and a failure returns with the guidance
+  // visible.
+  if (projType != wizardEntity.ProjectTypeConsole) {
+    var keyErr = ensureKeytool(ctx, uc, true)
+    if (keyErr != null) {
+      return keyErr
+    }
+  }
+  // Stage: project details. The name default is the template's
+  // default app name; typing a name always wins, exactly like
+  // --name with --template.
+  clearStage()
+  stageTitle("PROJECT DETAILS")
+  var defaultName = "MyApp"
+  var named, namedOk = wizardEntity.LookupNamedTemplate(templateName)
+  if (namedOk) {
+    defaultName = named.DefaultName
+  }
+  var name = ""
+  var company = ""
+  var version = ""
+  var webURL = ""
+  var authReturnURL = ""
+  var webMode: wizardEntity.WebContentMode
+  var iconImage: wizardImage.Image
+  var iconLabel = ""
+  var iconSource = ""
+  while (inputErr == null) {
+    name = askQ("Project name", defaultName)
+    var _, nameErr = wizardValueobject.NewProjectName(name)
+    if (nameErr == null) {
+      break
+    }
+    fieldError("Invalid name. Use letters, numbers, hyphens.")
+  }
+  if (inputErr != null) {
+    return wizardClosedError(inputErr)
+  }
+  company = askQ("Company", "Developer")
+  while (inputErr == null) {
+    version = askQ("Version (SEMVER)", "1.0.0")
+    var _, versionErr = wizardValueobject.ParseVersion(version)
+    if (versionErr == null) {
+      break
+    }
+    fieldError("Invalid version. Use MAJOR.MINOR.PATCH (e.g. 1.0.0)")
+  }
+  if (inputErr != null) {
+    return wizardClosedError(inputErr)
+  }
+  if (custom && projType == wizardEntity.ProjectTypeUIAPK) {
+    // Stage: only the framework question. Templates already
+    // imply theirs (simple = xml, counter = compose).
+    clearStage()
+    stageTitle("UI FRAMEWORK")
+    println(`  ${tint(wizardLogger.AnsiCyan, "[1]")} XML Layouts (standard)`)
+    println(`  ${tint(wizardLogger.AnsiPurple, "[2]")} Jetpack Compose`)
+    println("")
+    var fw = askQ("Framework", "1")
+    if (wizardStrings.TrimSpace(fw) == "2") {
+      uiFw = wizardEntity.UIFrameworkCompose
+    } else {
+      uiFw = wizardEntity.UIFrameworkXML
+    }
+  }
+  if (projType == wizardEntity.ProjectTypeWebApp) {
+    webURL = "file:///android_asset/index.html"
+    // Stage: only the web content question (webLab internal or
+    // external, same as a custom WebApp).
+    clearStage()
+    stageTitle("WEB CONTENT TYPE")
+    println(`  ${tint(wizardLogger.AnsiCyan, "[1]")} Internal (assets/ folder)`)
+    println(`  ${tint(wizardLogger.AnsiPurple, "[2]")} External (Remote URL)`)
+    println("")
+    var mode = askQ("Option", "1")
+    if (wizardStrings.TrimSpace(mode) == "2") {
+      webMode = wizardEntity.WebContentExternal
+      while (inputErr == null) {
+        webURL = askQ("App URL", "https://example.com")
+        if (wizardStrings.HasPrefix(webURL, "http://") || wizardStrings.HasPrefix(webURL, "https://")) {
+          break
+        }
+        fieldError("URL must start with http:// or https://")
+      }
+      // Optional sign-in return link: where the site sends the
+      // user back into the app after a Google sign-in that ran
+      // in a Custom Tab. Empty skips it; it can be set later as
+      // auth_return_url in tamk.config.
+      while (inputErr == null) {
+        var answer = askQ("Sign-in return link (optional)", "skip")
+        if (wizardStrings.TrimSpace(answer) == "" || wizardStrings.EqualFold(wizardStrings.TrimSpace(answer), "skip")) {
+          break
+        }
+        var normalized, authErr = wizardUsecase.ValidateAuthReturnURL(answer)
+        if (authErr == null) {
+          authReturnURL = normalized
+          break
+        }
+        fieldError(authErr.Error())
+      }
+      // Stage: only the app icon question.
+      clearStage()
+      var iconErr: error
+      iconImage, iconLabel, iconSource, iconErr = askWebAppIcon(ctx, webURL)
+      if (iconErr != null) {
+        inputErr = iconErr
+      }
+    } else {
+      webMode = wizardEntity.WebContentInternal
+    }
+  }
+  if (inputErr != null) {
+    return wizardClosedError(inputErr)
+  }
+  var pwd = password
+  if (pwd == "" && (projType == wizardEntity.ProjectTypeWebApp || projType == wizardEntity.ProjectTypeUIAPK)) {
+    // Stage: only the keystore password.
+    clearStage()
+    stageTitle("⚠ SECURITY: Keystore password")
+    println("    " + tint(wizardLogger.AnsiGray, "(minimum 6 characters)"))
+    for (true) {
+      var secretErr: error
+      pwd, secretErr = askSecret("Keystore password")
+      if (secretErr != null) {
+        return error(`wizard canceled: ${secretErr} (no project was created)`, secretErr)
+      }
+      if (len(pwd) >= 6) {
+        break
+      }
+      fieldError("Password must be at least 6 characters")
+    }
+  }
+  var output, err = uc.Execute(ctx, wizardUsecase.CreateProjectInput{
+      Name:          name,
+      Template:      templateName,
+      Type:          projType,
+      Version:       version,
+      Company:       company,
+      Password:      pwd,
+      WebURL:        webURL,
+      WebMode:       webMode,
+      AuthReturnURL: authReturnURL,
+      UIFramework:   uiFw,
+      IconImage:     iconImage,
+      IconSource:    iconSource,
+    })
+  if (err != null) {
+    return err
+  }
+  // Final stage: only the success screen. The icon outcome is a
+  // field on it, so a favicon fallback warning is never lost to
+  // the stage clears in between.
+  clearStage()
+  showSuccessBanner(name, templateName, `${projType}`, `${output.Project.UIFramework}`, output.ProjectPath, output.Project.PackageName, iconLabel)
+  return null
+}
+
+func wizardClosedError(inputErr: error): error {
+  return error(`wizard canceled: ${inputErr} (run 'tamk create --template <simple|counter|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)`, inputErr)
+}
+
+// askWebAppIcon asks which launcher icon an external WebApp
+// gets: the site's own icon (favicon), a local image file, or
+// the default artwork. A site icon that cannot be fetched or
+// decoded falls back to the default artwork with the reason on
+// screen and on the success screen; a local file is validated
+// in place and re-asked until it decodes or the user picks
+// another option by leaving the path empty. The third return
+// value is the icon origin recorded in tamk.config ("site",
+// "local" or "default"), so a later web_url edit knows whether
+// the launcher icon must follow the new site.
+func askWebAppIcon(ctx: wizardContext.Context, webURL: string): (wizardImage.Image, string, string, error) {
+  var host = webURL
+  var parsed, parseErr = wizardUrl.Parse(webURL)
+  if (parseErr == null && parsed.Host != "") {
+    host = parsed.Host
+  }
+  stageTitle("APP ICON")
+  println(`  ${tint(wizardLogger.AnsiCyan, "[1]")} Site icon (favicon from ${host})`)
+  println(`  ${tint(wizardLogger.AnsiGreen, "[2]")} Local image file`)
+  println(`  ${tint(wizardLogger.AnsiPurple, "[3]")} Default artwork`)
+  println("")
+  var choice, err = ask("Icon (1-3)", "1")
+  if (err != null) {
+    return null, "", "", err
+  }
+  switch (wizardStrings.TrimSpace(choice)) {
+    case "2": {
+      for (true) {
+        var answer, askErr = ask("Icon file (PNG/JPEG/WebP/ICO, empty = default)", "")
+        if (askErr != null) {
+          return null, "", "", askErr
+        }
+        var path = wizardStrings.TrimSpace(answer)
+        if (path == "") {
+          return null, "", wizardEntity.IconSourceDefault, null
+        }
+        var img, loadErr = loadLocalIcon(path)
+        if (loadErr == null) {
+          return img, "Local image", wizardEntity.IconSourceLocal, null
+        }
+        fieldError(loadErr.Error())
+      }
+    }
+    case "3": {
+      return null, "", wizardEntity.IconSourceDefault, null
+    }
+    default {
+      println("  Fetching site icon…")
+      var img, _, fetchErr = wizardUsecase.FetchSiteIcon(ctx, webURL)
+      if (fetchErr != null) {
+        fieldError("Could not fetch a site icon; using the default artwork.")
+        wizardLogger.Debug(`Fetching the site icon failed: ${fetchErr}`)
+        // Recorded as "site" anyway: the first build retries
+        // the fetch once against the configured web_url.
+        return null, "Default (site icon unavailable)", wizardEntity.IconSourceSite, null
+      }
+      return img, "Site favicon", wizardEntity.IconSourceSite, null
+    }
+  }
+}
+
+// loadLocalIcon reads and validates a user-chosen icon file.
+func loadLocalIcon(path: string): (wizardImage.Image, error) {
+  var info, err = wizardOs.Stat(path)
+  if (err != null) {
+    return null, error("cannot read icon file", err)
+  }
+  if (info.IsDir()) {
+    return null, error(`icon path ${path} is a directory`)
+  }
+  var data, readErr = wizardOs.ReadFile(path)
+  if (readErr != null) {
+    return null, error("cannot read icon file", readErr)
+  }
+  var img, _, decodeErr = wizardUsecase.DecodeIconImage(data)
+  if (decodeErr != null) {
+    return null, decodeErr
+  }
+  return img, null
+}
+
+func createProjectFromFlags(ctx: wizardContext.Context, uc: *wizardUsecase.CreateProjectUseCase, opts: CreateOptions): error {
+  var name = opts.name
+  var projTypeStr = opts.projType
+  var version = opts.version
+  var company = opts.company
+  var webURL = opts.webURL
+  var webModeStr = opts.webMode
+  var framework = opts.framework
+  var iconChoice = opts.icon
+  var iconFile = opts.iconFile
+  var authReturnURL = opts.authReturn
+  // A named template implies type/framework and supplies the
+  // default app name. Explicitly typed flags that conflict are
+  // errors (never silently overridden or dropped); flags left
+  // at their defaults take the template's values. The use case
+  // re-checks the same rules, so wizard and flags cannot drift.
+  var templateName = ""
+  if (opts.template != "") {
+    var tmpl, ok = wizardEntity.LookupNamedTemplate(opts.template)
+    if (!ok) {
+      return error(`unknown template ${quote(opts.template)}: use ${wizardEntity.NamedTemplateNames()} (see 'tamk templates')`)
+    }
+    templateName = tmpl.Name
+    if (opts.flagChanged("type") && projTypeStr != `${tmpl.Type}`) {
+      return error(`--template ${tmpl.Name} creates a ${tmpl.Type} project; --type ${projTypeStr} conflicts (drop --type or pick another template)`)
+    }
+    projTypeStr = `${tmpl.Type}`
+    if (opts.flagChanged("framework") && framework != `${tmpl.Framework}`) {
+      if (tmpl.Framework == "") {
+        return error(`--framework is not available for --template ${tmpl.Name} (${tmpl.Type} has no UI framework)`)
+      }
+      return error(`--template ${tmpl.Name} uses the ${tmpl.Framework} framework; --framework ${framework} conflicts (drop --framework or pick another template)`)
+    }
+    framework = `${tmpl.Framework}`
+    if (name == "") {
+      name = tmpl.DefaultName
+    }
+    if (tmpl.Name != "webLab") {
+      for (flag of []string{"url", "web-mode", "icon", "icon-file", "auth-return-url"}) {
+        if (opts.flagChanged(flag)) {
+          return error(`--${flag} is only available for --template webLab (external mode) or --type webapp`)
+        }
+      }
+    } else if (webModeStr == "internal") {
+      for (flag of []string{"url", "icon", "icon-file", "auth-return-url"}) {
+        if (opts.flagChanged(flag)) {
+          return error(`--${flag} needs the external web mode: --template webLab --web-mode external --url https://example.com`)
+        }
+      }
+    }
+  }
+  // Validate the free-form fields before anything with side
+  // effects or warnings: a rejected creation must not first
+  // claim a keystore was created with the default password.
+  var _, nameErr = wizardValueobject.NewProjectName(name)
+  if (nameErr != null) {
+    return nameErr
+  }
+  var _, versionErr = wizardValueobject.ParseVersion(version)
+  if (versionErr != null) {
+    return versionErr
+  }
+  if (password != "" && len(password) < 6) {
+    return error("keystore password too short (minimum 6 characters)")
+  }
+  var projType: wizardEntity.ProjectType
+  switch (projTypeStr) {
+    case "console": {
+      projType = wizardEntity.ProjectTypeConsole
+    }
+    case "webapp": {
+      projType = wizardEntity.ProjectTypeWebApp
+    }
+    case "ui_apk": {
+      projType = wizardEntity.ProjectTypeUIAPK
+    }
+    default {
+      return error(`unsupported project type ${quote(projTypeStr)}: use ui_apk, webapp or console`)
+    }
+  }
+  var webMode: wizardEntity.WebContentMode
+  switch (webModeStr) {
+    case "external": {
+      webMode = wizardEntity.WebContentExternal
+    }
+    case "internal": {
+      webMode = wizardEntity.WebContentInternal
+    }
+    default {
+      return error(`unsupported web mode ${quote(webModeStr)}: use internal or external`)
+    }
+  }
+  var uiFw: wizardEntity.UIFramework
+  if (projType == wizardEntity.ProjectTypeUIAPK) {
+    switch (framework) {
+      case "compose": {
+        uiFw = wizardEntity.UIFrameworkCompose
+      }
+      case "xml": {
+        uiFw = wizardEntity.UIFrameworkXML
+      }
+      default {
+        return error(`unsupported UI framework ${quote(framework)}: use xml or compose`)
+      }
+    }
+  } else if (framework == "compose") {
+    return error("the compose framework is only available for ui_apk projects")
+  }
+  if (projType == wizardEntity.ProjectTypeWebApp && webMode == wizardEntity.WebContentExternal && webURL == "") {
+    return error("external webapp projects require --url (e.g. --url https://example.com)")
+  }
+  if (projType != wizardEntity.ProjectTypeWebApp) {
+    webURL = ""
+    webMode = ""
+  } else if (webMode == wizardEntity.WebContentInternal) {
+    webURL = "file:///android_asset/index.html"
+  }
+  if (projType != wizardEntity.ProjectTypeUIAPK) {
+    uiFw = ""
+  }
+  if (authReturnURL != "" && (projType != wizardEntity.ProjectTypeWebApp || webMode != wizardEntity.WebContentExternal)) {
+    return error("--auth-return-url is only available for external webapp projects (--type webapp --web-mode external)")
+  }
+  // Icon choice: only an external WebApp can take a site or
+  // local icon; every other project keeps its template artwork.
+  // A local file the user named must decode — that is an error,
+  // not a silent fallback — while a site icon that cannot be
+  // fetched falls back to the default artwork with a warning.
+  var iconImage: wizardImage.Image
+  var iconLabel = ""
+  var iconSource = ""
+  if (projType == wizardEntity.ProjectTypeWebApp && webMode == wizardEntity.WebContentExternal) {
+    // Recorded even for the default choice, so a later web_url
+    // edit never fetches an icon the user did not ask for.
+    iconSource = wizardEntity.IconSourceDefault
+  }
+  switch (iconChoice) {
+    case "", "default": {
+      if (iconFile != "") {
+        return error("--icon-file requires --icon local")
+      }
+    }
+    case "site", "local": {
+      if (projType != wizardEntity.ProjectTypeWebApp || webMode != wizardEntity.WebContentExternal) {
+        return error(`--icon ${iconChoice} is only available for external webapp projects (--type webapp --web-mode external)`)
+      }
+      if (iconChoice == "local") {
+        if (iconFile == "") {
+          return error("--icon local requires --icon-file <path>")
+        }
+        var img, loadErr = loadLocalIcon(iconFile)
+        if (loadErr != null) {
+          return loadErr
+        }
+        iconImage = img
+        iconLabel = "Local image"
+        iconSource = wizardEntity.IconSourceLocal
+      } else {
+        if (iconFile != "") {
+          return error("--icon-file requires --icon local")
+        }
+        var img, source, fetchErr = wizardUsecase.FetchSiteIcon(ctx, webURL)
+        if (fetchErr != null) {
+          wizardLogger.Warn("Could not fetch a site icon; using the default artwork")
+          wizardLogger.Debug(`Fetching the site icon failed: ${fetchErr}`)
+          iconLabel = "Default (site icon unavailable)"
+          iconSource = wizardEntity.IconSourceSite
+        } else {
+          wizardLogger.Info("Using the site icon")
+          wizardLogger.Debug(`Site icon source: ${source}`)
+          iconImage = img
+          iconLabel = "Site favicon"
+          iconSource = wizardEntity.IconSourceSite
+        }
+      }
+    }
+    default {
+      return error(`unsupported icon choice ${quote(iconChoice)}: use default, site or local`)
+    }
+  }
+  // Same preflight on the flags path, before creating anything.
+  // Non-interactive: guidance only, never an install.
+  if (projType != wizardEntity.ProjectTypeConsole) {
+    var keyErr = ensureKeytool(ctx, uc, false)
+    if (keyErr != null) {
+      return keyErr
+    }
+  }
+  var pwd = password
+  if (pwd == "" && (projType == wizardEntity.ProjectTypeWebApp || projType == wizardEntity.ProjectTypeUIAPK)) {
+    pwd = "test123"
+    wizardLogger.Warn("No password given: keystore created with the well-known default password \"test123\". Create the project interactively (tamk create) to choose a strong password at the password prompt for anything you publish.")
+  }
+  var output, err = uc.Execute(ctx, wizardUsecase.CreateProjectInput{
+      Name:          name,
+      Template:      templateName,
+      Type:          projType,
+      Version:       version,
+      Company:       company,
+      Password:      pwd,
+      WebURL:        webURL,
+      WebMode:       webMode,
+      AuthReturnURL: authReturnURL,
+      UIFramework:   uiFw,
+      IconImage:     iconImage,
+      IconSource:    iconSource,
+    })
+  if (err != null) {
+    return err
+  }
+  showSuccessBanner(name, templateName, `${projType}`, `${output.Project.UIFramework}`, output.ProjectPath, output.Project.PackageName, iconLabel)
+  return null
+}
