@@ -71,12 +71,34 @@
   through `SetDetail`/`BytesDetail`, plain start/finish lines in
   a pipe with no escape codes, concurrent-safe, and a finish
   that joins the animation goroutine so nothing writes after it.
-  Its consumer in the beta is the test suite until the download
-  and tools slices migrate; no command pretends to load.
+  Its consumer in the beta is the `download` command below,
+  fed the real bytes the download writes.
 - `src/terminal/` — terminal detection and size over
   `golang.org/x/term`, the leaf behind the logger, progress bar
   and wizard call sites. The masked password prompt stays with
   the CLI slice.
+- `src/download/` — the single hardened download path
+  (`pkg/download` in Go): HTTPS only (loopback HTTP for local
+  testing), status checked with a recoverable `HTTPError`, size
+  limited before and while streaming, redirects that cannot
+  downgrade, embedded credentials refused, and files landed by
+  temp file + rename so a failed download never leaves a
+  truncated artifact or follows a symlink at the destination.
+  Measured progress feeds the spinner; the beta `download`
+  command is its consumer.
+- `src/filesystem/` — the file-backed repositories
+  (`internal/repository/filesystem/` in Go), extending the
+  slice 3 contracts: project config read/validated/written
+  (legacy `author`/`icon_source_url` migrated on save, fields of
+  another engine dropped), build-cache fingerprint and record,
+  and templates (override-then-embed precedence, single-pass
+  placeholder escaping per destination type, mappings for every
+  type and named template). Writes are atomic, destinations
+  escaping the project — lexically or through a symlinked
+  directory — are refused, and a symlinked destination is
+  replaced, never followed. The beta `project` command reads a
+  `tamk.config` through it; the build and template repositories'
+  consumers are the test suite until the use-case slice.
 - `src/main.gk` — the beta entry point. It announces the
   experimental status in `version` and `help`, and exposes the
   migrated pieces as real commands:
@@ -85,6 +107,8 @@
 tamk-beta version
 tamk-beta validate <project-name> <package-name> <version>
 tamk-beta qr <url>
+tamk-beta download <https-url> <destination>
+tamk-beta project <project-directory>
 ```
 
 Everything else — project creation, builds, devices, logs — still

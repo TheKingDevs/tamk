@@ -1,0 +1,288 @@
+package filesystem
+
+import projTestContext from "context"
+import projTestOs from "os"
+import projTestFilepath from "path/filepath"
+import projTestStrings from "strings"
+import projTestEntity from "tamk/entity"
+import { ProjectRepository as ProjectRepositoryBase } from "tamk/repository"
+import { describe, expect, it } from "gecko/test"
+
+// The same cases as the Go original (fields per type, legacy
+// author, legacy icon origin, traversal config), plus the atomic
+// write and Exists behavior the original never asserted.
+func projTempDir(): string {
+  var dir, err = projTestOs.MkdirTemp("", "tamk-project-test-")
+  if (err != null) {
+    throw `mkdir temp: ${err}`
+  }
+  return dir
+}
+
+func writeConfig(dir: string, content: string) {
+  var err = projTestOs.WriteFile(projTestFilepath.Join(dir, "tamk.config"), []byte(content), 0o644)
+  if (err != null) {
+    throw `write config: ${err}`
+  }
+}
+
+func readConfig(dir: string): string {
+  var data, err = projTestOs.ReadFile(projTestFilepath.Join(dir, "tamk.config"))
+  if (err != null) {
+    throw `read config: ${err}`
+  }
+  return string(data)
+}
+
+interface ProjectCase {
+  name: string
+  project: *projTestEntity.Project
+  absent: []string
+  present: []string
+}
+
+func TestProjectConfigFieldsPerType() {
+  describe("project config fields per type", () => {
+      it("saves only its own engine's fields and loads cleaned", () => {
+          var repo = new ProjectRepository()
+          var cases = []ProjectCase{
+            ProjectCase{
+              name: "ui_apk",
+              project: &projTestEntity.Project{
+                Type: projTestEntity.ProjectTypeUIAPK, Name: "MyApp", Version: "1.0.0",
+                Company: "Dev", PackageName: "com.dev.myapp",
+                WebURL: "file:///android_asset/index.html", WebMode: projTestEntity.WebContentInternal,
+                UIFramework: projTestEntity.UIFrameworkCompose, MinSDK: 24, TargetSDK: 36,
+              },
+              absent: []string{"\"web_url\"", "\"web_mode\""},
+              present: []string{"\"ui_framework\": \"compose\"", "\"min_sdk\": 24", "\"target_sdk\": 36"},
+            },
+            ProjectCase{
+              name: "webapp",
+              project: &projTestEntity.Project{
+                Type: projTestEntity.ProjectTypeWebApp, Name: "MyWeb", Version: "1.0.0",
+                Company: "Dev", PackageName: "com.dev.myweb",
+                WebURL: "https://example.com", WebMode: projTestEntity.WebContentExternal,
+                IconSource: projTestEntity.IconSourceSite, LegacyIconSourceURL: "https://example.com",
+                UIFramework: projTestEntity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
+              },
+              absent: []string{"\"ui_framework\"", "\"icon_source_url\""},
+              present: []string{"\"web_url\": \"https://example.com\"", "\"web_mode\": \"external\"", "\"icon_source\": \"site\""},
+            },
+            ProjectCase{
+              name: "console",
+              project: &projTestEntity.Project{
+                Type: projTestEntity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
+                Company: "Dev", PackageName: "com.dev.mycli",
+                WebURL: "file:///android_asset/index.html", WebMode: projTestEntity.WebContentInternal,
+                UIFramework: projTestEntity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
+              },
+              absent: []string{"\"web_url\"", "\"web_mode\"", "\"ui_framework\"", "\"min_sdk\"", "\"target_sdk\""},
+              present: []string{},
+            },
+          }
+          for (tc of cases) {
+            var dir = projTempDir()
+            defer projTestOs.RemoveAll(dir)
+            expect(repo.Save(projTestContext.Background(), tc.project, dir)).toBeNull()
+            var data = readConfig(dir)
+            for (absent of tc.absent) {
+              expect(projTestStrings.Contains(data, absent)).toBe(false)
+            }
+            for (present of tc.present) {
+              expect(projTestStrings.Contains(data, present)).toBe(true)
+            }
+            var loaded, loadErr = repo.Load(projTestContext.Background(), dir)
+            expect(loadErr).toBeNull()
+            if (tc.name != "webapp") {
+              expect(loaded.WebURL).toBe("")
+              expect(loaded.WebMode == "").toBe(true)
+            }
+          }
+        })
+      it("never carries the icon origin on an internal WebApp", () => {
+          var repo = new ProjectRepository()
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          var internal = &projTestEntity.Project{
+            Type: projTestEntity.ProjectTypeWebApp, Name: "MyWeb", Version: "1.0.0",
+            Company: "Dev", PackageName: "com.dev.myweb",
+            WebMode: projTestEntity.WebContentInternal,
+            IconSource: projTestEntity.IconSourceSite, LegacyIconSourceURL: "https://example.com",
+            MinSDK: 24, TargetSDK: 36,
+          }
+          expect(repo.Save(projTestContext.Background(), internal, dir)).toBeNull()
+          expect(projTestStrings.Contains(readConfig(dir), "\"icon_source\"")).toBe(false)
+        })
+      it("loads a legacy config with leaked fields cleaned", () => {
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          writeConfig(dir, "{\"type\":\"ui_apk\",\"name\":\"MyApp\",\"version\":\"1.0.0\",\"company\":\"thekingdevs\",\"package\":\"com.thekingdevs.myapp\",\"web_url\":\"file:///android_asset/index.html\",\"ui_framework\":\"compose\",\"min_sdk\":24,\"target_sdk\":36}")
+          var loaded, err = new ProjectRepository().Load(projTestContext.Background(), dir)
+          expect(err).toBeNull()
+          expect(loaded.WebURL).toBe("")
+          expect(loaded.WebMode == "").toBe(true)
+          expect(loaded.UIFramework == projTestEntity.UIFrameworkCompose).toBe(true)
+        })
+      it("round-trips the security config only when enabled", () => {
+          var repo = new ProjectRepository()
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          var project = &projTestEntity.Project{
+            Type: projTestEntity.ProjectTypeUIAPK, Name: "MyApp", Version: "1.0.0",
+            Company: "Dev", PackageName: "com.dev.myapp",
+            Security: projTestEntity.SecurityConfigForLevel(projTestEntity.SecurityLevelStandard),
+          }
+          expect(repo.Save(projTestContext.Background(), project, dir)).toBeNull()
+          expect(projTestStrings.Contains(readConfig(dir), "\"security\"")).toBe(true)
+          var loaded, err = repo.Load(projTestContext.Background(), dir)
+          expect(err).toBeNull()
+          expect(loaded.Security.Enabled).toBe(true)
+          expect(loaded.Security.Level == projTestEntity.SecurityLevelStandard).toBe(true)
+          expect(loaded.Security.Guardian.AntiFrida).toBe(true)
+        })
+    })
+}
+
+func TestLegacyConfigs() {
+  describe("legacy project configs", () => {
+      it("loads author as company and migrates on save", () => {
+          var repo = new ProjectRepository()
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          writeConfig(dir, "{\"type\":\"webapp\",\"name\":\"MyWeb\",\"version\":\"1.0.0\",\"author\":\"acme\",\"package\":\"com.acme.myweb\",\"web_url\":\"https://example.com\",\"web_mode\":\"external\",\"min_sdk\":24,\"target_sdk\":36}")
+          var loaded, err = repo.Load(projTestContext.Background(), dir)
+          expect(err).toBeNull()
+          expect(loaded.Company).toBe("acme")
+          expect(loaded.PackageName).toBe("com.acme.myweb")
+          expect(repo.Save(projTestContext.Background(), loaded, dir)).toBeNull()
+          var data = readConfig(dir)
+          expect(projTestStrings.Contains(data, "\"company\": \"acme\"")).toBe(true)
+          expect(projTestStrings.Contains(data, "\"author\"")).toBe(false)
+          // When both fields exist, company wins.
+          writeConfig(dir, "{\"type\":\"webapp\",\"name\":\"MyWeb\",\"version\":\"1.0.0\",\"author\":\"old\",\"company\":\"new\",\"package\":\"com.new.myweb\",\"web_url\":\"https://example.com\",\"web_mode\":\"external\"}")
+          var both, bothErr = repo.Load(projTestContext.Background(), dir)
+          expect(bothErr).toBeNull()
+          expect(both.Company).toBe("new")
+        })
+      it("loads icon_source_url for migration and drops it on save", () => {
+          var repo = new ProjectRepository()
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          writeConfig(dir, "{\"type\":\"webapp\",\"name\":\"MyWeb\",\"version\":\"1.0.0\",\"company\":\"acme\",\"package\":\"com.acme.myweb\",\"web_url\":\"https://example.com\",\"web_mode\":\"external\",\"icon_source\":\"site\",\"icon_source_url\":\"https://example.com\",\"min_sdk\":24,\"target_sdk\":36}")
+          var loaded, err = repo.Load(projTestContext.Background(), dir)
+          expect(err).toBeNull()
+          expect(loaded.IconSource).toBe(projTestEntity.IconSourceSite)
+          expect(loaded.LegacyIconSourceURL).toBe("https://example.com")
+          expect(repo.Save(projTestContext.Background(), loaded, dir)).toBeNull()
+          var data = readConfig(dir)
+          expect(projTestStrings.Contains(data, "\"icon_source_url\"")).toBe(false)
+          expect(projTestStrings.Contains(data, "\"icon_source\": \"site\"")).toBe(true)
+          expect(projTestStrings.Contains(data, "\"web_url\": \"https://example.com\"")).toBe(true)
+        })
+    })
+}
+
+func TestProjectLoadValidation() {
+  describe("project config loading", () => {
+      it("rejects a traversal project name and an injected package", () => {
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          writeConfig(dir, "{\"type\":\"webapp\",\"name\":\"../../tmp/evil\",\"version\":\"1.0.0\",\"company\":\"x\",\"package\":\"com.example.app\"}")
+          var _, nameErr = new ProjectRepository().Load(projTestContext.Background(), dir)
+          expect(nameErr).not.toBeNull()
+          writeConfig(dir, "{\"type\":\"webapp\",\"name\":\"GoodName\",\"version\":\"1.0.0\",\"company\":\"x\",\"package\":\"com.example\\ninjected\"}")
+          var _, packageErr = new ProjectRepository().Load(projTestContext.Background(), dir)
+          expect(packageErr).not.toBeNull()
+        })
+      it("rejects an invalid version, malformed JSON and a missing file", () => {
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          var repo = new ProjectRepository()
+          var _, missingErr = repo.Load(projTestContext.Background(), dir)
+          expect(missingErr).not.toBeNull()
+          writeConfig(dir, "not json")
+          var _, parseErr = repo.Load(projTestContext.Background(), dir)
+          expect(parseErr).not.toBeNull()
+          writeConfig(dir, "{\"type\":\"webapp\",\"name\":\"GoodName\",\"version\":\"not-a-version\",\"company\":\"x\",\"package\":\"com.example.app\"}")
+          var _, versionErr = repo.Load(projTestContext.Background(), dir)
+          expect(versionErr).not.toBeNull()
+        })
+      it("reports Exists only for a real config file", () => {
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          var repo = new ProjectRepository()
+          expect(repo.Exists(projTestContext.Background(), dir)).toBe(false)
+          writeConfig(dir, "{}")
+          expect(repo.Exists(projTestContext.Background(), dir)).toBe(true)
+          var dirAsConfig = projTempDir()
+          defer projTestOs.RemoveAll(dirAsConfig)
+          expect(projTestOs.Mkdir(projTestFilepath.Join(dirAsConfig, "tamk.config"), 0o755)).toBeNull()
+          expect(repo.Exists(projTestContext.Background(), dirAsConfig)).toBe(false)
+        })
+    })
+}
+
+func TestProjectSaveAtomic() {
+  describe("project config saving", () => {
+      it("writes atomically with 0644 and no temp left behind", () => {
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          var project = &projTestEntity.Project{
+            Type: projTestEntity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
+            Company: "Dev", PackageName: "com.dev.mycli",
+          }
+          expect(new ProjectRepository().Save(projTestContext.Background(), project, dir)).toBeNull()
+          var info, statErr = projTestOs.Stat(projTestFilepath.Join(dir, "tamk.config"))
+          expect(statErr).toBeNull()
+          expect(info.Mode().Perm() == 0o644).toBe(true)
+          var entries, readErr = projTestOs.ReadDir(dir)
+          expect(readErr).toBeNull()
+          expect(len(entries)).toBe(1)
+        })
+      it("preserves the permissions of an existing config", () => {
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          writeConfig(dir, "{}")
+          expect(projTestOs.Chmod(projTestFilepath.Join(dir, "tamk.config"), 0o600)).toBeNull()
+          var project = &projTestEntity.Project{
+            Type: projTestEntity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
+            Company: "Dev", PackageName: "com.dev.mycli",
+          }
+          expect(new ProjectRepository().Save(projTestContext.Background(), project, dir)).toBeNull()
+          var info, _ = projTestOs.Stat(projTestFilepath.Join(dir, "tamk.config"))
+          expect(info.Mode().Perm() == 0o600).toBe(true)
+        })
+      it("replaces a symlinked config instead of following it", () => {
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          var target = projTestFilepath.Join(dir, "elsewhere.json")
+          expect(projTestOs.WriteFile(target, []byte("keep"), 0o644)).toBeNull()
+          expect(projTestOs.Symlink(target, projTestFilepath.Join(dir, "tamk.config"))).toBeNull()
+          var project = &projTestEntity.Project{
+            Type: projTestEntity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
+            Company: "Dev", PackageName: "com.dev.mycli",
+          }
+          expect(new ProjectRepository().Save(projTestContext.Background(), project, dir)).toBeNull()
+          var kept, _ = projTestOs.ReadFile(target)
+          expect(string(kept)).toBe("keep")
+          var info, _ = projTestOs.Lstat(projTestFilepath.Join(dir, "tamk.config"))
+          expect(info.Mode()&projTestOs.ModeSymlink == 0).toBe(true)
+        })
+      it("dispatches through the repository contract", () => {
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          var repo: *ProjectRepositoryBase = new ProjectRepository()
+          var project = &projTestEntity.Project{
+            Type: projTestEntity.ProjectTypeConsole, Name: "MyCli", Version: "1.0.0",
+            Company: "Dev", PackageName: "com.dev.mycli",
+          }
+          expect(repo.Exists(projTestContext.Background(), dir)).toBe(false)
+          expect(repo.Save(projTestContext.Background(), project, dir)).toBeNull()
+          expect(repo.Exists(projTestContext.Background(), dir)).toBe(true)
+          var loaded, err = repo.Load(projTestContext.Background(), dir)
+          expect(err).toBeNull()
+          expect(loaded.Name).toBe("MyCli")
+        })
+    })
+}

@@ -1,0 +1,335 @@
+package download
+
+import testBytes from "bytes"
+import testContext from "context"
+import testErrors from "errors"
+import testHttp from "net/http"
+import testHttptest from "net/http/httptest"
+import testOs from "os"
+import testFilepath from "path/filepath"
+import testStrings from "strings"
+import progress from "tamk/progress"
+import { describe, expect, it } from "gecko/test"
+
+// The same cases as the Go original (URL table, 404, size limit,
+// valid download) against a local loopback server, plus the
+// coverage the original never had: Fetch, redirects, progress,
+// cancellation, symlink and temp-file behavior. No test leaves
+// loopback.
+func downloadServer(): *testHttptest.Server {
+  return testHttptest.NewServer(testHttp.HandlerFunc(func(w: testHttp.ResponseWriter, r: *testHttp.Request) {
+        switch (r.URL.Path) {
+          case "/missing": {
+            testHttp.NotFound(w, r)
+          }
+          case "/redirect-ok": {
+            testHttp.Redirect(w, r, "/ok", testHttp.StatusFound)
+          }
+          case "/redirect-downgrade": {
+            testHttp.Redirect(w, r, "http://example.com/x.jar", testHttp.StatusFound)
+          }
+          case "/redirect-loop": {
+            testHttp.Redirect(w, r, "/redirect-loop", testHttp.StatusFound)
+          }
+          case "/chunked": {
+            // Flush before the body so no Content-Length is
+            // declared, like a server streaming an artifact.
+            w.WriteHeader(testHttp.StatusOK)
+            var flusher, ok = w.(testHttp.Flusher)
+            if (ok) {
+              flusher.Flush()
+            }
+            w.Write([]byte(testStrings.Repeat("b", 100)))
+          }
+          default {
+            w.Write([]byte(testStrings.Repeat("a", 100)))
+          }
+        }
+      }))
+}
+
+func downloadTempDir(): string {
+  var dir, err = testOs.MkdirTemp("", "tamk-download-test-")
+  if (err != null) {
+    throw `mkdir temp: ${err}`
+  }
+  return dir
+}
+
+func leftoverTemps(dir: string): int {
+  var entries, err = testOs.ReadDir(dir)
+  if (err != null) {
+    throw `read dir: ${err}`
+  }
+  var count = 0
+  for (entry of entries) {
+    if (testStrings.HasPrefix(entry.Name(), ".tamk-download-")) {
+      count++
+    }
+  }
+  return count
+}
+
+func TestValidateURL() {
+  describe("ValidateURL", () => {
+      it("accepts HTTPS and loopback HTTP", () => {
+          var cases = []string{
+            "https://example.com/x.jar",
+            "http://127.0.0.1:8080/x",
+            "http://localhost/x",
+            "http://[::1]/x",
+          }
+          for (u of cases) {
+            expect(ValidateURL(u)).toBeNull()
+          }
+        })
+      it("refuses plain HTTP, other schemes and malformed URLs", () => {
+          var cases = []string{
+            "http://example.com/x.jar",
+            "http://192.168.1.1/x",
+            "ftp://example.com/x",
+            "javascript:alert(1)",
+            "not a url",
+            "",
+          }
+          for (u of cases) {
+            expect(ValidateURL(u)).not.toBeNull()
+          }
+        })
+      it("refuses embedded credentials that would leak into errors", () => {
+          expect(ValidateURL("https://user:secret@example.com/x.jar")).not.toBeNull()
+          expect(ValidateURL("http://user@localhost/x")).not.toBeNull()
+        })
+    })
+}
+
+func TestToFile() {
+  describe("ToFile", () => {
+      it("fails on 404 and leaves no file behind", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "out.bin")
+          var err = ToFile(testContext.Background(), srv.URL + "/missing", dest, 1024)
+          expect(err).not.toBeNull()
+          var _, statErr = testOs.Stat(dest)
+          expect(testOs.IsNotExist(statErr)).toBe(true)
+          expect(leftoverTemps(dir)).toBe(0)
+        })
+      it("refuses a declared body over the limit", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "out.bin")
+          var err = ToFile(testContext.Background(), srv.URL + "/big", dest, 10)
+          expect(err).not.toBeNull()
+          expect(testStrings.Contains(`${err}`, "exceeds 10 bytes")).toBe(true)
+          var _, statErr = testOs.Stat(dest)
+          expect(testOs.IsNotExist(statErr)).toBe(true)
+        })
+      it("refuses an undeclared body over the limit while streaming", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "out.bin")
+          var err = ToFile(testContext.Background(), srv.URL + "/chunked", dest, 10)
+          expect(err).not.toBeNull()
+          var _, statErr = testOs.Stat(dest)
+          expect(testOs.IsNotExist(statErr)).toBe(true)
+          expect(leftoverTemps(dir)).toBe(0)
+        })
+      it("downloads the exact bytes with owner-only permissions", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "nested", "out.bin")
+          var err = ToFile(testContext.Background(), srv.URL + "/ok", dest, 1024)
+          expect(err).toBeNull()
+          var data, readErr = testOs.ReadFile(dest)
+          expect(readErr).toBeNull()
+          expect(len(data)).toBe(100)
+          expect(string(data)).toBe(testStrings.Repeat("a", 100))
+          var info, statErr = testOs.Stat(dest)
+          expect(statErr).toBeNull()
+          expect(info.Mode().Perm() == 0o600).toBe(true)
+          expect(leftoverTemps(testFilepath.Dir(dest))).toBe(0)
+        })
+      it("keeps the previous file intact when the download fails", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "out.bin")
+          expect(testOs.WriteFile(dest, []byte("previous"), 0o644)).toBeNull()
+          var err = ToFile(testContext.Background(), srv.URL + "/missing", dest, 1024)
+          expect(err).not.toBeNull()
+          var data, _ = testOs.ReadFile(dest)
+          expect(string(data)).toBe("previous")
+        })
+      it("replaces a symlink at the destination instead of following it", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var target = testFilepath.Join(dir, "target.bin")
+          var dest = testFilepath.Join(dir, "out.bin")
+          expect(testOs.WriteFile(target, []byte("keep"), 0o644)).toBeNull()
+          expect(testOs.Symlink(target, dest)).toBeNull()
+          var err = ToFile(testContext.Background(), srv.URL + "/ok", dest, 1024)
+          expect(err).toBeNull()
+          var kept, _ = testOs.ReadFile(target)
+          expect(string(kept)).toBe("keep")
+          var info, statErr = testOs.Lstat(dest)
+          expect(statErr).toBeNull()
+          expect(info.Mode()&testOs.ModeSymlink == 0).toBe(true)
+          var data, _ = testOs.ReadFile(dest)
+          expect(len(data)).toBe(100)
+        })
+      it("refuses a negative limit before any request", () => {
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "out.bin")
+          var err = ToFile(testContext.Background(), "https://example.com/x", dest, -1)
+          expect(err).not.toBeNull()
+          var _, statErr = testOs.Stat(dest)
+          expect(testOs.IsNotExist(statErr)).toBe(true)
+        })
+    })
+}
+
+func TestFetch() {
+  describe("Fetch", () => {
+      it("returns the body within the limit, exactly at the limit too", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var data, err = Fetch(testContext.Background(), srv.URL + "/ok", 100)
+          expect(err).toBeNull()
+          expect(len(data)).toBe(100)
+        })
+      it("refuses a body over the limit", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var _, err = Fetch(testContext.Background(), srv.URL + "/ok", 99)
+          expect(err).not.toBeNull()
+        })
+      it("reports a non-200 as HTTPError callers can recover", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var _, err = Fetch(testContext.Background(), srv.URL + "/missing", 1024)
+          expect(err).not.toBeNull()
+          var httpErr: *HTTPError
+          expect(testErrors.As(err, &httpErr)).toBe(true)
+          expect(httpErr.StatusCode).toBe(404)
+          expect(httpErr.URL).toBe(srv.URL + "/missing")
+          expect(`${err}`).toBe(`download failed: HTTP 404 from ${srv.URL}/missing`)
+        })
+      it("honors a cancelled context", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var ctx, cancel = testContext.WithCancel(testContext.Background())
+          cancel()
+          var _, err = Fetch(ctx, srv.URL + "/ok", 1024)
+          expect(err).not.toBeNull()
+        })
+    })
+}
+
+func TestRedirects() {
+  describe("redirects", () => {
+      it("follows a redirect that stays on loopback", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var data, err = Fetch(testContext.Background(), srv.URL + "/redirect-ok", 1024)
+          expect(err).toBeNull()
+          expect(len(data)).toBe(100)
+        })
+      it("refuses a redirect to plain HTTP off loopback", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var _, err = Fetch(testContext.Background(), srv.URL + "/redirect-downgrade", 1024)
+          expect(err).not.toBeNull()
+          expect(testStrings.Contains(`${err}`, "non-HTTPS")).toBe(true)
+        })
+      it("bounds a redirect loop", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var _, err = Fetch(testContext.Background(), srv.URL + "/redirect-loop", 1024)
+          expect(err).not.toBeNull()
+          expect(testStrings.Contains(`${err}`, "too many redirects")).toBe(true)
+        })
+      it("refuses an HTTPS downgrade even to loopback", () => {
+          var first, firstErr = testHttp.NewRequest("GET", "https://example.com/x.jar", null)
+          expect(firstErr).toBeNull()
+          var next, nextErr = testHttp.NewRequest("GET", "http://127.0.0.1/x.jar", null)
+          expect(nextErr).toBeNull()
+          var err = checkRedirect(next, []*testHttp.Request{first})
+          expect(err).not.toBeNull()
+          expect(testStrings.Contains(`${err}`, "downgrade")).toBe(true)
+          var secure, secureErr = testHttp.NewRequest("GET", "https://cdn.example.com/x.jar", null)
+          expect(secureErr).toBeNull()
+          expect(checkRedirect(secure, []*testHttp.Request{first})).toBeNull()
+        })
+    })
+}
+
+func TestProgress() {
+  describe("ToFileWithProgress", () => {
+      it("reports measured bytes and a final call with the total", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "out.bin")
+          var reports: []int64 = []
+          var totals: []int64 = []
+          var err = ToFileWithProgress(testContext.Background(), srv.URL + "/ok", dest, 1024, (written: int64, total: int64) => {
+              reports = append(reports, written)
+              totals = append(totals, total)
+            })
+          expect(err).toBeNull()
+          expect(len(reports) > 0).toBe(true)
+          expect(reports[len(reports) - 1] == 100).toBe(true)
+          expect(totals[len(totals) - 1] == 100).toBe(true)
+          for (i, written of reports) {
+            expect(written <= 100).toBe(true)
+            if (i > 0) {
+              expect(written >= reports[i - 1]).toBe(true)
+            }
+          }
+        })
+      it("reports an unknown total as -1, never invented", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "out.bin")
+          var finalTotal: int64 = 0
+          var err = ToFileWithProgress(testContext.Background(), srv.URL + "/chunked", dest, 1024, (written: int64, total: int64) => {
+              finalTotal = total
+            })
+          expect(err).toBeNull()
+          expect(finalTotal == -1).toBe(true)
+        })
+      it("drives the progress spinner with real bytes", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "out.bin")
+          var buf: testBytes.Buffer
+          var err = progress.RunBytes(&buf, "Downloading artifact", (report: func(written: int64, total: int64)): error => {
+              return ToFileWithProgress(testContext.Background(), srv.URL + "/ok", dest, 1024, report)
+            })
+          expect(err).toBeNull()
+          expect(testStrings.Contains(buf.String(), "Downloading artifact...")).toBe(true)
+          expect(testStrings.Contains(buf.String(), "✓ Downloading artifact (")).toBe(true)
+          expect(testStrings.Contains(buf.String(), "\033")).toBe(false)
+          var data, _ = testOs.ReadFile(dest)
+          expect(len(data)).toBe(100)
+        })
+    })
+}

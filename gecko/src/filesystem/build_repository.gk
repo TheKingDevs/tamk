@@ -1,0 +1,171 @@
+package filesystem
+
+import buildContext from "context"
+import buildSha256 from "crypto/sha256"
+import buildHex from "encoding/hex"
+import buildJson from "encoding/json"
+import buildIo from "io"
+import buildOs from "os"
+import buildFilepath from "path/filepath"
+import buildRuntime from "runtime"
+import buildSort from "sort"
+import buildStrconv from "strconv"
+import buildSync from "sync"
+import buildEntity from "tamk/entity"
+import { BuildRepository as BuildContract } from "tamk/repository"
+
+// BuildRepository is the file-backed build-cache state: a
+// SHA-256 fingerprint of the project sources and the .build_cache
+// record it is compared against. It extends the repository
+// contract, so callers depend on the base class.
+export class BuildRepository extends BuildContract {
+  constructor() {
+    super()
+  }
+
+  CalculateProjectHash(ctx: buildContext.Context, projectPath: string): (string, error) {
+    var sourceFiles = collectSourceFiles(projectPath)
+    // Hash files on a bounded pool (TAMK_JOBS overrides, 1 =
+    // serial), then combine in sorted order: the fingerprint is
+    // deterministic regardless of completion order.
+    var workers = buildRuntime.NumCPU()
+    var jobs, jobsErr = buildStrconv.Atoi(buildOs.Getenv("TAMK_JOBS"))
+    if (jobsErr == null && jobs > 0) {
+      workers = jobs
+    }
+    if (workers < 1) {
+      workers = 1
+    }
+    if (workers > 8) {
+      workers = 8
+    }
+    var sums = make([]string, len(sourceFiles))
+    var errs = make([]error, len(sourceFiles))
+    var sem = make(chan bool, workers)
+    var wg: buildSync.WaitGroup
+    for (i, file of sourceFiles) {
+      wg.Add(1)
+      go func(index: int, path: string) {
+        defer wg.Done()
+        sem <- true
+        defer func() { <-sem }()
+        var f, openErr = buildOs.Open(path)
+        if (openErr != null) {
+          sums[index] = "missing"
+          return
+        }
+        defer f.Close()
+        var hasher = buildSha256.New()
+        var _, copyErr = buildIo.Copy(hasher, f)
+        if (copyErr != null) {
+          errs[index] = copyErr
+          return
+        }
+        sums[index] = buildHex.EncodeToString(hasher.Sum(null))
+      }(i, file)
+    }
+    wg.Wait()
+    var hasher = buildSha256.New()
+    for (i, file of sourceFiles) {
+      if (errs[i] != null) {
+        return "", errs[i]
+      }
+      var relPath, relErr = buildFilepath.Rel(projectPath, file)
+      if (relErr != null) {
+        return "", relErr
+      }
+      hasher.Write([]byte(relPath))
+      hasher.Write([]byte{0})
+      hasher.Write([]byte(sums[i]))
+      hasher.Write([]byte{0})
+    }
+    return buildHex.EncodeToString(hasher.Sum(null)), null
+  }
+
+  LoadCache(ctx: buildContext.Context, projectPath: string): (*buildEntity.BuildCache, error) {
+    var data, readErr = buildOs.ReadFile(buildFilepath.Join(projectPath, ".build_cache"))
+    if (readErr != null) {
+      return null, readErr
+    }
+    var entry: CacheEntry
+    var parseErr = buildJson.Unmarshal(data, &entry)
+    if (parseErr != null) {
+      return null, parseErr
+    }
+    return &buildEntity.BuildCache{Hash: entry.Hash}, null
+  }
+
+  SaveCache(ctx: buildContext.Context, projectPath: string, cache: *buildEntity.BuildCache): error {
+    if (cache == null) {
+      return error("cannot save a missing build cache")
+    }
+    var data, marshalErr = buildJson.Marshal(CacheEntry{Hash: cache.Hash})
+    if (marshalErr != null) {
+      return marshalErr
+    }
+    return writeFileAtomic(buildFilepath.Join(projectPath, ".build_cache"), data, 0o644)
+  }
+
+  MustRecompile(ctx: buildContext.Context, projectPath: string, currentHash: string): (bool, error) {
+    var cache, err = this.LoadCache(ctx, projectPath)
+    if (err != null) {
+      return true, null
+    }
+    if (cache.Hash == currentHash) {
+      return false, null
+    }
+    return true, null
+  }
+}
+
+// CacheEntry is the on-disk shape of .build_cache. Exported for
+// the same bridge reason as ProjectConfig.
+export interface CacheEntry {
+  Hash: string `json:"hash"`
+  Timestamp: string `json:"timestamp"`
+}
+
+var ignoredDirs = map[string]bool{
+  ".git": true,
+  "node_modules": true,
+  "secret": true,
+  ".idea": true,
+  "build": true,
+  ".gradle": true,
+  ".tamk-run": true,
+  "cache": true,
+}
+
+// collectSourceFiles lists what the fingerprint covers: everything
+// under src/ and res/ outside the ignored directories, plus the
+// manifest and tamk.config. The walk does not descend into
+// symlinked directories.
+func collectSourceFiles(projectPath: string): []string {
+  var files: []string
+  var watchDirs = []string{"src", "res"}
+  for (dir of watchDirs) {
+    var dirPath = buildFilepath.Join(projectPath, dir)
+    buildFilepath.Walk(dirPath, func(path: string, info: buildOs.FileInfo, err: error): error {
+        if (err != null || info.IsDir()) {
+          if (info != null && info.IsDir() && ignoredDirs[info.Name()]) {
+            return buildFilepath.SkipDir
+          }
+          return null
+        }
+        files = append(files, path)
+        return null
+      })
+  }
+  var watchFiles = []string{"AndroidManifest.xml", "tamk.config"}
+  for (name of watchFiles) {
+    var path = buildFilepath.Join(projectPath, name)
+    var _, statErr = buildOs.Stat(path)
+    if (statErr == null) {
+      files = append(files, path)
+    }
+  }
+  buildSort.Strings(files)
+  return files
+}
+
+export { CalculateProjectHash, LoadCache, SaveCache, MustRecompile }

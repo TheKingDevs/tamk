@@ -1,0 +1,135 @@
+package filesystem
+
+import buildTestContext from "context"
+import buildTestOs from "os"
+import buildTestFilepath from "path/filepath"
+import buildTestEntity from "tamk/entity"
+import { describe as buildDescribe, expect as buildExpect, it as buildIt } from "gecko/test"
+
+// The Go original shipped only benchmarks for this repository, no
+// correctness cases; these are the coverage it never had. The
+// benchmark itself has no equivalent in the Gecko test runner
+// yet, which the migration plan names as a loss.
+func buildTempDir(): string {
+  var dir, err = buildTestOs.MkdirTemp("", "tamk-build-test-")
+  if (err != null) {
+    throw `mkdir temp: ${err}`
+  }
+  return dir
+}
+
+func writeProjectFile(root: string, rel: string, content: string) {
+  var path = buildTestFilepath.Join(root, buildTestFilepath.FromSlash(rel))
+  var mkdirErr = buildTestOs.MkdirAll(buildTestFilepath.Dir(path), 0o755)
+  if (mkdirErr != null) {
+    throw `mkdir: ${mkdirErr}`
+  }
+  var err = buildTestOs.WriteFile(path, []byte(content), 0o644)
+  if (err != null) {
+    throw `write: ${err}`
+  }
+}
+
+func projectHash(repo: *BuildRepository, dir: string): string {
+  var hash, err = repo.CalculateProjectHash(buildTestContext.Background(), dir)
+  if (err != null) {
+    throw `hash: ${err}`
+  }
+  return hash
+}
+
+func TestCalculateProjectHash() {
+  buildDescribe("CalculateProjectHash", () => {
+      buildIt("is deterministic and changes with source content", () => {
+          var repo = new BuildRepository()
+          var dir = buildTempDir()
+          defer buildTestOs.RemoveAll(dir)
+          writeProjectFile(dir, "src/Main.kt", "fun main() {}")
+          writeProjectFile(dir, "res/values/strings.xml", "<resources/>")
+          writeProjectFile(dir, "AndroidManifest.xml", "<manifest/>")
+          writeProjectFile(dir, "tamk.config", "{}")
+          var first = projectHash(repo, dir)
+          buildExpect(len(first)).toBe(64)
+          buildExpect(projectHash(repo, dir)).toBe(first)
+          writeProjectFile(dir, "src/Main.kt", "fun main() { println(1) }")
+          buildExpect(projectHash(repo, dir) == first).toBe(false)
+        })
+      buildIt("ignores build output, secrets and tool directories", () => {
+          var repo = new BuildRepository()
+          var dir = buildTempDir()
+          defer buildTestOs.RemoveAll(dir)
+          writeProjectFile(dir, "src/Main.kt", "fun main() {}")
+          var before = projectHash(repo, dir)
+          writeProjectFile(dir, "src/build/generated.kt", "generated")
+          writeProjectFile(dir, "src/secret/keystore.txt", "secret")
+          writeProjectFile(dir, "res/.gradle/state.xml", "state")
+          writeProjectFile(dir, "src/node_modules/pkg/index.js", "pkg")
+          buildExpect(projectHash(repo, dir)).toBe(before)
+        })
+      buildIt("hashes an empty project as the empty fingerprint", () => {
+          var dir = buildTempDir()
+          defer buildTestOs.RemoveAll(dir)
+          var hash = projectHash(new BuildRepository(), dir)
+          buildExpect(hash).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        })
+      buildIt("gives the same fingerprint serially and with invalid TAMK_JOBS", () => {
+          var repo = new BuildRepository()
+          var dir = buildTempDir()
+          defer buildTestOs.RemoveAll(dir)
+          for (i = 0; i < 20; i++) {
+            writeProjectFile(dir, `src/File${i}.kt`, `content ${i}`)
+          }
+          var parallel = projectHash(repo, dir)
+          var saved, hadJobs = buildTestOs.LookupEnv("TAMK_JOBS")
+          defer func() {
+            if (hadJobs) {
+              buildTestOs.Setenv("TAMK_JOBS", saved)
+            } else {
+              buildTestOs.Unsetenv("TAMK_JOBS")
+            }
+          }()
+          buildTestOs.Setenv("TAMK_JOBS", "1")
+          buildExpect(projectHash(repo, dir)).toBe(parallel)
+          buildTestOs.Setenv("TAMK_JOBS", "not-a-number")
+          buildExpect(projectHash(repo, dir)).toBe(parallel)
+          buildTestOs.Setenv("TAMK_JOBS", "64")
+          buildExpect(projectHash(repo, dir)).toBe(parallel)
+        })
+    })
+}
+
+func TestBuildCache() {
+  buildDescribe("build cache", () => {
+      buildIt("round-trips and decides recompilation", () => {
+          var repo = new BuildRepository()
+          var dir = buildTempDir()
+          defer buildTestOs.RemoveAll(dir)
+          var must, mustErr = repo.MustRecompile(buildTestContext.Background(), dir, "abc")
+          buildExpect(mustErr).toBeNull()
+          buildExpect(must).toBe(true)
+          buildExpect(repo.SaveCache(buildTestContext.Background(), dir, &buildTestEntity.BuildCache{Hash: "abc"})).toBeNull()
+          var cache, loadErr = repo.LoadCache(buildTestContext.Background(), dir)
+          buildExpect(loadErr).toBeNull()
+          buildExpect(cache.Hash).toBe("abc")
+          var again, _ = repo.MustRecompile(buildTestContext.Background(), dir, "abc")
+          buildExpect(again).toBe(false)
+          var changed, _ = repo.MustRecompile(buildTestContext.Background(), dir, "def")
+          buildExpect(changed).toBe(true)
+          var entries, _ = buildTestOs.ReadDir(dir)
+          buildExpect(len(entries)).toBe(1)
+        })
+      buildIt("reports a missing or corrupt cache and recompiles", () => {
+          var repo = new BuildRepository()
+          var dir = buildTempDir()
+          defer buildTestOs.RemoveAll(dir)
+          var _, missingErr = repo.LoadCache(buildTestContext.Background(), dir)
+          buildExpect(missingErr).not.toBeNull()
+          buildExpect(buildTestOs.WriteFile(buildTestFilepath.Join(dir, ".build_cache"), []byte("not json"), 0o644)).toBeNull()
+          var _, corruptErr = repo.LoadCache(buildTestContext.Background(), dir)
+          buildExpect(corruptErr).not.toBeNull()
+          var must, mustErr = repo.MustRecompile(buildTestContext.Background(), dir, "abc")
+          buildExpect(mustErr).toBeNull()
+          buildExpect(must).toBe(true)
+        })
+    })
+}

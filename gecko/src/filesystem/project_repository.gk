@@ -1,0 +1,156 @@
+package filesystem
+
+import projectContext from "context"
+import projectJson from "encoding/json"
+import projectOs from "os"
+import projectFilepath from "path/filepath"
+import projectEntity from "tamk/entity"
+import { ProjectRepository as ProjectContract } from "tamk/repository"
+import projectValueobject from "tamk/valueobject"
+
+// ProjectRepository is the file-backed project persistence: one
+// tamk.config JSON file per project directory. It extends the
+// repository contract, so callers depend on the base class and
+// get this implementation by dispatch.
+export class ProjectRepository extends ProjectContract {
+  constructor() {
+    super()
+  }
+
+  Save(ctx: projectContext.Context, project: *projectEntity.Project, path: string): error {
+    if (project == null) {
+      return error("cannot save a missing project")
+    }
+    // Never persist another engine's fields, whatever the caller
+    // set.
+    project.NormalizeTypeFields()
+    var cfg = ProjectConfig{
+      Type: project.Type,
+      Template: project.Template,
+      Name: project.Name,
+      Version: project.Version,
+      Company: project.Company,
+      PackageName: project.PackageName,
+      WebURL: project.WebURL,
+      WebMode: string(project.WebMode),
+      AuthReturnURL: project.AuthReturnURL,
+      IconSource: project.IconSource,
+      UIFramework: string(project.UIFramework),
+      MinSDK: project.MinSDK,
+      TargetSDK: project.TargetSDK,
+    }
+    // Only include the security config when it is enabled.
+    if (project.Security.Enabled) {
+      cfg.Security = &project.Security
+    }
+    var data, marshalErr = projectJson.MarshalIndent(cfg, "", "  ")
+    if (marshalErr != null) {
+      return error("failed to marshal config", marshalErr)
+    }
+    return writeFileAtomic(projectFilepath.Join(path, "tamk.config"), data, 0o644)
+  }
+
+  Load(ctx: projectContext.Context, path: string): (*projectEntity.Project, error) {
+    var tamkConfigPath = projectFilepath.Join(path, "tamk.config")
+    var data, readErr = projectOs.ReadFile(tamkConfigPath)
+    if (readErr != null) {
+      return null, error(`failed to read ${tamkConfigPath}`, readErr)
+    }
+    var cfg: ProjectConfig
+    var parseErr = projectJson.Unmarshal(data, &cfg)
+    if (parseErr != null) {
+      return null, error("failed to parse config", parseErr)
+    }
+    // A cloned project's tamk.config is untrusted input: name and
+    // package become file paths and generated Kotlin, so validate
+    // before use.
+    var _, nameErr = projectValueobject.NewProjectName(cfg.Name)
+    if (nameErr != null) {
+      return null, error("invalid project config", nameErr)
+    }
+    var _, packageErr = projectValueobject.NewPackageName(cfg.PackageName)
+    if (packageErr != null) {
+      return null, error("invalid project config", packageErr)
+    }
+    if (cfg.Version != "") {
+      var _, versionErr = projectValueobject.ParseVersion(cfg.Version)
+      if (versionErr != null) {
+        return null, error("invalid project config", versionErr)
+      }
+    }
+    var company = cfg.Company
+    if (company == "") {
+      company = cfg.LegacyAuthor
+    }
+    var project = &projectEntity.Project{
+      Name: cfg.Name,
+      Type: cfg.Type,
+      Template: cfg.Template,
+      Version: cfg.Version,
+      Company: company,
+      PackageName: cfg.PackageName,
+      WebURL: cfg.WebURL,
+      WebMode: projectEntity.WebContentMode(cfg.WebMode),
+      AuthReturnURL: cfg.AuthReturnURL,
+      IconSource: cfg.IconSource,
+      UIFramework: projectEntity.UIFramework(cfg.UIFramework),
+      MinSDK: cfg.MinSDK,
+      TargetSDK: cfg.TargetSDK,
+      LegacyIconSourceURL: cfg.LegacyIconSourceURL,
+    }
+    // Drop fields from another engine (older configs leaked
+    // web_url into ui_apk/console projects) instead of failing
+    // the build.
+    project.NormalizeTypeFields()
+    if (cfg.Security != null) {
+      project.Security = *cfg.Security
+    }
+    return project, null
+  }
+
+  Exists(ctx: projectContext.Context, path: string): bool {
+    var info, err = projectOs.Stat(projectFilepath.Join(path, "tamk.config"))
+    return err == null && !info.IsDir()
+  }
+}
+
+/**
+ * ProjectConfig is the on-disk shape of tamk.config. The JSON
+ * field names are the file format and must not drift. It is
+ * exported because a shape with capitalized fields only carries
+ * them across the bridge when the shape itself is exported; the
+ * Go original kept the same fields on a private type.
+ */
+export interface ProjectConfig {
+  Type: projectEntity.ProjectType `json:"type"`
+  // Template records the named template the project came from
+  // ("simple", "counter", "webLab"); omitted for --type creations
+  // and older projects.
+  Template: string `json:"template,omitempty"`
+  Name: string `json:"name"`
+  Version: string `json:"version"`
+  Company: string `json:"company"`
+  // LegacyAuthor is read-only compatibility: configs written
+  // before the field was renamed carry "author" instead of
+  // "company". It is never written back (omitempty and Save
+  // leaves it empty), so the next save migrates the config to
+  // "company".
+  LegacyAuthor: string `json:"author,omitempty"`
+  PackageName: string `json:"package"`
+  WebURL: string `json:"web_url,omitempty"`
+  WebMode: string `json:"web_mode,omitempty"`
+  AuthReturnURL: string `json:"auth_return_url,omitempty"`
+  IconSource: string `json:"icon_source,omitempty"`
+  UIFramework: string `json:"ui_framework,omitempty"`
+  MinSDK: int `json:"min_sdk,omitempty"`
+  TargetSDK: int `json:"target_sdk,omitempty"`
+  Security: *projectEntity.SecurityConfig `json:"security,omitempty"`
+  // LegacyIconSourceURL is read-only compatibility, like
+  // LegacyAuthor: configs written before the icon origin moved
+  // to local state carry "icon_source_url" duplicating web_url.
+  // It is never written back (omitempty and Save leaves it
+  // empty), so the next save migrates the config without it.
+  LegacyIconSourceURL: string `json:"icon_source_url,omitempty"`
+}
+
+export { Save, Load, Exists }

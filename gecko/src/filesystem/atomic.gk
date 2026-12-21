@@ -1,0 +1,76 @@
+// Package filesystem implements the file-backed repositories:
+// project config, build cache and templates on disk. Every write
+// lands atomically (temp file in the same directory, flush,
+// rename), so a crash or a full disk never leaves a truncated
+// tamk.config, cache record or generated file behind, and a
+// symlink at the destination is replaced instead of followed.
+package filesystem
+
+import atomicOs from "os"
+import atomicFilepath from "path/filepath"
+import atomicStrings from "strings"
+
+// writeFileAtomic writes data to path via a temp file in the same
+// directory and a rename over the destination. The destination
+// directory must already exist. An existing regular file keeps
+// its permissions; a new file gets perm. A symlink at path is
+// replaced by the rename, never followed to its target.
+func writeFileAtomic(path: string, data: []byte, perm: atomicOs.FileMode): error {
+  var dir = atomicFilepath.Dir(path)
+  var tmp, tmpErr = atomicOs.CreateTemp(dir, ".tamk-write-*")
+  if (tmpErr != null) {
+    return tmpErr
+  }
+  var tmpName = tmp.Name()
+  defer atomicOs.Remove(tmpName)
+  var mode = perm
+  var info, statErr = atomicOs.Lstat(path)
+  if (statErr == null && info.Mode().IsRegular()) {
+    mode = info.Mode().Perm()
+  }
+  var _, writeErr = tmp.Write(data)
+  if (writeErr != null) {
+    tmp.Close()
+    return writeErr
+  }
+  var chmodErr = tmp.Chmod(mode)
+  if (chmodErr != null) {
+    tmp.Close()
+    return chmodErr
+  }
+  // Flush before the rename so a crash right after it cannot
+  // leave a renamed but empty file that looks like real state.
+  var syncErr = tmp.Sync()
+  if (syncErr != null) {
+    tmp.Close()
+    return syncErr
+  }
+  var closeErr = tmp.Close()
+  if (closeErr != null) {
+    return closeErr
+  }
+  return atomicOs.Rename(tmpName, path)
+}
+
+// ensureDirWithinRoot refuses a directory that resolves outside
+// root through a symlink. The lexical check (config.SecurePath)
+// cannot see symlinks: a cloned project shipping src as a symlink
+// to elsewhere must not receive generated files outside the
+// project. Both paths must exist. The check and the later rename
+// are not one atomic step, so a local attacker swapping a
+// directory for a symlink in between is out of scope; the threat
+// here is a crafted project tree, not a racing local process.
+func ensureDirWithinRoot(root: string, dir: string): error {
+  var rootReal, rootErr = atomicFilepath.EvalSymlinks(root)
+  if (rootErr != null) {
+    return error(`cannot resolve project directory ${root}`, rootErr)
+  }
+  var dirReal, dirErr = atomicFilepath.EvalSymlinks(dir)
+  if (dirErr != null) {
+    return error(`cannot resolve destination directory ${dir}`, dirErr)
+  }
+  if (dirReal != rootReal && !atomicStrings.HasPrefix(dirReal, rootReal + string(atomicOs.PathSeparator))) {
+    return error(`destination directory ${dir} resolves outside the project directory`)
+  }
+  return null
+}
