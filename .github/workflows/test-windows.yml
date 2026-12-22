@@ -218,7 +218,7 @@ jobs:
         env:
           TAMK_KEYSTORE_PASSWORD: tamk-ci-test-password
         run: |
-          & $env:TAMK_EXE build
+          & $env:TAMK_EXE -V build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Analyze the APK and verify its signature
