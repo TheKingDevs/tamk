@@ -81,6 +81,20 @@ func composeRoots(): []MavenCoordinate {
   }
 }
 
+// ComposeRootCoordinates returns the pinned Compose roots recorded
+// in new projects so Gradle export and the lockfile name the same set
+// the build resolves.
+func ComposeRootCoordinates(): []string {
+  var roots = composeRoots()
+  var out = make([]string, 0, len(roots))
+  for (var root of roots) {
+    out = append(out, root.String())
+  }
+  return out
+}
+
+export { ComposeRootCoordinates }
+
 // skipMavenCoordinate drops artifacts the toolchain already provides.
 func skipMavenCoordinate(coord: MavenCoordinate): bool {
   if (coord.Group != "org.jetbrains.kotlin") {

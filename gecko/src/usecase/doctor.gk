@@ -1,0 +1,424 @@
+package usecase
+
+import doctorContext from "context"
+import doctorOs from "os"
+import doctorFilepath from "path/filepath"
+import doctorRuntime from "runtime"
+import doctorSort from "sort"
+import doctorStrings from "strings"
+import doctorTime from "time"
+import doctorConfig from "tamk/config"
+import doctorEntity from "tamk/entity"
+import doctorFilesystem from "tamk/filesystem"
+import doctorTools from "tamk/tools"
+
+// DoctorCheck is one measured fact about this machine. Status is
+// ok, warn, fail or info; a fail makes the command exit non-zero.
+// ID is stable for scripts; Name is the human label.
+interface DoctorCheck {
+  ID: string `json:"id"`
+  Name: string `json:"name"`
+  Status: string `json:"status"`
+  Detail: string `json:"detail,omitempty"`
+  Path: string `json:"path,omitempty"`
+  Version: string `json:"version,omitempty"`
+  Fix: string `json:"fix,omitempty"`
+}
+
+interface DoctorSummary {
+  OK: int `json:"ok"`
+  Warn: int `json:"warn"`
+  Fail: int `json:"fail"`
+  Info: int `json:"info"`
+}
+
+interface DoctorReport {
+  SchemaVersion: int `json:"schemaVersion"`
+  OK: bool `json:"ok"`
+  TamkVersion: string `json:"tamkVersion"`
+  Platform: string `json:"platform"`
+  Environment: string `json:"environment"`
+  Summary: DoctorSummary `json:"summary"`
+  Checks: []DoctorCheck `json:"checks"`
+}
+
+// DoctorOptions selects the optional project checks and whether
+// tool versions are probed by running each tool once. Probing is
+// the only execution doctor does; it never downloads, installs,
+// extracts, repairs or writes anything.
+interface DoctorOptions {
+  ProjectPath: string
+  NoProbe: bool
+}
+
+interface DoctorUseCase {
+  cfg: *doctorConfig.Config
+  tools: *doctorTools.ToolManager
+}
+
+func NewDoctorUseCase(cfg: *doctorConfig.Config, manager: *doctorTools.ToolManager): *DoctorUseCase {
+  return &DoctorUseCase{cfg: cfg, tools: manager}
+}
+
+var doctorToolNames = []string{"java", "keytool", "javac", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+
+// Run measures the machine with default options.
+func (uc: *DoctorUseCase) Run(ctx: doctorContext.Context): DoctorReport {
+  return uc.RunWithOptions(ctx, DoctorOptions{})
+}
+
+// RunWithOptions measures the machine: it inspects every build tool
+// read-only (Inspect never provisions), optionally probes versions,
+// checks disk and memory, asks adb about devices when adb exists,
+// and checks the named project when one is given. It does not probe
+// the network: a DNS or captive-portal hiccup would be a false
+// alarm, while the first build that needs the network already names
+// the download that failed.
+func (uc: *DoctorUseCase) RunWithOptions(ctx: doctorContext.Context, opts: DoctorOptions): DoctorReport {
+  var report = DoctorReport{
+    SchemaVersion: 1,
+    OK:            true,
+    TamkVersion:   doctorConfig.DisplayVersion(),
+    Platform:      doctorRuntime.GOOS + "/" + doctorRuntime.GOARCH,
+    Environment:   string(uc.cfg.Env),
+  }
+  var add = func(check: DoctorCheck) {
+    switch (check.Status) {
+      case "fail": {
+        report.OK = false
+        report.Summary.Fail++
+      }
+      case "warn": {
+        report.Summary.Warn++
+      }
+      case "info": {
+        report.Summary.Info++
+      }
+      default {
+        report.Summary.OK++
+      }
+    }
+    report.Checks = append(report.Checks, check)
+  }
+  add(DoctorCheck{ID: "tamk", Name: "tamk", Status: "ok", Detail: "version " + doctorConfig.DisplayVersion(), Version: doctorConfig.DisplayVersion()})
+  add(DoctorCheck{ID: "platform", Name: "platform", Status: "info", Detail: report.Platform + " (" + report.Environment + ")"})
+  var stateStatus, stateDetail, stateFix = stateDirCheck(uc.cfg.TAMKHome)
+  add(DoctorCheck{ID: "state-directory", Name: "state directory", Status: stateStatus, Path: uc.cfg.TAMKHome, Detail: stateDetail, Fix: stateFix})
+  var toolsDetail = "not provisioned yet; run 'tamk setup'"
+  {
+    var info, err = doctorOs.Stat(uc.cfg.ToolsDir)
+    if (err == null && info.IsDir()) {
+      toolsDetail = "present"
+    }
+  }
+  add(DoctorCheck{ID: "tools-directory", Name: "tools directory", Status: "info", Path: uc.cfg.ToolsDir, Detail: toolsDetail})
+  {
+    var free, total, ok = diskSpace(existingAncestor(uc.cfg.TAMKHome))
+    if (ok) {
+      var status = "ok"
+      var fix = ""
+      if (free < 1<<30) {
+        status = "warn"
+        fix = "free at least 1 GB before downloading build tools or building a Compose app"
+      }
+      add(DoctorCheck{ID: "disk", Name: "disk", Status: status, Detail: `${humanBytes(free)} free of ${humanBytes(total)}`, Fix: fix})
+    } else {
+      add(DoctorCheck{ID: "disk", Name: "disk", Status: "info", Detail: "free space could not be measured on this platform"})
+    }
+  }
+  var totalMB = totalRAMMB()
+  if (totalMB == 0) {
+    totalMB = platformMemoryMB()
+  }
+  if (totalMB > 0) {
+    var status = "ok"
+    var fix = ""
+    if (totalMB < 2048) {
+      status = "warn"
+      fix = "builds will be slow and may be killed; close other apps before building"
+    }
+    add(DoctorCheck{ID: "memory", Name: "memory", Status: status, Detail: `${totalMB:d} MB total`, Fix: fix})
+  } else {
+    add(DoctorCheck{ID: "memory", Name: "memory", Status: "info", Detail: "total memory could not be measured on this platform"})
+  }
+  for (var name of doctorToolNames) {
+    add(uc.toolCheck(ctx, name, opts.NoProbe))
+  }
+  add(uc.androidJarCheck())
+  add(uc.deviceCheck(ctx))
+  if (opts.ProjectPath != "") {
+    for (var check of uc.projectChecks(opts.ProjectPath)) {
+      add(check)
+    }
+  }
+  return report
+}
+
+func (uc: *DoctorUseCase) toolCheck(ctx: doctorContext.Context, name: string, noProbe: bool): DoctorCheck {
+  var inspection = uc.tools.Inspect(name)
+  if (!inspection.Present) {
+    return DoctorCheck{
+      ID: "tool." + name, Name: name, Status: "fail", Detail: "not found",
+      Fix: missingToolFix(name),
+    }
+  }
+  var origin = "system copy"
+  if (inspection.Managed) {
+    origin = "pinned copy"
+  }
+  var check = DoctorCheck{ID: "tool." + name, Name: name, Status: "ok", Path: inspection.Path, Detail: origin}
+  if (noProbe) {
+    check.Detail = origin + "; version not probed (--no-probe)"
+    return check
+  }
+  var version = probeDoctorTool(ctx, name, inspection.Reference)
+  check.Version = version
+  if (version == "unknown" && name != "zipalign") {
+    check.Status = "warn"
+    check.Detail = origin + ", but its version could not be read; it may not run"
+    check.Fix = "run 'tamk setup' to provision the pinned copy"
+    return check
+  }
+  if (doctorTools.BelowMinimum(name, version)) {
+    var minimum, _ = doctorTools.MinimumVersion(name)
+    check.Status = "warn"
+    check.Detail = `${origin}, version ${version} is below the supported minimum ${minimum}`
+    check.Fix = "run 'tamk setup' to provision the pinned copy"
+    return check
+  }
+  if (version != "" && version != "unknown") {
+    check.Detail = origin + ", version " + version
+  }
+  return check
+}
+
+func probeDoctorTool(ctx: doctorContext.Context, name: string, reference: string): string {
+  if (name == "zipalign") {
+    return doctorTools.ZipalignVersion(reference)
+  }
+  var argv = toolArgv(reference)
+  switch (name) {
+    case "aapt2", "apksigner", "bundletool": {
+      argv = append(argv, "version")
+    }
+    case "kotlinc": {
+      argv = append(argv, "-version")
+    }
+    case "d8", "r8": {
+      argv = append(argv, "--version")
+    }
+    default {
+      argv = append(argv, "-version")
+    }
+  }
+  var probeCtx, cancel = doctorContext.WithTimeout(ctx, 45*doctorTime.Second)
+  defer cancel()
+  return doctorTools.ProbeVersion(probeCtx, argv)
+}
+
+func missingToolFix(name: string): string {
+  if (doctorConfig.IsTermuxEnv()) {
+    switch (name) {
+      case "java", "keytool", "javac": {
+        return "pkg install -y openjdk-21"
+      }
+      case "aapt2": {
+        return "pkg install -y aapt2"
+      }
+      case "zipalign": {
+        return "pkg install -y aapt"
+      }
+    }
+  }
+  if (name == "java" || name == "keytool" || name == "javac") {
+    return doctorTools.JDKInstallGuidance()
+  }
+  return "run 'tamk setup' to download the pinned build tools"
+}
+
+func (uc: *DoctorUseCase) androidJarCheck(): DoctorCheck {
+  var path = uc.cfg.SDKPath
+  var info, err = doctorOs.Stat(path)
+  if (err != null) {
+    return DoctorCheck{ID: "android-jar", Name: "android.jar", Status: "warn", Path: path, Detail: "not present yet; setup extracts it from the binary", Fix: "run 'tamk setup'"}
+  }
+  return DoctorCheck{ID: "android-jar", Name: "android.jar", Status: "ok", Path: path, Detail: humanBytes(info.Size())}
+}
+
+func (uc: *DoctorUseCase) deviceCheck(ctx: doctorContext.Context): DoctorCheck {
+  var devices = NewDeviceUseCase(uc.cfg)
+  var adb = devices.ADBPath()
+  if (adb == "") {
+    return DoctorCheck{ID: "adb", Name: "adb", Status: "info", Detail: "not found; only needed to install on a device or read its logs", Fix: devices.ADBInstallGuidance()}
+  }
+  var list, err = devices.List(ctx)
+  if (err != null) {
+    return DoctorCheck{ID: "adb", Name: "adb", Status: "warn", Path: adb, Detail: "found, but listing devices failed", Fix: "run 'tamk device' for the guided connection flow"}
+  }
+  var ready = 0
+  var names: []string
+  for (var device of list) {
+    if (device.State == "device") {
+      ready++
+      var label = device.Serial
+      if (device.Model != "") {
+        label += " (" + device.Model + ")"
+      }
+      names = append(names, label)
+    }
+  }
+  var detail = `${len(list):d} device(s) known, ${ready:d} ready`
+  if (len(names) > 0) {
+    detail += ": " + doctorStrings.Join(names, ", ")
+  }
+  return DoctorCheck{ID: "adb", Name: "adb", Status: "ok", Path: adb, Detail: detail}
+}
+
+// projectChecks validates the project as written: config load
+// (which already validates profiles, capabilities, OTA and
+// dependencies), manifest presence, keystore presence, and whether
+// a lockfile exists. Nothing is written.
+func (uc: *DoctorUseCase) projectChecks(projectPath: string): []DoctorCheck {
+  var repo = doctorFilesystem.ProjectRepositoryAsContract()
+  var project, err = repo.Load(doctorContext.Background(), projectPath)
+  if (err != null) {
+    return []DoctorCheck{{
+        ID: "project.config", Name: "project config", Status: "fail",
+        Path: doctorFilepath.Join(projectPath, "tamk.config"), Detail: err.Error(),
+        Fix: "fix tamk.config, or run doctor inside a project folder",
+      }}
+  }
+  var checks = []DoctorCheck{{
+      ID: "project.config", Name: "project config", Status: "ok",
+      Path:   doctorFilepath.Join(projectPath, "tamk.config"),
+      Detail: `${project.Name}, ${project.Type}, package ${project.PackageName}, version ${project.Version} (${project.VersionCode:d})`,
+    }}
+  if (project.Type != doctorEntity.ProjectTypeConsole) {
+    var manifest = doctorFilepath.Join(projectPath, "AndroidManifest.xml")
+    var _, manifestErr = doctorOs.Stat(manifest)
+    if (manifestErr != null) {
+      checks = append(checks, DoctorCheck{
+          ID: "project.manifest", Name: "project manifest", Status: "fail",
+          Path: manifest, Detail: "AndroidManifest.xml is missing",
+          Fix: "restore it from the template or recreate the project",
+        })
+    } else {
+      checks = append(checks, DoctorCheck{
+          ID: "project.manifest", Name: "project manifest", Status: "ok", Path: manifest,
+        })
+    }
+    var keystore = doctorFilepath.Join(projectPath, "secret", "project.keystore")
+    var _, keystoreErr = doctorOs.Stat(keystore)
+    if (keystoreErr != null) {
+      checks = append(checks, DoctorCheck{
+          ID: "project.keystore", Name: "project keystore", Status: "warn",
+          Path: keystore, Detail: "signing key not found; builds cannot sign",
+          Fix: "recreate the project interactively to generate a key, or restore secret/project.keystore from backup",
+        })
+    } else {
+      checks = append(checks, DoctorCheck{
+          ID: "project.keystore", Name: "project keystore", Status: "ok", Path: keystore,
+        })
+    }
+  }
+  var profiles = project.SortedProfileNames()
+  if (len(profiles) > 0) {
+    checks = append(checks, DoctorCheck{
+        ID: "project.profiles", Name: "build profiles", Status: "info",
+        Detail: "debug, release, " + doctorStrings.Join(profiles, ", "),
+      })
+  }
+  if (len(project.Capabilities) > 0) {
+    var names = make([]string, 0, len(project.Capabilities))
+    for (var capability of project.Capabilities) {
+      names = append(names, string(capability))
+    }
+    doctorSort.Strings(names)
+    checks = append(checks, DoctorCheck{
+        ID: "project.capabilities", Name: "WebApp capabilities", Status: "info",
+        Detail: doctorStrings.Join(names, ", "),
+      })
+  }
+  if (project.OTA != null) {
+    checks = append(checks, DoctorCheck{
+        ID: "project.ota", Name: "WebApp OTA", Status: "info",
+        Detail: `channel ${project.OTA.Channel}, runtime ${project.OTA.RuntimeVersion:d}`,
+      })
+  }
+  var lockPath = doctorFilepath.Join(projectPath, LockFileName)
+  {
+    var _, err = doctorOs.Stat(lockPath)
+    if (err == null) {
+      checks = append(checks, DoctorCheck{
+          ID: "project.lock", Name: "lockfile", Status: "ok", Path: lockPath,
+        })
+    } else {
+      checks = append(checks, DoctorCheck{
+          ID: "project.lock", Name: "lockfile", Status: "info", Path: lockPath,
+          Detail: "not written yet; the first build or 'tamk lock' writes it",
+        })
+    }
+  }
+  return checks
+}
+
+// stateDirCheck reports the state directory without writing a probe
+// file into it: doctor is read-only, so writability is judged from
+// the directory mode, and the detail says so.
+func stateDirCheck(path: string): (status: string, detail: string, fix: string) {
+  if (path == "") {
+    return "warn", "not configured", "point TAMK_HOME at a writable directory"
+  }
+  var info, err = doctorOs.Stat(path)
+  if (err == null && info.IsDir()) {
+    if (info.Mode().Perm()&0o200 != 0) {
+      return "ok", "present and writable by its owner", ""
+    }
+    return "warn", "present but not writable by its owner",
+    "fix the directory permissions, or point TAMK_HOME at a writable directory"
+  }
+  var parent = doctorFilepath.Dir(path)
+  {
+    var parentInfo, parentErr = doctorOs.Stat(parent)
+    if (parentErr == null && parentInfo.IsDir()) {
+      return "info", "will be created on first use", "run 'tamk setup'"
+    }
+  }
+  return "warn", "does not exist yet", "run 'tamk setup', or point TAMK_HOME at a writable directory"
+}
+
+func humanBytes(size: int64): string {
+  const unit = 1024
+  if (size < unit) {
+    return `${size:d} B`
+  }
+  var value = float64(size)
+  for (var suffix of []string{"KB", "MB", "GB", "TB"}) {
+    value /= unit
+    if (value < unit) {
+      return `${value:.1f} ${suffix}`
+    }
+  }
+  return `${value/1024.0:.1f} PB`
+}
+
+// existingAncestor returns path or its nearest existing parent, so
+// disk space measures the filesystem the state directory will live
+// on even before first setup creates it.
+func existingAncestor(path: string): string {
+  for (true) {
+    {
+      var _, err = doctorOs.Stat(path)
+      if (err == null) {
+        return path
+      }
+    }
+    var parent = doctorFilepath.Dir(path)
+    if (parent == path) {
+      return path
+    }
+    path = parent
+  }
+}
+
+export { DoctorCheck, DoctorSummary, DoctorReport, DoctorOptions, DoctorUseCase, NewDoctorUseCase, Run, RunWithOptions }

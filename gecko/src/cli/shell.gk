@@ -37,7 +37,9 @@ func newShellCmd(cfg: *shellConfig.Config, createUC: *shellUsecase.CreateProject
     Args:  noArgs(""),
     Long: `Open an interactive shell with the same commands as the CLI
 (create, build, dev, install, logs, device, libs, templates,
-setup, update, run, version) plus cd, pwd, history and help.
+doctor, lock, lint, test, analyze, launch, export, import, ci,
+ota, template, setup, update, run, version) plus cd, pwd,
+history and help.
 'help' lists them; 'help device-use' shows a command's full help,
 exactly like 'tamk help device-use'.`,
     RunE: func(cmd: *shellCobra.Command, args: []string): error {
@@ -105,7 +107,13 @@ func (s: *ShellState) run(): error {
 // the very same command as outside the shell (delegate), so
 // flags, validation and error wording can never drift between
 // the two surfaces.
-var shellCommands = []string{"help", "create", "templates", "build", "dev", "run", "install", "logs", deviceCommandName, "libs", "setup", "update", "version", "cd", "pwd", "history", "exit", "quit"}
+var shellCommands = []string{
+  "help", "create", "templates", "build", "dev", "run", "install",
+  "logs", deviceCommandName, "libs", "doctor", "lock", "lint",
+  "test", "analyze", "launch", "export", "import", "ci", "ota",
+  "template", "setup", "update", "version",
+  "cd", "pwd", "history", "exit", "quit",
+}
 
 func (s: *ShellState) exec(input: string): error {
   var parts = shellStrings.Fields(input)
@@ -157,7 +165,7 @@ func (s: *ShellState) exec(input: string): error {
       return s.showVersion()
     }
     case "create": {
-      return s.delegate(newCreateCmd(s.createUC), args)
+      return s.delegate(newCreateCmd(s.createUC, s.cfg), args)
     }
     case "templates": {
       return s.delegate(newTemplatesCmd(), args)
@@ -191,6 +199,39 @@ func (s: *ShellState) exec(input: string): error {
     }
     case "libs": {
       return s.delegate(newLibsCmd(s.cfg), args)
+    }
+    case "doctor": {
+      return s.delegate(newDoctorCmd(s.cfg, s.toolMgr), args)
+    }
+    case "lock": {
+      return s.delegate(newLockCmd(s.buildUC), args)
+    }
+    case "lint": {
+      return s.delegate(newLintCmd(), args)
+    }
+    case "test": {
+      return s.delegate(newTestCmd(s.cfg, s.toolMgr), args)
+    }
+    case "analyze": {
+      return s.delegate(newAnalyzeCmd(s.cfg, s.toolMgr), args)
+    }
+    case "launch": {
+      return s.delegate(newLaunchCmd(s.cfg, s.buildUC, s.projRepo), args)
+    }
+    case "export": {
+      return s.delegate(newExportCmd(), args)
+    }
+    case "import": {
+      return s.delegate(newImportCmd(s.cfg, s.createUC), args)
+    }
+    case "ci": {
+      return s.delegate(newCICmd(), args)
+    }
+    case "ota": {
+      return s.delegate(newOTACmd(), args)
+    }
+    case "template": {
+      return s.delegate(newTemplateCmd(s.cfg, s.createUC), args)
     }
     default {
       var msg = `unknown command ${quote(cmd)}.`
@@ -243,6 +284,17 @@ func (s: *ShellState) showHelp(): error {
     ShellEntry{cmd: "device [--list|--connect|--remove <id>]", desc: "Status, known devices, guided Wi-Fi connect, remove"},
     ShellEntry{cmd: "device pair|disconnect|use|methods", desc: "Pairing, disconnect, remembered default, method matrix"},
     ShellEntry{cmd: "libs [list|install|remove|installed|classpath]", desc: "Manage Android libraries"},
+    ShellEntry{cmd: "doctor [--json] [-p <project>]", desc: "Check tools, versions, disk, memory, devices"},
+    ShellEntry{cmd: "lock [--check]", desc: "Write or verify tamk.lock.json"},
+    ShellEntry{cmd: "lint [--strict] [--json]", desc: "Check the project as written (tamk rules)"},
+    ShellEntry{cmd: "test [--json]", desc: "Run JVM unit tests from src/test/kotlin"},
+    ShellEntry{cmd: "analyze <file.apk|file.aab>", desc: "Inspect a built package"},
+    ShellEntry{cmd: "launch [--device <id>] [--no-logs]", desc: "Build, install, open the app, follow logs"},
+    ShellEntry{cmd: "export [--format gradle]", desc: "Export to Gradle / Android Studio"},
+    ShellEntry{cmd: "import <gradle-project>", desc: "Import a simple Gradle project"},
+    ShellEntry{cmd: "ci generate [--play-internal]", desc: "Generate GitHub Actions CI for the project"},
+    ShellEntry{cmd: "ota keygen|pack|verify", desc: "Signed OTA for internal WebApp assets"},
+    ShellEntry{cmd: "template keygen|pack|install|list", desc: "Signed community templates"},
     ShellEntry{cmd: "setup", desc: "Download build tools and create the debug signing key"},
     ShellEntry{cmd: "update", desc: "Check for and install updates"},
     ShellEntry{cmd: "version", desc: "Version, environment and working directory"},

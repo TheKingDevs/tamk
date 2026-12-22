@@ -1,0 +1,181 @@
+package usecase
+
+import doctorTestContext from "context"
+import doctorTestOs from "os"
+import doctorTestFilepath from "path/filepath"
+import doctorTestStrings from "strings"
+import doctorTestConfig from "tamk/config"
+import doctorTestTools from "tamk/tools"
+
+// DoctorFakeTools reports every tool as absent or present without
+// touching the real tools directory: doctor must measure, never
+// provision, so the fake also proves Inspect is the only lookup.
+class DoctorFakeTools extends doctorTestTools.ToolManager {
+  present: bool
+
+  constructor(present: bool) {
+    super()
+    this.present = present
+  }
+
+  Inspect(name: string): doctorTestTools.ToolInspection {
+    if (!this.present) {
+      return doctorTestTools.ToolInspection{Name: name}
+    }
+    return doctorTestTools.ToolInspection{
+      Name: name, Present: true,
+      Path: "/tools/" + name, Reference: "/tools/" + name, Managed: true,
+    }
+  }
+}
+
+func doctorCheckByID(report: DoctorReport, id: string): DoctorCheck {
+  for (var check of report.Checks) {
+    if (check.ID == id) {
+      return check
+    }
+  }
+  return DoctorCheck{}
+}
+
+func doctorTestConfigFor(t: *TestT): *doctorTestConfig.Config {
+  var home = t.TempDir()
+  return &doctorTestConfig.Config{
+    Env: doctorTestConfig.EnvUnknown, TAMKHome: home,
+    ToolsDir: doctorTestFilepath.Join(home, "tools"),
+    SDKPath:  doctorTestFilepath.Join(home, "tools", "android.jar"),
+  }
+}
+
+func TestDoctorReportsMissingToolsWithoutProvisioning() {
+  var t = newTestT()
+  defer t.finish()
+  t.Setenv("TAMK_ADB", doctorTestFilepath.Join(t.TempDir(), "no-adb-here"))
+  var cfg = doctorTestConfigFor(t)
+  var report = NewDoctorUseCase(cfg, new DoctorFakeTools(false)).
+  RunWithOptions(doctorTestContext.Background(), DoctorOptions{NoProbe: true})
+  if (report.OK) {
+    t.Errorf("report OK with every tool missing: %+v", report.Summary)
+  }
+  if (report.SchemaVersion != 1 || report.Platform == "" || report.TamkVersion == "") {
+    t.Errorf("report identity = %+v", report)
+  }
+  var counted = report.Summary.OK + report.Summary.Warn + report.Summary.Fail + report.Summary.Info
+  if (counted != len(report.Checks)) {
+    t.Errorf("summary counts %d of %d checks", counted, len(report.Checks))
+  }
+  for (var name of doctorToolNames) {
+    var check = doctorCheckByID(report, "tool."+name)
+    if (check.Status != "fail" || check.Fix == "") {
+      t.Errorf("tool check %s = %+v, want fail with a fix", name, check)
+    }
+  }
+  if (doctorCheckByID(report, "state-directory").Status != "ok") {
+    t.Errorf("state directory check = %+v", doctorCheckByID(report, "state-directory"))
+  }
+  if (doctorCheckByID(report, "adb").Status != "info") {
+    t.Errorf("adb check = %+v, want info when adb is absent", doctorCheckByID(report, "adb"))
+  }
+  if (doctorCheckByID(report, "android-jar").Status != "warn") {
+    t.Errorf("android-jar check = %+v, want warn when absent", doctorCheckByID(report, "android-jar"))
+  }
+  // Read-only: nothing may appear in the state directory.
+  var entries, err = doctorTestOs.ReadDir(cfg.TAMKHome)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (len(entries) != 0) {
+    t.Errorf("doctor wrote into the state directory: %v", entries)
+  }
+}
+
+func TestDoctorPresentToolsNoProbe() {
+  var t = newTestT()
+  defer t.finish()
+  t.Setenv("TAMK_ADB", doctorTestFilepath.Join(t.TempDir(), "no-adb-here"))
+  var cfg = doctorTestConfigFor(t)
+  var report = NewDoctorUseCase(cfg, new DoctorFakeTools(true)).
+  RunWithOptions(doctorTestContext.Background(), DoctorOptions{NoProbe: true})
+  for (var name of doctorToolNames) {
+    var check = doctorCheckByID(report, "tool."+name)
+    if (check.Status != "ok" || !doctorTestStrings.Contains(check.Detail, "not probed")) {
+      t.Errorf("tool check %s = %+v, want ok and unprobed", name, check)
+    }
+    if (check.Version != "") {
+      t.Errorf("tool check %s probed a version despite NoProbe: %q", name, check.Version)
+    }
+  }
+}
+
+func TestDoctorProjectChecks() {
+  var t = newTestT()
+  defer t.finish()
+  t.Setenv("TAMK_ADB", doctorTestFilepath.Join(t.TempDir(), "no-adb-here"))
+  var cfg = doctorTestConfigFor(t)
+  var uc = NewDoctorUseCase(cfg, new DoctorFakeTools(true))
+  var broken = writeExtProject(t, `{"type":"ui_apk","name":"MyApp"}`)
+  var report = uc.RunWithOptions(doctorTestContext.Background(),
+    DoctorOptions{NoProbe: true, ProjectPath: broken})
+  var configCheck = doctorCheckByID(report, "project.config")
+  if (configCheck.Status != "fail" || configCheck.Fix == "") {
+    t.Errorf("broken project config check = %+v, want fail with a fix", configCheck)
+  }
+  var dir = writeExtProject(t, extUIConfig)
+  report = uc.RunWithOptions(doctorTestContext.Background(),
+    DoctorOptions{NoProbe: true, ProjectPath: dir})
+  if (doctorCheckByID(report, "project.config").Status != "ok") {
+    t.Errorf("project config check = %+v", doctorCheckByID(report, "project.config"))
+  }
+  if (doctorCheckByID(report, "project.manifest").Status != "fail") {
+    t.Errorf("manifest check = %+v, want fail when missing", doctorCheckByID(report, "project.manifest"))
+  }
+  if (doctorCheckByID(report, "project.keystore").Status != "warn") {
+    t.Errorf("keystore check = %+v, want warn when missing", doctorCheckByID(report, "project.keystore"))
+  }
+  if (doctorCheckByID(report, "project.lock").Status != "info") {
+    t.Errorf("lock check = %+v, want info before the first build", doctorCheckByID(report, "project.lock"))
+  }
+  writeExtFile(t, dir, "AndroidManifest.xml", extCleanManifest)
+  writeExtFile(t, dir, "secret/project.keystore", "key")
+  writeExtFile(t, dir, LockFileName, "{}")
+  report = uc.RunWithOptions(doctorTestContext.Background(),
+    DoctorOptions{NoProbe: true, ProjectPath: dir})
+  for (var id of []string{"project.manifest", "project.keystore", "project.lock"}) {
+    if (doctorCheckByID(report, id).Status != "ok") {
+      t.Errorf("%s check = %+v, want ok", id, doctorCheckByID(report, id))
+    }
+  }
+}
+
+func TestDoctorHelpers() {
+  var t = newTestT()
+  defer t.finish()
+  if (humanBytes(512) != "512 B" || humanBytes(2048) != "2.0 KB" ||
+  humanBytes(5<<20) != "5.0 MB" || humanBytes(3<<30) != "3.0 GB") {
+    t.Errorf("humanBytes = %q %q %q %q",
+      humanBytes(512), humanBytes(2048), humanBytes(5<<20), humanBytes(3<<30))
+  }
+  var dir = t.TempDir()
+  var nested = doctorTestFilepath.Join(dir, "a", "b", "c")
+  if (existingAncestor(nested) != dir) {
+    t.Errorf("existingAncestor(%q) = %q, want %q", nested, existingAncestor(nested), dir)
+  }
+  if (existingAncestor(dir) != dir) {
+    t.Errorf("existingAncestor(%q) = %q", dir, existingAncestor(dir))
+  }
+  var status, _, fix = stateDirCheck("")
+  if (status != "warn" || fix == "") {
+    t.Errorf("stateDirCheck(empty) = %q fix %q", status, fix)
+  }
+  status, _, _ = stateDirCheck(dir)
+  if (status != "ok") {
+    t.Errorf("stateDirCheck(existing) = %q, want ok", status)
+  }
+  status, _, _ = stateDirCheck(doctorTestFilepath.Join(dir, "not-created"))
+  if (status != "info") {
+    t.Errorf("stateDirCheck(creatable) = %q, want info", status)
+  }
+  if (missingToolFix("kotlinc") == "" || missingToolFix("java") == "") {
+    t.Errorf("missingToolFix must always name a remedy")
+  }
+}

@@ -612,9 +612,13 @@ var injectedResources = map[string]string{
 // project declared it. A debug APK is for the developer's own device
 // and must never be distributed.
 func hardenManifest(root *manifestNode, packageName string, debug bool) (inject map[string]string, warnings []string, plan guardPlan) {
-	app := root.child("application")
+	return hardenManifestForApplication(root, packageName, packageName, debug)
+}
+
+func hardenManifestForApplication(root *manifestNode, packageName, applicationPackage string, debug bool) (inject map[string]string, warnings []string, plan guardPlan) {
+	app := root.child(componentApplication)
 	if app == nil {
-		app = &manifestNode{Name: "application"}
+		app = &manifestNode{Name: componentApplication}
 		root.Children = append(root.Children, app)
 	}
 	if debug {
@@ -711,7 +715,7 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 	// library (or injected) provider run first depending on sort
 	// stability, which is exactly the window this closes.
 	isGuard := func(child *manifestNode) bool {
-		if child.Name != "provider" {
+		if child.Name != componentProvider {
 			return false
 		}
 		name := expandClassName(packageName, child.attr("android:name"))
@@ -719,7 +723,7 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 			name == legacyGuardProviderClass(packageName)
 	}
 	for _, child := range app.Children {
-		if child.Name != "provider" || isGuard(child) {
+		if child.Name != componentProvider || isGuard(child) {
 			continue
 		}
 		if order, err := strconv.Atoi(child.attr("android:initOrder")); err == nil && order >= guardInitOrder {
@@ -738,7 +742,7 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 			process := child.attr("android:process")
 			existing[process] = true
 			child.setAttr("android:name", guardProviderClass(packageName))
-			child.setAttr("android:authorities", guardAuthoritiesFor(packageName, process))
+			child.setAttr("android:authorities", guardAuthoritiesFor(applicationPackage, process))
 			child.setAttr("android:exported", attrFalse)
 			child.setAttr("android:initOrder", strconv.Itoa(guardInitOrder))
 			child.setAttr("android:directBootAware", attrTrue)
@@ -749,9 +753,9 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 		if existing[process] {
 			continue
 		}
-		provider := &manifestNode{Name: "provider"}
+		provider := &manifestNode{Name: componentProvider}
 		provider.setAttr("android:name", guardProviderClass(packageName))
-		provider.setAttr("android:authorities", guardAuthoritiesFor(packageName, process))
+		provider.setAttr("android:authorities", guardAuthoritiesFor(applicationPackage, process))
 		provider.setAttr("android:exported", attrFalse)
 		provider.setAttr("android:initOrder", strconv.Itoa(guardInitOrder))
 		// Direct-boot aware so the check also runs when a
@@ -818,9 +822,9 @@ func renameManifestComponents(app *manifestNode, packageName string) map[string]
 	rename(app, "android:manageSpaceActivity")
 	for _, child := range app.Children {
 		switch child.Name {
-		case "activity", "service", "receiver", "provider":
+		case componentActivity, componentService, componentReceiver, componentProvider:
 			rename(child, "android:name")
-		case "activity-alias":
+		case componentActivityAlias:
 			rename(child, "android:targetActivity")
 		}
 	}
@@ -870,7 +874,7 @@ func manifestProcesses(app *manifestNode, packageName string) []string {
 	seen := map[string]bool{"": true, mainProcess: true}
 	for _, child := range app.Children {
 		switch child.Name {
-		case "activity", "activity-alias", "service", "receiver", "provider":
+		case componentActivity, componentActivityAlias, componentService, componentReceiver, componentProvider:
 		default:
 			continue
 		}

@@ -3,7 +3,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -63,7 +62,7 @@ func NewRootCmd() *cobra.Command {
 	// No -p shorthand for the password: -p means --project on the
 	// commands that operate on a project. The password prompt is the
 	// normal way in; --password stays for scripts.
-	cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the password prompt; a flag value is visible in shell history and process lists)")
+	cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the prompt or TAMK_KEYSTORE_PASSWORD; a flag value is visible in shell history and process lists)")
 	cmd.SetFlagErrorFunc(humanFlagError)
 	// Build-only flags (--guardian/--optimize/--parallel/--debug)
 	// live on the build command itself, not here: as persistent
@@ -76,7 +75,7 @@ func NewRootCmd() *cobra.Command {
 	// command group.
 	cmd.CompletionOptions.DisableDefaultCmd = true
 
-	cmd.AddCommand(newCreateCmd(createUC))
+	cmd.AddCommand(newCreateCmd(createUC, cfg))
 	cmd.AddCommand(newTemplatesCmd())
 	cmd.AddCommand(newBuildCmd(buildUC, projRepo))
 	cmd.AddCommand(newDevCmd(devUC, projRepo, cfg))
@@ -89,12 +88,23 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newVersionCmd())
 	cmd.AddCommand(newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, toolMgr, projRepo))
 	cmd.AddCommand(newLibsCmd(cfg))
+	cmd.AddCommand(newDoctorCmd(cfg, toolMgr))
+	cmd.AddCommand(newLockCmd(buildUC))
+	cmd.AddCommand(newLintCmd())
+	cmd.AddCommand(newTestCmd(cfg, toolMgr))
+	cmd.AddCommand(newAnalyzeCmd(cfg, toolMgr))
+	cmd.AddCommand(newLaunchCmd(cfg, buildUC, projRepo))
+	cmd.AddCommand(newExportCmd())
+	cmd.AddCommand(newImportCmd(cfg, createUC))
+	cmd.AddCommand(newCICmd())
+	cmd.AddCommand(newOTACmd())
+	cmd.AddCommand(newTemplateCmd(cfg, createUC))
 	cmd.AddCommand(newCompletionCmd())
 
 	return cmd
 }
 
-func newCreateCmd(uc *usecase.CreateProjectUseCase) *cobra.Command {
+func newCreateCmd(uc *usecase.CreateProjectUseCase, cfg *config.Config) *cobra.Command {
 	var (
 		name          string
 		template      string
@@ -126,6 +136,8 @@ wizard, pass --template for a named template, or pass --name and
   tamk create --template webLab            WebLab app (WebApp, internal)
   tamk create --template webLab --web-mode external --url https://example.com
   tamk create --name MyApp --type ui_apk   plain starter by type
+  tamk create --template author/name@1.0.0 --name MyApp
+                                          installed community template
 
 A template implies its type and framework and supplies a default
 app name when --name is omitted (an informed name always wins).
@@ -146,6 +158,9 @@ for the full list.`,
 				}
 				_, err := fmt.Fprint(cmd.OutOrStdout(), renderTemplateList(termWidth()))
 				return err
+			}
+			if strings.Contains(template, "@") {
+				return createFromCommunityTemplate(cmd, cfg, uc, template, name, company, changed)
 			}
 			if template != "" || (name != "" && projType != "") {
 				return createProjectFromFlags(cmd.Context(), uc, createOptions{
@@ -199,7 +214,8 @@ for the full list.`,
 func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectRepository) *cobra.Command {
 	var buildTarget string
 	var projectDir string
-	var guardian, optimize, parallel, debug bool
+	var profile string
+	var guardian, optimize, parallel, debug, locked, reportJSON bool
 
 	cmd := &cobra.Command{
 		Use:   "build",
@@ -207,8 +223,18 @@ func newBuildCmd(uc *usecase.BuildProjectUseCase, projRepo *repoFS.ProjectReposi
 		Long: `Build the project in the current folder, or the one -p/--project
 points at from anywhere: tamk build -p MyApp. The keystore password
 is asked at a password prompt that shows one asterisk per character
-(or passed with --password). The build log shows only the clean
-stages; add -V/--verbose for tool names, versions and other detail.`,
+(or read from TAMK_KEYSTORE_PASSWORD, the CI path, or --password).
+The build log shows only the clean stages; add -V/--verbose for
+tool names, versions and other detail.
+
+--profile selects a build profile from tamk.config (development,
+staging and production are written into new projects; debug and
+release are built in). A profile can carry its own API URL,
+package suffix, version suffix, target and signing key.
+--locked stops unless dependencies match tamk.lock.json exactly.
+Every successful build writes tamk.lock.json and
+.tamk/build-report.json (real duration, cache state, artifact
+sizes and delta); --report-json prints the report.`,
 		Args: noArgs("To build another project folder, use -p/--project: 'tamk build -p MyApp'."),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()
@@ -241,16 +267,12 @@ stages; add -V/--verbose for tool names, versions and other detail.`,
 				return err
 			}
 
-			pwd := password
-			if pwd == "" {
-				var err error
-				pwd, err = askSecret("Keystore password:")
-				if err != nil {
-					if errors.Is(err, errPromptCanceled) {
-						return fmt.Errorf("build canceled")
-					}
-					return fmt.Errorf("keystore password required: enter it at the prompt, or pass --password")
+			pwd, err := keystorePassword(false)
+			if err != nil {
+				if err.Error() == "canceled" {
+					return fmt.Errorf("build canceled")
 				}
+				return err
 			}
 
 			result, err := uc.FullBuild(ctx, usecase.BuildInput{
@@ -261,6 +283,8 @@ stages; add -V/--verbose for tool names, versions and other detail.`,
 				Optimize:    optimize,
 				Debug:       debug,
 				Parallel:    parallel,
+				Profile:     profile,
+				Locked:      locked,
 			})
 			if err != nil {
 				return err
@@ -270,6 +294,14 @@ stages; add -V/--verbose for tool names, versions and other detail.`,
 			}
 			// FullBuild already confirms each artifact once, with a
 			// path relative to here; repeating it was duplicate noise.
+			if reportJSON && result.ReportPath != "" {
+				data, err := os.ReadFile(result.ReportPath)
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprint(cmd.OutOrStdout(), string(data))
+				return err
+			}
 			return nil
 		},
 	}
@@ -279,6 +311,9 @@ stages; add -V/--verbose for tool names, versions and other detail.`,
 	cmd.Flags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and protected")
 	cmd.Flags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
 	cmd.Flags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
+	cmd.Flags().StringVar(&profile, "profile", "", "Build profile from tamk.config: development, staging, production, debug, release or custom")
+	cmd.Flags().BoolVar(&locked, "locked", false, "Refuse unless dependencies match tamk.lock.json exactly (CI mode)")
+	cmd.Flags().BoolVar(&reportJSON, "report-json", false, "Print .tamk/build-report.json after the build")
 	return cmd
 }
 
@@ -336,7 +371,11 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 			} else {
 				uc.SetPasswordPrompt(nil)
 			}
-			if err := uc.Start(ctx, projPath, password); err != nil {
+			devPassword := password
+			if devPassword == "" {
+				devPassword = os.Getenv("TAMK_KEYSTORE_PASSWORD")
+			}
+			if err := uc.Start(ctx, projPath, devPassword); err != nil {
 				return err
 			}
 			defer uc.Stop(ctx)

@@ -241,6 +241,7 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		Type:          input.Type,
 		Template:      input.Template,
 		Version:       input.Version,
+		VersionCode:   1,
 		Company:       input.Company,
 		PackageName:   packageName,
 		WebURL:        input.WebURL,
@@ -255,6 +256,15 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 	// (minSdk 24 / targetSdk 36): the pinned Compose/AndroidX
 	// libraries declare minSdk 24, and the XML/WebApp manifests
 	// already declare android:exported, as targetSdk 31+ requires.
+	if input.Type != entity.ProjectTypeConsole {
+		project.Profiles = entity.DefaultBuildProfiles()
+	}
+	if input.Type == entity.ProjectTypeUIAPK && input.UIFramework == entity.UIFrameworkCompose {
+		project.Dependencies = ComposeRootCoordinates()
+	}
+	if input.Type == entity.ProjectTypeWebApp {
+		project.Dependencies = []string{webBrowserCoordinate}
+	}
 	project.NormalizeTypeFields()
 
 	switch input.Type {
@@ -471,20 +481,21 @@ func (uc *CreateProjectUseCase) makePlaceholders(project *entity.Project, input 
 		webURL = "file:///android_asset/index.html"
 	}
 
-	devMode := "false"
+	devMode := attrFalse
 	// File access is only for internal WebApps loading their bundled
 	// assets; an external WebApp must never reach the file system.
 	webFileAccess := attrTrue
 	if input.WebMode == entity.WebContentExternal {
-		devMode = "true"
+		devMode = attrTrue
 		webFileAccess = attrFalse
 	}
 
 	return map[string]string{
-		"NAME":    project.Name,
-		"PACKAGE": project.PackageName,
-		"VERSION": project.Version,
-		"COMPANY": project.Company,
+		"NAME":         project.Name,
+		"PACKAGE":      project.PackageName,
+		"VERSION":      project.Version,
+		"VERSION_CODE": fmt.Sprintf("%d", project.VersionCode),
+		"COMPANY":      project.Company,
 		// AUTHOR stays as a placeholder alias so user template
 		// overrides written before the rename keep rendering.
 		"AUTHOR":          project.Company,
@@ -496,6 +507,18 @@ func (uc *CreateProjectUseCase) makePlaceholders(project *entity.Project, input 
 		"TAMK_VERSION":    config.DisplayVersion(),
 		"DEV_PORT":        "8765",
 	}
+}
+
+// GenerateProjectKeystore creates secret/project.keystore for a
+// project that arrived without one (Gradle import, community
+// template), through the same keytool path as normal creation.
+// The password travels only through the environment to keytool.
+func (uc *CreateProjectUseCase) GenerateProjectKeystore(ctx context.Context, project *entity.Project, projectPath, password string) error {
+	if err := uc.generateKeystore(ctx, project, projectPath, password); err != nil {
+		return err
+	}
+	project.KeystorePath = filepath.Join(projectPath, "secret", "project.keystore")
+	return nil
 }
 
 func (uc *CreateProjectUseCase) generateKeystore(ctx context.Context, project *entity.Project, projectPath, password string) error {

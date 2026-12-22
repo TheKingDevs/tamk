@@ -19,6 +19,10 @@ func TestCompareVersions(t *testing.T) {
 		{"21.0.13", "21", 1, true},
 		{"1.8.0", "21", -1, true},
 		{"35.0.1", "35.0.0", 1, true},
+		// Numeric per component, never lexicographic: as text
+		// "35.0.2" sorts after "35.0.10", but 10 > 2.
+		{"35.0.10", "35.0.2", 1, true},
+		{"35.0.2", "35.0.10", -1, true},
 		{"unknown", "2.5.0", 0, false},
 		{"", "2.5.0", 0, false},
 		{"2.5.0", "unknown", 0, false},

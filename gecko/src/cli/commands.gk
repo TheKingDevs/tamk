@@ -1,0 +1,917 @@
+package cli
+
+import commandsJson from "encoding/json"
+import commandsErrors from "errors"
+import commandsIo from "io"
+import commandsOs from "os"
+import commandsSignal from "os/signal"
+import commandsFilepath from "path/filepath"
+import commandsSort from "sort"
+import commandsStrings from "strings"
+import commandsSyscall from "syscall"
+import commandsCobra from "github.com/spf13/cobra"
+import commandsConfig from "tamk/config"
+import commandsEntity from "tamk/entity"
+import commandsFilesystem from "tamk/filesystem"
+import commandsLogger from "tamk/logger"
+import commandsRepository from "tamk/repository"
+import commandsTools from "tamk/tools"
+import commandsUsecase from "tamk/usecase"
+import commandsValueobject from "tamk/valueobject"
+
+// The commands in this file mirror the official release's newer
+// surface: doctor, lock, lint, test, analyze, launch, export,
+// import, ci generate, ota and template. They are thin delivery
+// over the use cases, with the same flags, help text and error
+// wording; human reports wrap to the terminal width (a phone
+// terminal can be 44 columns) and --json reports carry
+// schemaVersion 1.
+
+// keystorePassword resolves the password in the one safe order:
+// --password flag, TAMK_KEYSTORE_PASSWORD environment (the CI
+// path; never in argv), then the masked prompt. allowDefault
+// keeps the historical non-interactive create behavior
+// (well-known default with a loud warning) only where it already
+// existed.
+func keystorePassword(allowDefault: bool): (string, error) {
+  if (password != "") {
+    return password, null
+  }
+  var env = commandsOs.Getenv("TAMK_KEYSTORE_PASSWORD")
+  if (env != "") {
+    return env, null
+  }
+  var pwd, err = askSecret("Keystore password:")
+  if (err == null && pwd != "") {
+    return pwd, null
+  }
+  if (commandsErrors.Is(err, errPromptCanceled)) {
+    return "", error("canceled")
+  }
+  if (allowDefault) {
+    commandsLogger.Warn("No password given: keystore created with the well-known default password \"test123\". Create the project interactively (tamk create) to choose a strong password at the password prompt for anything you publish.")
+    return "test123", null
+  }
+  return "", error("keystore password required: enter it at the prompt, set TAMK_KEYSTORE_PASSWORD, or pass --password")
+}
+
+func printJSON(cmd: *commandsCobra.Command, value: any): error {
+  var data, err = commandsJson.MarshalIndent(value, "", "  ")
+  if (err != null) {
+    return err
+  }
+  println(cmd.OutOrStdout(), string(data))
+  return null
+}
+
+func resolveOptionalProject(projectDir: string): (string, error) {
+  var cwd, _ = commandsOs.Getwd()
+  return resolveProjectDir(projectDir, cwd)
+}
+
+// printHuman wraps one human line to the terminal width, so a
+// report never runs off a 44-column phone screen. Copy-paste
+// material (keys, fingerprints, config snippets) is printed
+// unwrapped by its caller instead: wrapping it would corrupt
+// what the user pastes.
+func printHuman(out: commandsIo.Writer, line: string) {
+  printHumanWidth(out, line, termWidth())
+}
+
+func printHumanWidth(out: commandsIo.Writer, line: string, width: int) {
+  for (wrapped of wrapDisplay(line, width)) {
+    println(out, wrapped)
+  }
+}
+
+// --- doctor ---------------------------------------------------------
+func newDoctorCmd(cfg: *commandsConfig.Config, toolMgr: *commandsTools.ToolManager): *commandsCobra.Command {
+  var projectDir = ""
+  var jsonOut = false
+  var noProbe = false
+  var cmd = &commandsCobra.Command{
+    Use:   "doctor",
+    Short: "Check this machine: tools, versions, disk, memory, devices",
+    Long: `Measure this machine without changing it: tamk version, platform,
+state and tools directories, disk and memory, every build tool
+with its version and path, the Android platform jar, and adb
+devices. Doctor never downloads, installs, extracts or repairs
+anything; a missing tool is reported with the exact fix, and the
+exit code is non-zero when a check fails, so CI can gate on it.
+
+  tamk doctor                 human report
+  tamk doctor --json          machine-readable (schemaVersion 1)
+  tamk doctor -p MyApp        also check that project
+  tamk doctor --no-probe      do not run tools to read versions
+
+The network is not probed: a DNS hiccup would be a false alarm,
+and the first build that needs the network names what failed.`,
+    Args: noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var opts = commandsUsecase.DoctorOptions{NoProbe: noProbe}
+      if (projectDir != "") {
+        var projPath, err = resolveOptionalProject(projectDir)
+        if (err != null) {
+          return err
+        }
+        opts.ProjectPath = projPath
+      } else {
+        var cwd, cwdErr = commandsOs.Getwd()
+        if (cwdErr == null) {
+          var _, statErr = commandsOs.Stat(commandsFilepath.Join(cwd, "tamk.config"))
+          if (statErr == null) {
+            opts.ProjectPath = cwd
+          }
+        }
+      }
+      var report = commandsUsecase.NewDoctorUseCase(cfg, toolMgr).RunWithOptions(cmd.Context(), opts)
+      if (jsonOut) {
+        var jsonErr = printJSON(cmd, report)
+        if (jsonErr != null) {
+          return jsonErr
+        }
+      } else {
+        renderDoctor(cmd, report)
+      }
+      // The exit code is the contract CI gates on: a failing
+      // check is a failing command, in JSON mode too, after the
+      // report has been printed either way.
+      if (!report.OK) {
+        return error(`doctor found ${report.Summary.Fail} failing check(s); fix the lines marked fail above, then run 'tamk doctor' again`)
+      }
+      return null
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Also check this project folder (default: current folder when it is a project)")
+  cmd.Flags().BoolVar(&jsonOut, "json", false, "Machine-readable JSON report (schemaVersion 1)")
+  cmd.Flags().BoolVar(&noProbe, "no-probe", false, "Do not run tools to read their versions")
+  return cmd
+}
+
+func renderDoctor(cmd: *commandsCobra.Command, report: commandsUsecase.DoctorReport) {
+  renderDoctorWidth(cmd.OutOrStdout(), report, termWidth())
+}
+
+func renderDoctorWidth(out: commandsIo.Writer, report: commandsUsecase.DoctorReport, width: int) {
+  printHumanWidth(out, `tamk doctor — ${report.Platform}, ${report.Environment}`, width)
+  println(out, "")
+  for (check of report.Checks) {
+    var mark = map[string]string{"ok": "✓", "warn": "!", "fail": "✗", "info": "·"}[check.Status]
+    printHumanWidth(out, `${mark} ${padRight(check.Name, 18)} ${check.Detail}`, width)
+    if (check.Path != "" && check.Status != "ok") {
+      printHumanWidth(out, "    "+check.Path, width)
+    }
+    if (check.Fix != "") {
+      printHumanWidth(out, "    fix: "+check.Fix, width)
+    }
+  }
+  println(out, "")
+  printHumanWidth(out, `${report.Summary.OK} ok, ${report.Summary.Warn} warning(s), ${report.Summary.Fail} failing, ${report.Summary.Info} info`, width)
+}
+
+// --- lock -----------------------------------------------------------
+func newLockCmd(buildUC: *commandsUsecase.BuildProjectUseCase): *commandsCobra.Command {
+  var projectDir = ""
+  var check = false
+  var cmd = &commandsCobra.Command{
+    Use:   "lock",
+    Short: "Write or check tamk.lock.json (pinned dependency hashes)",
+    Long: `Resolve the project's dependencies and write tamk.lock.json,
+pinning every dependency and tool archive by SHA-256. Commit the
+lockfile: later builds refuse to silently re-pin a dependency
+whose bytes changed under the same coordinate, and
+'tamk build --locked' (the CI mode) stops unless the resolved
+dependencies match the lock byte for byte.
+
+  tamk lock              write/update the lockfile
+  tamk lock --check      verify only, write nothing`,
+    Args: noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var projPath, err = resolveOptionalProject(projectDir)
+      if (err != null) {
+        return err
+      }
+      if (check) {
+        var checkErr = buildUC.CheckLock(cmd.Context(), projPath)
+        if (checkErr != null) {
+          return checkErr
+        }
+        printHuman(cmd.OutOrStdout(), `Lockfile matches the resolved dependencies: ${commandsConfig.DisplayPath(commandsFilepath.Join(projPath, commandsUsecase.LockFileName))}`)
+        return null
+      }
+      var path, lockErr = buildUC.LockProject(cmd.Context(), projPath)
+      if (lockErr != null) {
+        return lockErr
+      }
+      printHuman(cmd.OutOrStdout(), `Lockfile written: ${commandsConfig.DisplayPath(path)}`)
+      println(cmd.OutOrStdout(), "Commit it with the project.")
+      return null
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder (default: current folder)")
+  cmd.Flags().BoolVar(&check, "check", false, "Verify dependencies against the lockfile without writing")
+  return cmd
+}
+
+// --- lint / test / analyze ------------------------------------------
+func newLintCmd(): *commandsCobra.Command {
+  var projectDir = ""
+  var strict = false
+  var jsonOut = false
+  var cmd = &commandsCobra.Command{
+    Use:   "lint",
+    Short: "Check the project as written (tamk's own rules)",
+    Long: `Check the project without executing its code: manifest shape,
+exported components, debuggable/backup/cleartext flags, sensitive
+permissions, SDK levels, profile and OTA configuration, secret
+coverage in .gitignore, and secret-looking fields in tamk.config.
+
+These are tamk's own rules, not Android Lint; the output says so
+instead of claiming the official tool's coverage. Errors fail the
+command; --strict also fails on warnings.`,
+    Args: noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var projPath, err = resolveOptionalProject(projectDir)
+      if (err != null) {
+        return err
+      }
+      var report, lintErr = commandsUsecase.LintProject(projPath, strict)
+      if (lintErr != null) {
+        return lintErr
+      }
+      if (jsonOut) {
+        var jsonErr = printJSON(cmd, report)
+        if (jsonErr != null) {
+          return jsonErr
+        }
+      } else if (len(report.Findings) == 0) {
+        printHuman(cmd.OutOrStdout(), `No lint findings for ${report.Project} (tamk rules, not Android Lint).`)
+      } else {
+        renderLintFindings(cmd.OutOrStdout(), report, termWidth())
+      }
+      if (!report.OK) {
+        return error(`lint failed for ${report.Project}; fix the findings above`)
+      }
+      return null
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder (default: current folder)")
+  cmd.Flags().BoolVar(&strict, "strict", false, "Fail on warnings too")
+  cmd.Flags().BoolVar(&jsonOut, "json", false, "Machine-readable JSON report (schemaVersion 1)")
+  return cmd
+}
+
+func renderLintFindings(out: commandsIo.Writer, report: commandsUsecase.LintReport, width: int) {
+  for (finding of report.Findings) {
+    printHumanWidth(out, `${finding.Severity} ${finding.Code} ${finding.File}: ${finding.Message}`, width)
+    if (finding.Help != "") {
+      printHumanWidth(out, "    "+finding.Help, width)
+    }
+  }
+}
+
+func newTestCmd(cfg: *commandsConfig.Config, toolMgr: *commandsTools.ToolManager): *commandsCobra.Command {
+  var projectDir = ""
+  var jsonOut = false
+  var cmd = &commandsCobra.Command{
+    Use:   "test",
+    Short: "Run the project's JVM unit tests (src/test/kotlin)",
+    Long: `Compile src/main/kotlin and src/test/kotlin and run JUnit 5
+tests on the JVM. The test runner is downloaded once from Maven
+Central and verified by SHA-256 before use.
+
+Scope is pure logic: code that calls Android APIs at runtime hits
+the platform stubs and fails. Instrumented tests need a device
+and are not faked here; use 'tamk launch' to run the app itself.`,
+    Args: noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var projPath, err = resolveOptionalProject(projectDir)
+      if (err != null) {
+        return err
+      }
+      var result, testErr = commandsUsecase.RunProjectTests(cmd.Context(), cfg, toolMgr, projPath)
+      if (jsonOut && result.Project != "") {
+        _ = printJSON(cmd, result)
+      } else if (result.Output != "") {
+        println(cmd.OutOrStdout(), result.Output)
+      }
+      if (testErr != null) {
+        if (jsonOut) {
+          return error(`tests failed for ${result.Project}`)
+        }
+        return testErr
+      }
+      if (!jsonOut) {
+        printHuman(cmd.OutOrStdout(), `Tests passed for ${result.Project}.`)
+      }
+      return null
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder (default: current folder)")
+  cmd.Flags().BoolVar(&jsonOut, "json", false, "Machine-readable JSON result (schemaVersion 1)")
+  return cmd
+}
+
+func newAnalyzeCmd(cfg: *commandsConfig.Config, toolMgr: *commandsTools.ToolManager): *commandsCobra.Command {
+  var jsonOut = false
+  var cmd = &commandsCobra.Command{
+    Use:   "analyze <file.apk|file.aab>",
+    Short: "Inspect an APK/AAB: package, permissions, components, sizes",
+    Long: `Inspect a built package without installing it: application id,
+version, SDK levels, permissions, component counts, native
+libraries, size by category (dex, resources, assets, native,
+manifest, signature), and the signing summary when the signing
+tool is available. The archive is streamed with entry and size
+caps; nothing is extracted. A partial report says what could not
+be read and why.`,
+    Args: exactArgs(1, "one .apk or .aab file, e.g. 'tamk analyze MyApp-release.apk'"),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var report, err = commandsUsecase.AnalyzePackage(cmd.Context(), cfg, toolMgr, args[0])
+      if (err != null) {
+        return err
+      }
+      if (jsonOut) {
+        return printJSON(cmd, report)
+      }
+      renderAnalyze(cmd.OutOrStdout(), report, termWidth())
+      return null
+    },
+  }
+  cmd.Flags().BoolVar(&jsonOut, "json", false, "Machine-readable JSON report (schemaVersion 1)")
+  return cmd
+}
+
+func renderAnalyze(out: commandsIo.Writer, report: commandsUsecase.AnalyzeReport, width: int) {
+  for (line of analyzeLines(report)) {
+    printHumanWidth(out, line, width)
+  }
+}
+
+// analyzeLines is the human report as plain lines, before
+// wrapping: one fact per line, sorted where the source is a map
+// so the output is stable between runs.
+func analyzeLines(report: commandsUsecase.AnalyzeReport): []string {
+  var lines = []string{`${report.File} (${commandsStrings.ToUpper(report.Kind)}, ${humanSize(report.Size)})`}
+  if (report.Package != "") {
+    lines = append(lines, `package ${report.Package}, version ${report.VersionName} (${report.VersionCode}), SDK ${report.MinSDK}-${report.TargetSDK}`)
+  }
+  if (report.Debuggable != null) {
+    lines = append(lines, `debuggable: ${*report.Debuggable}`)
+  }
+  if (len(report.Permissions) > 0) {
+    lines = append(lines, "permissions: "+commandsStrings.Join(report.Permissions, ", "))
+  }
+  if (len(report.Components) > 0) {
+    var names: []string
+    for (name in report.Components) {
+      names = append(names, name)
+    }
+    commandsSort.Strings(names)
+    var parts: []string
+    for (name of names) {
+      parts = append(parts, `${name} ${report.Components[name]}`)
+    }
+    lines = append(lines, "components: "+commandsStrings.Join(parts, ", "))
+  }
+  lines = append(lines, `dex files: ${report.DexCount}`)
+  if (len(report.NativeLibs) > 0) {
+    lines = append(lines, "native libraries: "+commandsStrings.Join(report.NativeLibs, ", "))
+  }
+  var categories: []string
+  for (name in report.Categories) {
+    categories = append(categories, name)
+  }
+  commandsSort.Strings(categories)
+  for (name of categories) {
+    lines = append(lines, `  ${padRight(name, 10)} ${humanSize(report.Categories[name])}`)
+  }
+  if (report.Signature != "") {
+    lines = append(lines, "signature: "+report.Signature)
+  }
+  for (warning of report.Warnings) {
+    lines = append(lines, "warning: "+warning)
+  }
+  if (report.Partial) {
+    lines = append(lines, "partial report: see warnings above")
+  }
+  return lines
+}
+
+func humanSize(size: int64): string {
+  var unit: int64 = 1024
+  if (size < unit) {
+    return `${size} B`
+  }
+  var value = float64(size)
+  for (suffix of []string{"KB", "MB", "GB"}) {
+    value /= float64(unit)
+    if (value < float64(unit)) {
+      return `${value:.1f} ${suffix}`
+    }
+  }
+  return `${value / float64(unit):.1f} TB`
+}
+
+// --- launch ---------------------------------------------------------
+func newLaunchCmd(cfg: *commandsConfig.Config, buildUC: *commandsUsecase.BuildProjectUseCase, projRepo: *commandsRepository.ProjectRepository): *commandsCobra.Command {
+  var projectDir = ""
+  var profile = ""
+  var device = ""
+  var method = ""
+  var release = false
+  var noLogs = false
+  var keepLogs = false
+  var allLogs = false
+  var cmd = &commandsCobra.Command{
+    Use:   "launch",
+    Short: "Build, install, open the app and follow its logs",
+    Long: `One command for the device cycle: build the APK (development
+profile by default), install it on the connected device, open the
+app, and follow its logs until Ctrl+C. The device is resolved
+first, before the password prompt and the build, so a missing
+device fails in seconds.
+
+  tamk launch                    development profile, remembered device
+  tamk launch --device 1         known device 1
+  tamk launch --profile staging  a named build profile
+  tamk launch --release          production profile
+  tamk launch --no-logs          build, install, open, exit (CI smoke)
+
+The launcher activity is read from the installed package, so
+distribution builds with renamed components open correctly.`,
+    Args: noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var projPath, err = resolveOptionalProject(projectDir)
+      if (err != null) {
+        return err
+      }
+      var project, loadErr = projRepo.Load(cmd.Context(), projPath)
+      if (loadErr == null && project.Type == commandsEntity.ProjectTypeConsole) {
+        return error("console projects have no app to launch: run it with 'tamk run'")
+      }
+      if (release && profile != "") {
+        return error(`--release and --profile ${profile} conflict: drop one of them`)
+      }
+      var ctx, cancel = commandsSignal.NotifyContext(cmd.Context(), commandsOs.Interrupt, commandsSyscall.SIGTERM)
+      defer cancel()
+      var launchUC = commandsUsecase.NewLaunchUseCase(cfg, buildUC)
+      var serial, preflightErr = launchUC.PreflightDevice(ctx, device, method, cmd.OutOrStdout())
+      if (preflightErr != null) {
+        return preflightErr
+      }
+      var pwd, pwdErr = keystorePassword(false)
+      if (pwdErr != null) {
+        return pwdErr
+      }
+      var _, runErr = launchUC.Run(ctx, commandsUsecase.LaunchOptions{
+          ProjectPath: projPath,
+          Password:    pwd,
+          Profile:     profile,
+          Debug:       !release && profile == "",
+          Device:      device,
+          Method:      method,
+          Serial:      serial,
+          NoLogs:      noLogs,
+          KeepLogs:    keepLogs,
+          AllLogs:     allLogs,
+          Out:         cmd.OutOrStdout(),
+          Color:       commandsLogger.ColorEnabled(),
+        })
+      return runErr
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder (default: current folder)")
+  cmd.Flags().StringVar(&profile, "profile", "", "Build profile from tamk.config (default: development)")
+  cmd.Flags().BoolVar(&release, "release", false, "Build the production profile instead of development")
+  cmd.Flags().StringVar(&device, "device", "", "Known-device id, serial or Wi-Fi host:port (default: remembered, else only ready)")
+  cmd.Flags().StringVar(&method, "method", "", "How to reach the device: usb, wifi or emulator")
+  cmd.Flags().BoolVar(&noLogs, "no-logs", false, "Build, install and open, then exit without following logs")
+  cmd.Flags().BoolVar(&keepLogs, "keep-logs", false, "Do not clear the log buffer before opening the app")
+  cmd.Flags().BoolVar(&allLogs, "all", false, "Show every process/system line, not only the app's own lines")
+  return cmd
+}
+
+// --- export / import ------------------------------------------------
+func newExportCmd(): *commandsCobra.Command {
+  var projectDir = ""
+  var format = ""
+  var outDir = ""
+  var force = false
+  var cmd = &commandsCobra.Command{
+    Use:   "export",
+    Short: "Export the project to Gradle / Android Studio",
+    Long: `Write a standard Gradle project (wrapper pinned by checksum,
+Kotlin DSL, single :app module) beside the tamk project, so it
+can open in Android Studio or build with ./gradlew. The signing
+key and passwords are never copied; keystore.properties.example
+shows the shape. Gradle is a bridge, not the core: the tamk
+project stays the source of truth unless you move development.`,
+    Args: noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      if (format != "gradle") {
+        return error(`unknown export format ${quote(format)}: use --format gradle`)
+      }
+      var projPath, err = resolveOptionalProject(projectDir)
+      if (err != null) {
+        return err
+      }
+      var out, exportErr = commandsUsecase.ExportGradle(projPath, outDir, force)
+      if (exportErr != null) {
+        return exportErr
+      }
+      printHuman(cmd.OutOrStdout(), `Gradle project written: ${commandsConfig.DisplayPath(out)}`)
+      printHuman(cmd.OutOrStdout(), "Open it in Android Studio or build with ./gradlew assembleDebug.")
+      return null
+    },
+  }
+  cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder (default: current folder)")
+  cmd.Flags().StringVar(&format, "format", "gradle", "Export format: gradle")
+  cmd.Flags().StringVar(&outDir, "out", "", "Output folder (default: <project>-gradle)")
+  cmd.Flags().BoolVar(&force, "force", false, "Overwrite a non-empty output folder")
+  return cmd
+}
+
+func newImportCmd(cfg: *commandsConfig.Config, createUC: *commandsUsecase.CreateProjectUseCase): *commandsCobra.Command {
+  var format = ""
+  var outDir = ""
+  var name = ""
+  var reportOnly = false
+  var cmd = &commandsCobra.Command{
+    Use:   "import <gradle-project>",
+    Short: "Import a simple Gradle project as a tamk project",
+    Long: `Read a Gradle project without executing any of it (build files
+are code; only literal values in the supported subset are read)
+and create the equivalent tamk project: single :app module,
+Kotlin DSL, literal namespace/applicationId/SDK/versions,
+implementation dependencies including the version catalog.
+
+Anything outside the subset (multi-module, flavors, kapt/ksp,
+project or file dependencies, native build, Groovy) is refused
+with an itemized list instead of a half-import. A new tamk
+signing key is generated; the Gradle signing configuration is
+not carried over.`,
+    Args: exactArgs(1, "one Gradle project folder, e.g. 'tamk import ../MyApp'"),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      if (format != "gradle") {
+        return error(`unknown import format ${quote(format)}: use --format gradle`)
+      }
+      var source = args[0]
+      if (reportOnly) {
+        var report, err = commandsUsecase.AnalyzeGradleImport(source)
+        if (err != null) {
+          return err
+        }
+        var out = cmd.OutOrStdout()
+        var project = report.Project
+        printHuman(out, `package ${project.PackageName}, type ${project.Type}, SDK ${project.MinSDK}-${project.TargetSDK}, version ${project.Version} (${project.VersionCode})`)
+        if (len(project.Dependencies) > 0) {
+          printHuman(out, "dependencies: "+commandsStrings.Join(project.Dependencies, ", "))
+        }
+        if (len(report.Unsupported) > 0) {
+          println(out, "unsupported constructs:")
+          for (item of report.Unsupported) {
+            printHuman(out, "  - "+item)
+          }
+          return error("this Gradle project cannot be imported as-is")
+        }
+        printHuman(out, "importable: run without --report to create the tamk project")
+        return null
+      }
+      if (outDir == "") {
+        var base = name
+        if (base == "") {
+          base = commandsFilepath.Base(commandsFilepath.Clean(source))
+        }
+        var cwd, _ = commandsOs.Getwd()
+        outDir = commandsFilepath.Join(cwd, base)
+      }
+      var created, importErr = commandsUsecase.ImportGradle(source, outDir, name)
+      if (importErr != null) {
+        return importErr
+      }
+      var repo = commandsFilesystem.ProjectRepositoryAsContract()
+      var project, loadErr = repo.Load(cmd.Context(), created)
+      if (loadErr != null) {
+        return loadErr
+      }
+      var pwd, pwdErr = keystorePassword(true)
+      if (pwdErr != null) {
+        return pwdErr
+      }
+      var keyErr = createUC.GenerateProjectKeystore(cmd.Context(), project, created, pwd)
+      if (keyErr != null) {
+        return error(`project imported at ${commandsConfig.DisplayPath(created)}, but the signing key could not be created`, keyErr)
+      }
+      var saveErr = repo.Save(cmd.Context(), project, created)
+      if (saveErr != null) {
+        return saveErr
+      }
+      printHuman(cmd.OutOrStdout(), `Imported ${project.PackageName} as a tamk project: ${commandsConfig.DisplayPath(created)}`)
+      printHuman(cmd.OutOrStdout(), `Next step: cd ${commandsFilepath.Base(created)} && tamk build`)
+      return null
+    },
+  }
+  cmd.Flags().StringVar(&format, "format", "gradle", "Import format: gradle")
+  cmd.Flags().StringVar(&outDir, "out", "", "Output folder (default: ./<name>)")
+  cmd.Flags().StringVar(&name, "name", "", "Project name (default: source folder name)")
+  cmd.Flags().BoolVar(&reportOnly, "report", false, "Only report what would import or be refused")
+  return cmd
+}
+
+// --- ci -------------------------------------------------------------
+func newCICmd(): *commandsCobra.Command {
+  var cmd = &commandsCobra.Command{
+    Use:   "ci",
+    Short: "Generate CI for this project",
+    Args:  groupArgs,
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      return cmd.Help()
+    },
+  }
+  var projectDir = ""
+  var playInternal = false
+  var force = false
+  var generate = &commandsCobra.Command{
+    Use:   "generate",
+    Short: "Write .github/workflows/tamk.yml and docs/CI.md",
+    Long: `Generate a GitHub Actions workflow for this project: installs
+tamk from the official release with checksum verification,
+restores the signing key from a secret, then runs doctor, setup,
+lint, tests, a signed APK+AAB build and analyze. Secrets needed:
+TAMK_KEYSTORE_BASE64 and TAMK_KEYSTORE_PASSWORD (see docs/CI.md).
+
+--play-internal adds a manual-only job uploading the AAB to the
+Play internal track behind a protected environment. tamk
+generated that job but has not executed it against Google Play;
+the first run, with your account, is the proof.`,
+    Args: noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var projPath, err = resolveOptionalProject(projectDir)
+      if (err != null) {
+        return err
+      }
+      var paths, genErr = commandsUsecase.GenerateCI(projPath, playInternal, force)
+      if (genErr != null) {
+        return genErr
+      }
+      for (path of paths) {
+        printHuman(cmd.OutOrStdout(), `Written: ${commandsConfig.DisplayPath(path)}`)
+      }
+      printHuman(cmd.OutOrStdout(), "Create the secrets named in docs/CI.md, then push.")
+      return null
+    },
+  }
+  generate.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder (default: current folder)")
+  generate.Flags().BoolVar(&playInternal, "play-internal", false, "Add the manual Play internal-track job (experimental, not proven by tamk)")
+  generate.Flags().BoolVar(&force, "force", false, "Overwrite existing generated files")
+  cmd.AddCommand(generate)
+  return cmd
+}
+
+// --- ota ------------------------------------------------------------
+func newOTACmd(): *commandsCobra.Command {
+  var cmd = &commandsCobra.Command{
+    Use:   "ota",
+    Short: "Signed over-the-air updates for internal WebApp assets",
+    Long: `Publish signed updates for the local assets of an internal
+WebApp. Only web assets travel over the air, never native code.
+The app verifies the manifest signature, channel, runtime
+version, sequence and every file hash before swapping bundles;
+any failure keeps the current assets. Rollback is publishing the
+old content again with a higher sequence.`,
+    Args: groupArgs,
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      return cmd.Help()
+    },
+  }
+  var projectDir = ""
+  var keygen = &commandsCobra.Command{
+    Use:   "keygen",
+    Short: "Create the OTA signing key (secret/ota-signing.key)",
+    Args:  noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var projPath, err = resolveOptionalProject(projectDir)
+      if (err != null) {
+        return err
+      }
+      var publicKey, keyErr = commandsUsecase.OTAKeygen(projPath)
+      if (keyErr != null) {
+        return keyErr
+      }
+      var out = cmd.OutOrStdout()
+      printHuman(out, "OTA signing key created: secret/ota-signing.key (keep it private, back it up).")
+      println(out, "Put this in tamk.config under \"ota\":")
+      // The snippet is copy-paste material: never wrapped.
+      println(out, "  \"update_url\": \"https://example.com/ota/manifest.json\",")
+      println(out, `  "public_key": "${publicKey}",`)
+      println(out, "  \"channel\": \"production\",\n  \"runtime_version\": 1")
+      return null
+    },
+  }
+  keygen.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder (default: current folder)")
+  var packProject = ""
+  var outDir = ""
+  var bundleVersion = ""
+  var sequence: int64 = 0
+  var pack = &commandsCobra.Command{
+    Use:   "pack",
+    Short: "Bundle and sign the current assets as an OTA update",
+    Args:  noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var projPath, err = resolveOptionalProject(packProject)
+      if (err != null) {
+        return err
+      }
+      var paths, packErr = commandsUsecase.OTAPack(projPath, outDir, sequence, bundleVersion)
+      if (packErr != null) {
+        return packErr
+      }
+      for (path of paths) {
+        printHuman(cmd.OutOrStdout(), `Written: ${commandsConfig.DisplayPath(path)}`)
+      }
+      printHuman(cmd.OutOrStdout(), "Upload both files beside ota.update_url; sequence must increase on every publish.")
+      return null
+    },
+  }
+  pack.Flags().StringVarP(&packProject, "project", "p", "", "Project folder (default: current folder)")
+  pack.Flags().StringVar(&outDir, "out", "", "Output folder (default: dist/ota)")
+  pack.Flags().Int64Var(&sequence, "sequence", 0, "Publish sequence; must increase on every publish, including rollbacks")
+  pack.Flags().StringVar(&bundleVersion, "version", "", "Bundle version label (default: project version)")
+  var verifyProject = ""
+  var publicKey = ""
+  var verify = &commandsCobra.Command{
+    Use:   "verify <manifest.json>",
+    Short: "Verify a signed OTA manifest and its bundle",
+    Args:  exactArgs(1, "one manifest.json, e.g. 'tamk ota verify dist/ota/manifest.json'"),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var key = publicKey
+      if (key == "") {
+        var projPath, err = resolveOptionalProject(verifyProject)
+        if (err != null) {
+          return err
+        }
+        var repo = commandsFilesystem.ProjectRepositoryAsContract()
+        var project, loadErr = repo.Load(cmd.Context(), projPath)
+        if (loadErr != null) {
+          return loadErr
+        }
+        if (project.OTA == null || project.OTA.PublicKey == "") {
+          return error("no ota.public_key in tamk.config; pass --public-key or run 'tamk ota keygen'")
+        }
+        key = project.OTA.PublicKey
+      }
+      var payload, verifyErr = commandsUsecase.OTAVerify(args[0], key)
+      if (verifyErr != null) {
+        return verifyErr
+      }
+      printHuman(cmd.OutOrStdout(), `Manifest verified: sequence ${payload.Sequence}, version ${payload.BundleVersion}, channel ${payload.Channel}, runtime ${payload.RuntimeVersion}, bundle ${payload.BundleURL}.`)
+      return null
+    },
+  }
+  verify.Flags().StringVarP(&verifyProject, "project", "p", "", "Project folder for ota.public_key (default: current folder)")
+  verify.Flags().StringVar(&publicKey, "public-key", "", "Base64 public key instead of the project's")
+  cmd.AddCommand(keygen)
+  cmd.AddCommand(pack)
+  cmd.AddCommand(verify)
+  return cmd
+}
+
+// --- community templates --------------------------------------------
+func newTemplateCmd(cfg: *commandsConfig.Config, createUC: *commandsUsecase.CreateProjectUseCase): *commandsCobra.Command {
+  var cmd = &commandsCobra.Command{
+    Use:   "template",
+    Short: "Signed community templates (no central registry)",
+    Long: `Community templates are signed packages (.tamktmpl) shared as
+files or HTTPS URLs; there is no central registry. The signature
+proves origin and integrity, not safety: template files become
+project code you build. First install pins the author fingerprint
+you confirm out of band; later packages from another key are
+refused. Create from an installed template with:
+  tamk create --template author/name@version --name MyApp`,
+    Args: groupArgs,
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      return cmd.Help()
+    },
+  }
+  var keyPath = ""
+  var keygen = &commandsCobra.Command{
+    Use:   "keygen",
+    Short: "Create a template author signing key",
+    Args:  noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var fingerprint, err = commandsUsecase.TemplateKeygen(keyPath)
+      if (err != null) {
+        return err
+      }
+      var out = cmd.OutOrStdout()
+      printHuman(out, `Author key created: ${keyPath} (keep it private).`)
+      // The fingerprint is compared out of band: never wrapped.
+      println(out, `Fingerprint to publish for users: ${fingerprint}`)
+      return null
+    },
+  }
+  keygen.Flags().StringVar(&keyPath, "key", "tamk-template.key", "Where to write the author key")
+  var packKey = ""
+  var packOut = ""
+  var pack = &commandsCobra.Command{
+    Use:   "pack <template-folder>",
+    Short: "Sign a template folder into a .tamktmpl package",
+    Args:  exactArgs(1, "one template folder holding tamk-template.json"),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var out, err = commandsUsecase.TemplatePack(args[0], packKey, packOut)
+      if (err != null) {
+        return err
+      }
+      printHuman(cmd.OutOrStdout(), `Template package written: ${commandsConfig.DisplayPath(out)}`)
+      return null
+    },
+  }
+  pack.Flags().StringVar(&packKey, "key", "tamk-template.key", "Author key from 'tamk template keygen'")
+  pack.Flags().StringVar(&packOut, "out", "", "Output .tamktmpl path (default: author-name-version.tamktmpl)")
+  var trustFingerprint = ""
+  var install = &commandsCobra.Command{
+    Use:   "install <file.tamktmpl|https://...>",
+    Short: "Verify and install a community template package",
+    Args:  exactArgs(1, "one .tamktmpl file or https URL"),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var manifest, fingerprint, err = commandsUsecase.TemplateInstall(cmd.Context(), cfg, args[0], trustFingerprint)
+      if (err != null) {
+        return err
+      }
+      var out = cmd.OutOrStdout()
+      println(out, `Installed ${manifest.Name}@${manifest.Version} (fingerprint ${fingerprint}).`)
+      printHuman(out, `Create with: tamk create --template ${manifest.Name}@${manifest.Version} --name MyApp`)
+      return null
+    },
+  }
+  install.Flags().StringVar(&trustFingerprint, "trust-fingerprint", "", "Author fingerprint confirmed out of band (first install only)")
+  var list = &commandsCobra.Command{
+    Use:   "list",
+    Short: "List installed community templates",
+    Args:  noArgs(""),
+    RunE: func(cmd: *commandsCobra.Command, args: []string): error {
+      var lines = commandsUsecase.TemplateList(cfg)
+      if (len(lines) == 0) {
+        printHuman(cmd.OutOrStdout(), "No community templates installed. Install one with 'tamk template install <file.tamktmpl>'.")
+        return null
+      }
+      for (line of lines) {
+        println(cmd.OutOrStdout(), line)
+      }
+      return null
+    },
+  }
+  cmd.AddCommand(keygen)
+  cmd.AddCommand(pack)
+  cmd.AddCommand(install)
+  cmd.AddCommand(list)
+  return cmd
+}
+
+// createFromCommunityTemplate materializes an installed community
+// template ('tamk create --template author/name@version --name
+// MyApp') and generates the signing key through the normal path.
+// The package is re-verified against the pinned author
+// fingerprint before any file is written.
+func createFromCommunityTemplate(cmd: *commandsCobra.Command, cfg: *commandsConfig.Config, createUC: *commandsUsecase.CreateProjectUseCase, ref: string, name: string, company: string, changed: map[string]bool): error {
+  for (flag of []string{"type", "url", "web-mode", "framework", "icon", "icon-file", "auth-return-url"}) {
+    if (changed[flag]) {
+      return error(`--${flag} does not apply to a community template; the template declares its own type`)
+    }
+  }
+  if (name == "") {
+    return error(`a community template needs an app name: 'tamk create --template ${ref} --name MyApp'`)
+  }
+  var _, nameErr = commandsValueobject.NewProjectName(name)
+  if (nameErr != null) {
+    return nameErr
+  }
+  var _, preflightErr = createUC.PreflightKeystore()
+  if (preflightErr != null) {
+    return preflightErr
+  }
+  if (company == "") {
+    company = "TheKingDevs"
+  }
+  var projectPath = cfg.GetProjectDir(name)
+  var project, err = commandsUsecase.CreateFromCommunityTemplate(cfg, ref, projectPath, name, company)
+  if (err != null) {
+    return err
+  }
+  var pwd, pwdErr = keystorePassword(true)
+  if (pwdErr != null) {
+    return pwdErr
+  }
+  var keyErr = createUC.GenerateProjectKeystore(cmd.Context(), project, projectPath, pwd)
+  if (keyErr != null) {
+    return error(`project created at ${commandsConfig.DisplayPath(projectPath)}, but the signing key could not be generated`, keyErr)
+  }
+  var repo = commandsFilesystem.ProjectRepositoryAsContract()
+  var saveErr = repo.Save(cmd.Context(), project, projectPath)
+  if (saveErr != null) {
+    return saveErr
+  }
+  printHuman(cmd.OutOrStdout(), `Project ${name} created from ${ref}: ${commandsConfig.DisplayPath(projectPath)}`)
+  printHuman(cmd.OutOrStdout(), `Next step: cd ${name} && tamk build`)
+  return null
+}

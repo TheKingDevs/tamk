@@ -1,0 +1,148 @@
+package usecase
+
+import buildProfileOs from "os"
+import buildProfileFilepath from "path/filepath"
+import buildProfileStrconv from "strconv"
+import buildProfileStrings from "strings"
+import buildProfileEntity from "tamk/entity"
+
+func parseMavenCoordinate(value: string): (MavenCoordinate, error) {
+  var parts = buildProfileStrings.Split(value, ":")
+  if (len(parts) != 3) {
+    return MavenCoordinate{}, error(`invalid dependency ${quote(value)}: use group:artifact:version`)
+  }
+  var coordinate = MavenCoordinate{Group: parts[0], Artifact: parts[1], Version: parts[2]}
+  {
+    var err = validateCoordinate(coordinate)
+    if (err != null) {
+      return MavenCoordinate{}, err
+    }
+  }
+  return coordinate, null
+}
+
+func profileFingerprint(profile: buildProfileEntity.ResolvedBuildProfile): string {
+  return buildProfileStrings.Join([]string{
+      profile.Name, profile.APIURL, profile.PackageSuffix,
+      profile.VersionNameSuffix, profile.Keystore, profile.Target,
+      buildProfileStrconv.FormatBool(profile.Debug), buildProfileStrconv.FormatBool(profile.Guardian),
+    }, "\x00")
+}
+
+// expandApplicationPlaceholders rewrites identity values that must
+// follow the installed application id rather than the source package:
+// ${applicationId} anywhere, provider authorities, and permission
+// names declared under the source package. Class names are left
+// alone; they still live in the source package.
+func expandApplicationPlaceholders(root: *ManifestNode, sourcePackage: string, applicationPackage: string) {
+  expandPlaceholdersWalk(root, sourcePackage, applicationPackage)
+}
+
+func expandPlaceholdersWalk(node: *ManifestNode, sourcePackage: string, applicationPackage: string) {
+  for (var i in node.Attrs) {
+    var value = buildProfileStrings.ReplaceAll(node.Attrs[i].Value, "${applicationId}", applicationPackage)
+    if (applicationPackage != sourcePackage) {
+      switch () {
+        case node.Name == "provider" && node.Attrs[i].Name == "android:authorities": {
+          var authorities = buildProfileStrings.Split(value, ";")
+          for (var j, authority of authorities) {
+            if (authority == sourcePackage || buildProfileStrings.HasPrefix(authority, sourcePackage+".")) {
+              authorities[j] = applicationPackage + buildProfileStrings.TrimPrefix(authority, sourcePackage)
+            }
+          }
+          value = buildProfileStrings.Join(authorities, ";")
+        }
+        case (node.Name == "permission" || node.Name == "uses-permission") && node.Attrs[i].Name == "android:name": {
+          if (buildProfileStrings.HasPrefix(value, sourcePackage+".")) {
+            value = applicationPackage + buildProfileStrings.TrimPrefix(value, sourcePackage)
+          }
+        }
+      }
+    }
+    node.Attrs[i].Value = value
+  }
+  for (var child of node.Children) {
+    expandPlaceholdersWalk(child, sourcePackage, applicationPackage)
+  }
+}
+
+func syncManifestConfigForProfile(root: *ManifestNode, project: *buildProfileEntity.Project, profile: buildProfileEntity.ResolvedBuildProfile): error {
+  {
+    var err = syncManifestConfig(root, project)
+    if (err != null) {
+      return err
+    }
+  }
+  if (project.Version != "") {
+    root.setAttr("android:versionName", project.Version+profile.VersionNameSuffix)
+  }
+  var versionCode = project.VersionCode
+  if (versionCode < 1) {
+    versionCode = 1
+  }
+  root.setAttr("android:versionCode", buildProfileStrconv.Itoa(versionCode))
+  // Debug OTA against a local http server (emulator host) needs
+  // cleartext; release runtime refuses http OTA regardless, and
+  // hardening forces cleartext off there.
+  if (profile.Debug && project.OTA != null && buildProfileStrings.HasPrefix(project.OTA.UpdateURL, "http://")) {
+    var app = root.child("application")
+    if (app != null) {
+      app.setAttr("android:usesCleartextTraffic", "true")
+      // A network security config overrides the cleartext
+      // flag; the template one forbids cleartext outright.
+      removeAttr(app, "android:networkSecurityConfig")
+    }
+  }
+  if (project.HasCapability(buildProfileEntity.CapabilityVibrate)) {
+    var found = false
+    for (var child of root.Children) {
+      if (child.Name == "uses-permission" && child.attr("android:name") == "android.permission.VIBRATE") {
+        found = true
+      }
+    }
+    if (!found) {
+      var permission = &ManifestNode{Name: "uses-permission"}
+      permission.setAttr("android:name", "android.permission.VIBRATE")
+      root.Children = append([]*ManifestNode{permission}, root.Children...)
+    }
+  }
+  return null
+}
+
+func kotlinStringLiteral(value: string): string {
+  var replacer = buildProfileStrings.NewReplacer(
+    `\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "$", `\${'$'}`,
+  )
+  return `"` + replacer.Replace(value) + `"`
+}
+
+// writeBuildProfileSource generates the profile constants the app can
+// read. The API URL is configuration, never a secret: secrets belong
+// on the server, and anything compiled into an APK is public.
+func writeBuildProfileSource(scratch: string, project: *buildProfileEntity.Project, profile: buildProfileEntity.ResolvedBuildProfile): (string, error) {
+  var dir = buildProfileFilepath.Join(scratch, "profile-src", buildProfileFilepath.FromSlash(buildProfileStrings.ReplaceAll(project.PackageName, ".", "/")))
+  {
+    var err = buildProfileOs.MkdirAll(dir, 0o750)
+    if (err != null) {
+      return "", err
+    }
+  }
+  var applicationID = project.PackageName + profile.PackageSuffix
+  var versionName = project.Version + profile.VersionNameSuffix
+  var source = "package " + project.PackageName + "\n\n" +
+  "/** Build profile constants generated by tamk. */\n" +
+  "object TamkBuildProfile {\n" +
+  "    const val NAME: String = " + kotlinStringLiteral(profile.Name) + "\n" +
+  "    const val API_URL: String = " + kotlinStringLiteral(profile.APIURL) + "\n" +
+  "    const val APPLICATION_ID: String = " + kotlinStringLiteral(applicationID) + "\n" +
+  "    const val VERSION_NAME: String = " + kotlinStringLiteral(versionName) + "\n" +
+  "    const val DEBUG: Boolean = " + buildProfileStrconv.FormatBool(profile.Debug) + "\n" +
+  "}\n"
+  {
+    var err = buildProfileOs.WriteFile(buildProfileFilepath.Join(dir, "TamkBuildProfile.kt"), []byte(source), 0o600)
+    if (err != null) {
+      return "", err
+    }
+  }
+  return buildProfileFilepath.Join(scratch, "profile-src"), null
+}

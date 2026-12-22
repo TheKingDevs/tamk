@@ -63,7 +63,9 @@ help dumped as an error. Exit code is non-zero on error.
 `tamk install device 1` and `tamk logs device 1` point at the
 `--device` flag with the typed id. New commands validate
 arguments with the human validators in
-`internal/delivery/cli/errors.go`, not raw library counters.
+`internal/delivery/cli/errors.go` (official Go) /
+`gecko/src/cli/errors.gk` (experimental Gecko mirror), not raw
+library counters.
 
 ## Logs
 
@@ -75,10 +77,45 @@ Nothing prints the same fact twice in one run.
 ## Shell
 
 `tamk shell` delegates to the same commands as the CLI (create,
-build, dev, install, logs, device, libs, templates, setup, run)
+build, dev, install, logs, device, libs, templates, doctor, lock,
+lint, test, analyze, launch, export, import, ci, ota, template,
+setup, run)
 plus `cd`, `pwd`, `history`, `version`, `update` and
 `help [topic]`. Do not reimplement a command inside the shell;
 delegate, so flags, help and errors cannot drift.
+
+## Doctor, profiles, lock, quality, bridge, OTA, templates
+
+```bash
+tamk doctor [--json] [-p MyApp] [--no-probe]   # read-only, honest exit
+tamk build --profile staging [--locked] [--report-json]
+tamk lock [--check]                            # tamk.lock.json
+tamk lint [--strict] [--json]                  # tamk rules, not Android Lint
+tamk test [--json]                             # JUnit 5, src/test/kotlin
+tamk analyze app.apk [--json]
+tamk launch [--device 1] [--profile staging] [--release] [--no-logs]
+tamk export [--out dir] [--force]              # Gradle bridge out
+tamk import ../GradleApp [--report]            # never executes Gradle
+tamk ci generate [--play-internal] [--force]   # Play job experimental
+tamk ota keygen|pack --sequence N|verify manifest.json
+tamk template keygen|pack|install|list         # signed, TOFU fingerprint
+tamk create --template author/name@1.0.0 --name MyApp
+```
+
+Profiles live in `tamk.config` (`development`/`staging`/
+`production` in new projects; `debug`/`release` built in, unknown
+fields refused). The keystore password order is `--password`,
+`TAMK_KEYSTORE_PASSWORD`, masked prompt; never put it in argv in
+scripts or CI. Non-interactive create with none of them keeps
+the well-known default password with its loud warning. Doctor
+must stay read-only: use the pure `Inspect` tool API, never a
+resolver that provisions. `--json` reports carry
+`schemaVersion: 1`; human reports wrap to the terminal width
+(44 columns included), while keys, fingerprints and config
+snippets print unwrapped for copy-paste. On `test`/`beta` this
+whole surface is the experimental Gecko mirror, not the
+official release, and the published v2.0.0-beta binary predates
+these commands.
 
 ## Gecko migration branches
 

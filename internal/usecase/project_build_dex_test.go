@@ -113,8 +113,15 @@ func TestDexInputJarsFollowsKotlincSymlink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dexInputJars() via symlink error = %v", err)
 	}
-	if len(jars) != 1 || jars[0] != stdlib {
-		t.Fatalf("dexInputJars() via symlink = %v, want [%s]", jars, stdlib)
+	// Compare canonical paths: Windows temp dirs use 8.3 short
+	// names (RUNNER~1) while resolving the symlink returns the long
+	// form (runneradmin), so the raw strings differ for one file.
+	wantStdlib := stdlib
+	if resolved, err := filepath.EvalSymlinks(stdlib); err == nil {
+		wantStdlib = resolved
+	}
+	if len(jars) != 1 || jars[0] != wantStdlib {
+		t.Fatalf("dexInputJars() via symlink = %v, want [%s]", jars, wantStdlib)
 	}
 }
 

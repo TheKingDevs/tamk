@@ -32,10 +32,17 @@ var d8Jar: []byte
 //go:embed binaries/windows/kotlinc.zip
 var kotlinZip: []byte
 
-// Download URLs for tools not embedded in the binary.
-const aapt2DownloadURL = "https://dl.google.com/android/maven2/com/android/tools/build/aapt2/8.4.1/aapt2-8.4.1-windows.zip"
+// The pinned official build-tools archive provides aapt2.exe,
+// zipalign.exe and the apksigner/d8 jars at the same revision
+// every other platform uses. The previous unpinned
+// platform-tools-latest download could never carry a checksum.
+const buildToolsDownloadURL = "https://dl.google.com/android/repository/build-tools_r37_windows.zip"
 
-const zipalignDownloadURL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+const embeddedApkSignerSHA256 = "eefdd6aed9db9fb849e4c98a50d8741e19d1b674ba6547220bcb9c3ed152123a"
+
+const embeddedD8SHA256 = "d43c8a94c9b1f1da1a7cc49c32b81e8cee1708b37ee8b530a81a0688222b42c0"
+
+const embeddedKotlinSHA256 = "eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27"
 
 const embeddedBundletoolDownloadURL = "https://github.com/google/bundletool/releases/download/" + PinnedBundletoolVersion + "/bundletool-all-" + PinnedBundletoolVersion + ".jar"
 
@@ -56,6 +63,10 @@ class EmbeddedToolManager extends ToolManager {
   constructor(cfg: Config) {
     super()
     this.state = &EmbeddedState{cfg: cfg, cache: newCachedTool(), toolsDir: cfg.ToolsDir}
+  }
+
+  Inspect(name: string): ToolInspection {
+    return this.state.inspect(name)
   }
 
   Setup(): error {
@@ -129,6 +140,7 @@ func (m: *EmbeddedState) setup(): error {
   // duplicate platform jar setup used to download; migrating it
   // away is part of setup, not a reason to re-provision.
   migrateLegacyAndroidJar(m.cfg, m.toolsDir)
+  m.repairNestedKotlinc()
   if (m.isSetup()) {
     if (userSDKJarExists(m.cfg, m.toolsDir)) {
       return null
@@ -141,29 +153,17 @@ func (m: *EmbeddedState) setup(): error {
   if (mkdirErr != null) {
     return error("create tools dir", mkdirErr)
   }
-  // Download and extract aapt2.exe
-  var aapt2Err = m.downloadAAPT2()
-  if (aapt2Err != null) {
-    return error("download aapt2", aapt2Err)
+  // Download the pinned build-tools archive once: aapt2.exe,
+  // zipalign.exe and the apksigner/d8 jars, checksum-verified.
+  var buildToolsErr = m.downloadBuildTools()
+  if (buildToolsErr != null) {
+    return error("download build tools", buildToolsErr)
   }
-  // Extract apksigner.jar
-  var apksignerPath = embeddedFilepath.Join(m.toolsDir, "apksigner.jar")
-  var signerErr = embeddedOs.WriteFile(apksignerPath, apksignerJar, 0o644)
-  if (signerErr != null) {
-    return error("extract apksigner", signerErr)
+  // Extract kotlinc.zip, checksum-verified like every download.
+  var kotlinVerifyErr = embeddedDownload.VerifySHA256(kotlinZip, embeddedKotlinSHA256)
+  if (kotlinVerifyErr != null) {
+    return error("embedded code compiler failed its checksum", kotlinVerifyErr)
   }
-  // Download and extract zipalign.exe
-  var zipalignErr = m.downloadZipalign()
-  if (zipalignErr != null) {
-    return error("download zipalign", zipalignErr)
-  }
-  // Extract d8.jar
-  var d8Path = embeddedFilepath.Join(m.toolsDir, "d8.jar")
-  var d8Err = embeddedOs.WriteFile(d8Path, d8Jar, 0o644)
-  if (d8Err != null) {
-    return error("extract d8", d8Err)
-  }
-  // Extract kotlinc.zip
   var kotlinErr = m.extractZip(kotlinZip, toolKotlinc)
   if (kotlinErr != null) {
     return error("extract kotlinc", kotlinErr)
@@ -187,76 +187,105 @@ func (m: *EmbeddedState) setup(): error {
   return null
 }
 
-func (m: *EmbeddedState) downloadAAPT2(): error {
-  var aapt2Path = embeddedFilepath.Join(m.toolsDir, "aapt2.exe")
-  var _, statErr = embeddedOs.Stat(aapt2Path)
-  if (statErr == null) {
+// downloadBuildTools fetches the pinned build-tools archive
+// and extracts the tools tamk needs from it. Offline, the
+// embedded jars still cover signing and dexing, but the native
+// tools have no embedded copy, so the download error stands.
+func (m: *EmbeddedState) downloadBuildTools(): error {
+  var wanted = map[string]string{
+    "aapt2.exe":         embeddedFilepath.Join(m.toolsDir, "aapt2.exe"),
+    "zipalign.exe":      embeddedFilepath.Join(m.toolsDir, "zipalign.exe"),
+    "lib/apksigner.jar": embeddedFilepath.Join(m.toolsDir, "apksigner.jar"),
+    "lib/d8.jar":        embeddedFilepath.Join(m.toolsDir, "d8.jar"),
+    "source.properties": embeddedFilepath.Join(m.toolsDir, "source.properties"),
+  }
+  var missing = false
+  for (dest of wanted) {
+    var _, statErr = embeddedOs.Stat(dest)
+    if (statErr != null) {
+      missing = true
+    }
+  }
+  if (!missing) {
     return null
   }
-  var data, err = downloadFile("build tools", aapt2DownloadURL)
+  var data, err = downloadFileVerified("build tools", buildToolsDownloadURL, BuildToolsWindowsSHA256)
   if (err != null) {
-    return error("failed to download aapt2", err)
+    var signerErr = writeEmbeddedJar(embeddedFilepath.Join(m.toolsDir, "apksigner.jar"), apksignerJar, embeddedApkSignerSHA256)
+    if (signerErr != null) {
+      return signerErr
+    }
+    var d8Err = writeEmbeddedJar(embeddedFilepath.Join(m.toolsDir, "d8.jar"), d8Jar, embeddedD8SHA256)
+    if (d8Err != null) {
+      return d8Err
+    }
+    return error("failed to download build tools", err)
   }
   var zipReader, zipErr = embeddedZip.NewReader(embeddedBytes.NewReader(data), int64(len(data)))
   if (zipErr != null) {
-    return error("open aapt2 zip", zipErr)
+    return error("open build tools zip", zipErr)
   }
+  var found = map[string]bool{}
   for (entry of zipReader.File) {
-    if (embeddedStrings.HasSuffix(entry.Name, "aapt2.exe")) {
-      var rc, openErr = entry.Open()
-      if (openErr != null) {
-        return openErr
-      }
-      defer rc.Close()
-      var out, createErr = embeddedOs.OpenFile(aapt2Path, embeddedOs.O_CREATE | embeddedOs.O_WRONLY | embeddedOs.O_TRUNC, 0o755)
-      if (createErr != null) {
-        return createErr
-      }
-      defer out.Close()
-      var _, copyErr = embeddedIo.Copy(out, embeddedIo.LimitReader(rc, 256 << 20))
+    var rel = entry.Name
+    var slash = embeddedStrings.Index(rel, "/")
+    if (slash >= 0) {
+      rel = rel[slash + 1:]
+    }
+    var dest, ok = wanted[rel]
+    if (!ok) {
+      continue
+    }
+    var rc, openErr = entry.Open()
+    if (openErr != null) {
+      return openErr
+    }
+    var mode: embeddedOs.FileMode = 0o644
+    if (embeddedStrings.HasSuffix(rel, ".exe")) {
+      mode = 0o755
+    }
+    var out, createErr = embeddedOs.OpenFile(dest, embeddedOs.O_CREATE | embeddedOs.O_WRONLY | embeddedOs.O_TRUNC, mode)
+    if (createErr != null) {
+      rc.Close()
+      return createErr
+    }
+    var _, copyErr = embeddedIo.Copy(out, embeddedIo.LimitReader(rc, 256 << 20))
+    rc.Close()
+    var closeErr = out.Close()
+    if (copyErr != null) {
       return copyErr
     }
+    if (closeErr != null) {
+      return closeErr
+    }
+    found[rel] = true
   }
-  return error("aapt2.exe not found in downloaded zip")
+  for (rel in wanted) {
+    if (rel != "source.properties" && !found[rel]) {
+      return error(`${rel} not found in downloaded build tools`)
+    }
+  }
+  return null
 }
 
-func (m: *EmbeddedState) downloadZipalign(): error {
-  var zipalignPath = embeddedFilepath.Join(m.toolsDir, "zipalign.exe")
-  var _, statErr = embeddedOs.Stat(zipalignPath)
+// writeEmbeddedJar writes one embedded jar after its checksum
+// proves the embedded bytes are the pinned ones.
+func writeEmbeddedJar(dest: string, data: []byte, expectedSHA256: string): error {
+  var verifyErr = embeddedDownload.VerifySHA256(data, expectedSHA256)
+  if (verifyErr != null) {
+    return error("embedded tool failed its checksum", verifyErr)
+  }
+  var _, statErr = embeddedOs.Stat(dest)
   if (statErr == null) {
     return null
   }
-  var data, err = downloadFile("build tools", zipalignDownloadURL)
-  if (err != null) {
-    return error("failed to download zipalign", err)
-  }
-  var zipReader, zipErr = embeddedZip.NewReader(embeddedBytes.NewReader(data), int64(len(data)))
-  if (zipErr != null) {
-    return error("open platform-tools zip", zipErr)
-  }
-  for (entry of zipReader.File) {
-    if (embeddedStrings.HasSuffix(entry.Name, "zipalign.exe")) {
-      var rc, openErr = entry.Open()
-      if (openErr != null) {
-        return openErr
-      }
-      defer rc.Close()
-      var out, createErr = embeddedOs.OpenFile(zipalignPath, embeddedOs.O_CREATE | embeddedOs.O_WRONLY | embeddedOs.O_TRUNC, 0o755)
-      if (createErr != null) {
-        return createErr
-      }
-      defer out.Close()
-      var _, copyErr = embeddedIo.Copy(out, embeddedIo.LimitReader(rc, 256 << 20))
-      return copyErr
-    }
-  }
-  return error("zipalign.exe not found in downloaded zip")
+  return embeddedOs.WriteFile(dest, data, 0o644)
 }
 
-func downloadFile(label: string, url: string): ([]byte, error) {
+func downloadFileVerified(label: string, url: string, expectedSHA256: string): ([]byte, error) {
   var data: []byte
   var err = embeddedProgress.Run(embeddedOs.Stderr, `Downloading ${label}`, (): error => {
-      var fetched, fetchErr = embeddedDownload.Fetch(embeddedContext.Background(), url, 256 << 20)
+      var fetched, fetchErr = embeddedDownload.FetchVerified(embeddedContext.Background(), url, 256 << 20, expectedSHA256)
       data = fetched
       return fetchErr
     })
@@ -297,7 +326,7 @@ func (m: *EmbeddedState) downloadBundletool(): error {
   if (statErr == null) {
     return null
   }
-  var data, err = downloadFile("app bundle support", embeddedBundletoolDownloadURL)
+  var data, err = downloadFileVerified("app bundle support", embeddedBundletoolDownloadURL, BundletoolSHA256)
   if (err != null) {
     return error("failed to download bundletool", err)
   }
@@ -305,13 +334,38 @@ func (m: *EmbeddedState) downloadBundletool(): error {
 }
 
 func (m: *EmbeddedState) isSetup(): bool {
-  return readVersion(m.toolsDir) == embeddedConfig.DisplayVersion()
+  if (readVersion(m.toolsDir) != embeddedConfig.DisplayVersion()) {
+    return false
+  }
+  // The version marker alone once claimed readiness while the
+  // compiler sat nested one folder too deep and never resolved.
+  var _, err = embeddedOs.Stat(embeddedFilepath.Join(m.toolsDir, toolKotlinc, "bin", "kotlinc.bat"))
+  return err == null
+}
+
+// repairNestedKotlinc moves a compiler extracted as
+// kotlinc/kotlinc/bin/... (zip root kept) to kotlinc/bin/... .
+func (m: *EmbeddedState) repairNestedKotlinc() {
+  var nested = embeddedFilepath.Join(m.toolsDir, toolKotlinc, toolKotlinc)
+  var _, statErr = embeddedOs.Stat(embeddedFilepath.Join(nested, "bin", "kotlinc.bat"))
+  if (statErr != null) {
+    return
+  }
+  var target = embeddedFilepath.Join(m.toolsDir, toolKotlinc)
+  var entries, err = embeddedOs.ReadDir(nested)
+  if (err != null) {
+    return
+  }
+  for (entry of entries) {
+    embeddedOs.Rename(embeddedFilepath.Join(nested, entry.Name()), embeddedFilepath.Join(target, entry.Name()))
+  }
+  embeddedOs.Remove(nested)
 }
 
 func (m: *EmbeddedState) extractZip(data: []byte, targetDir: string): error {
   var dir = embeddedFilepath.Join(m.toolsDir, targetDir)
-  var info, statErr = embeddedOs.Stat(dir)
-  if (statErr == null && info.IsDir()) {
+  var info, statErr = embeddedOs.Stat(embeddedFilepath.Join(dir, "bin", "kotlinc.bat"))
+  if (statErr == null && !info.IsDir()) {
     return null
   }
   var zipReader, err = embeddedZip.NewReader(embeddedBytes.NewReader(data), int64(len(data)))
@@ -321,7 +375,11 @@ func (m: *EmbeddedState) extractZip(data: []byte, targetDir: string): error {
   var cleanDir = embeddedFilepath.Clean(dir)
   var total: int64 = 0
   for (entry of zipReader.File) {
-    var fpath = embeddedFilepath.Join(dir, entry.Name)
+    // The compiler zip carries its own root folder
+    // (kotlinc/bin/...); strip it so the layout is
+    // <tools>/kotlinc/bin/..., where resolvers look.
+    var name = embeddedStrings.TrimPrefix(entry.Name, targetDir + "/")
+    var fpath = embeddedFilepath.Join(dir, name)
     // Zip-slip guard: entries must stay inside the target
     // directory, and symlinks/special files are never
     // materialized.
@@ -512,4 +570,104 @@ func (m: *EmbeddedState) kotlinCompiler(): (string, error) {
     }
   }
   return "", error("kotlinc not found")
+}
+
+// inspect is the read-only twin of the resolvers above: it
+// reports what setup already provisioned and never downloads,
+// extracts or writes. Before the first setup every managed
+// tool is honestly absent, which is exactly what doctor must
+// show.
+func (m: *EmbeddedState) inspect(name: string): ToolInspection {
+  var inspection = ToolInspection{Name: name}
+  if (IsJDKTool(name) || name == "javac") {
+    var path, err = ResolveJDKTool(name, m.toolsDir)
+    if (err != null) {
+      return inspection
+    }
+    return m.finishInspection(inspection, path, path)
+  }
+  switch (name) {
+    case toolAAPT2: {
+      var path = existingToolFile(embeddedFilepath.Join(m.toolsDir, "aapt2.exe"))
+      return m.finishInspection(inspection, path, "")
+    }
+    case toolZipalign: {
+      var path = existingToolFile(embeddedFilepath.Join(m.toolsDir, "zipalign.exe"))
+      return m.finishInspection(inspection, path, "")
+    }
+    case toolApkSigner: {
+      var jar = existingToolFile(embeddedFilepath.Join(m.toolsDir, "apksigner.jar"))
+      return m.finishInspection(inspection, jar, m.jarReferenceInspect(jar, ""))
+    }
+    case toolD8: {
+      var jar = existingToolFile(embeddedFilepath.Join(m.toolsDir, "d8.jar"))
+      return m.finishInspection(inspection, jar, m.jarReferenceInspect(jar, "com.android.tools.r8.D8"))
+    }
+    case toolR8: {
+      var jar = existingToolFile(embeddedFilepath.Join(m.toolsDir, "d8.jar"))
+      return m.finishInspection(inspection, jar, m.jarReferenceInspect(jar, "com.android.tools.r8.R8"))
+    }
+    case toolBundletool: {
+      var jar = existingToolFile(embeddedFilepath.Join(m.toolsDir, bundletoolDownloadFile))
+      return m.finishInspection(inspection, jar, m.jarReferenceInspect(jar, ""))
+    }
+    case toolKotlinc: {
+      var candidates = []string{
+        embeddedFilepath.Join(m.toolsDir, toolKotlinc, "bin", "kotlinc.bat"),
+        embeddedFilepath.Join(m.toolsDir, toolKotlinc, "bin", "kotlinc.exe"),
+      }
+      for (candidate of candidates) {
+        var path = existingToolFile(candidate)
+        if (path != "") {
+          return m.finishInspection(inspection, path, path)
+        }
+      }
+    }
+    default {
+    }
+  }
+  return inspection
+}
+
+// finishInspection fills one inspection from the path found and
+// the invocation a build would use for it.
+func (m: *EmbeddedState) finishInspection(inspection: ToolInspection, path: string, reference: string): ToolInspection {
+  inspection.Present = path != ""
+  inspection.Path = path
+  inspection.Reference = reference
+  if (inspection.Reference == "") {
+    inspection.Reference = path
+  }
+  if (path != "") {
+    var rel, err = embeddedFilepath.Rel(m.toolsDir, path)
+    inspection.Managed = err == null && rel != ".." &&
+    !embeddedStrings.HasPrefix(rel, ".." + string(embeddedOs.PathSeparator))
+  }
+  return inspection
+}
+
+// jarReferenceInspect is the invocation for a jar tool, or the
+// jar itself when no java is available to run it.
+func (m: *EmbeddedState) jarReferenceInspect(jar: string, className: string): string {
+  if (jar == "") {
+    return ""
+  }
+  var java, err = ResolveJava(m.toolsDir)
+  if (err != null) {
+    return jar
+  }
+  if (className != "") {
+    return `${java} -cp ${jar} ${className}`
+  }
+  return `${java} -jar ${jar}`
+}
+
+// existingToolFile returns path when it is a regular file
+// already on disk, else "".
+func existingToolFile(path: string): string {
+  var info, err = embeddedOs.Stat(path)
+  if (err == null && !info.IsDir()) {
+    return path
+  }
+  return ""
 }

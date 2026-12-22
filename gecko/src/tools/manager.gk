@@ -21,6 +21,28 @@ import managerStrings from "strings"
 import managerSync from "sync"
 import managerConfig from "tamk/config"
 
+// ToolInspection is a read-only snapshot of one tool: where it
+// is, how a build would invoke it, and whether that copy is the
+// managed pinned one. Inspecting never downloads, extracts,
+// repairs or writes anything; it is what doctor stands on, so a
+// doctor run before setup reports the machine as it is instead
+// of silently provisioning it first.
+export interface ToolInspection {
+  Name: string
+  // Present reports whether any copy was found.
+  Present: bool
+  // Path is the file the tool lives in (the jar for jar tools).
+  Path: string
+  // Reference is the invocation a build would use: a plain
+  // path, or the "<java> -jar <jar>" / "<java> -cp <jar>
+  // <class>" forms. It equals Path when no java is available to
+  // run a jar tool.
+  Reference: string
+  // Managed reports whether Path is inside the managed tools
+  // directory (the pinned copy setup provisioned).
+  Managed: bool
+}
+
 /**
  * ToolManager resolves paths to build tools (aapt2, kotlinc, d8,
  * and the rest of the catalog).
@@ -36,6 +58,12 @@ import managerConfig from "tamk/config"
  * downcast or type switch over contracts yet.
  */
 export class ToolManager {
+  // Inspect reports one catalog tool without side effects: no
+  // download, no extraction, no script repair, no writes.
+  Inspect(name: string): ToolInspection {
+    throw "ToolManager.Inspect is not implemented"
+  }
+
   // Setup extracts tools to the persistent directory if needed.
   Setup(): error {
     throw "ToolManager.Setup is not implemented"
@@ -113,6 +141,7 @@ export class ToolManager {
 }
 
 export {
+  Inspect,
   Setup,
   IsSetup,
   AAPT2,

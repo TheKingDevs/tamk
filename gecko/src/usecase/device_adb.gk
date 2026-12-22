@@ -968,8 +968,17 @@ func (uc: *DeviceUseCase) InstallAPK(ctx: deviceAdbContext.Context, apkPath: str
   if (err != null) {
     return "", err
   }
-  var adb, errNext5 = uc.requireADB()
-  err = errNext5
+  return uc.InstallAPKToSerial(ctx, apkPath, serial, out)
+}
+
+// InstallAPKToSerial installs to an already-resolved serial, so a
+// caller that resolved the device once (launch) installs to exactly
+// that device instead of resolving again.
+func (uc: *DeviceUseCase) InstallAPKToSerial(ctx: deviceAdbContext.Context, apkPath: string, serial: string, out: deviceAdbIo.Writer): (string, error) {
+  if (out == null) {
+    out = deviceAdbIo.Discard
+  }
+  var adb, err = uc.requireADB()
   if (err != null) {
     return "", err
   }
@@ -1091,4 +1100,129 @@ func (uc: *DeviceUseCase) Status(ctx: deviceAdbContext.Context): DeviceStatus {
   return status
 }
 
-export { NewDeviceUseCase, Platform, CheckMethod, ADBPath, ADBInstallGuidance, List, Pair, Connect, Disconnect, Use, Resolve, Error, InstallAPK, Status, DeviceUseCase, ConnectOptions, NoDeviceError, DeviceStatus }
+// shellOn runs one fixed adb shell command on a resolved serial.
+func (uc: *DeviceUseCase) shellOn(ctx: deviceAdbContext.Context, serial: string, args: ...string): (string, error) {
+  var adb, err = uc.requireADB()
+  if (err != null) {
+    return "", err
+  }
+  var full = append([]string{"-s", serial, "shell"}, args...)
+  return uc.adbOutput(ctx, adb, "", full...)
+}
+
+// ClearLogcat clears every log buffer on the device, so a launch
+// shows only the new run's lines.
+func (uc: *DeviceUseCase) ClearLogcat(ctx: deviceAdbContext.Context, serial: string): error {
+  var adb, err = uc.requireADB()
+  if (err != null) {
+    return err
+  }
+  var _, errNext = uc.adbOutput(ctx, adb, "", "-s", serial, "logcat", "-b", "all", "-c")
+  err = errNext
+  return err
+}
+
+// ForceStop stops the app so the next start is a cold start.
+func (uc: *DeviceUseCase) ForceStop(ctx: deviceAdbContext.Context, serial: string, packageName: string): error {
+  if (!logPackageRe.MatchString(packageName)) {
+    return error(`invalid package name ${quote(packageName)}`)
+  }
+  var _, err = uc.shellOn(ctx, serial, "am", "force-stop", packageName)
+  return err
+}
+
+// LauncherComponent asks the device which activity launches the
+// app. The answer comes from the installed package, so it stays
+// correct when a distribution build renames components to
+// illegible names: the source manifest name would be wrong there.
+func (uc: *DeviceUseCase) LauncherComponent(ctx: deviceAdbContext.Context, serial: string, packageName: string): (string, error) {
+  if (!logPackageRe.MatchString(packageName)) {
+    return "", error(`invalid package name ${quote(packageName)}`)
+  }
+  var out, err = uc.shellOn(ctx, serial,
+    "cmd", "package", "resolve-activity", "--brief",
+    "-a", "android.intent.action.MAIN",
+    "-c", "android.intent.category.LAUNCHER",
+    packageName)
+  if (err == null) {
+    var component = parseLauncherComponent(out, packageName)
+    if (component != "") {
+      return component, null
+    }
+  }
+  // Older Android versions answer through dumpsys instead.
+  var dumpOut, dumpErr = uc.shellOn(ctx, serial, "dumpsys", "package", packageName)
+  if (dumpErr == null) {
+    var component = parseLauncherComponent(dumpOut, packageName)
+    if (component != "") {
+      return component, null
+    }
+  }
+  return "", error(`could not find the launcher activity of ${packageName} on ${serial}; open the app by hand, then read its logs with 'tamk logs --package ${packageName}'`)
+}
+
+// parseLauncherComponent extracts "package/activity" from
+// resolve-activity --brief output (the component is the last
+// slash-bearing line) or from a dumpsys package dump.
+func parseLauncherComponent(out: string, packageName: string): string {
+  var component = ""
+  for (var line of deviceAdbStrings.Split(out, "\n")) {
+    line = deviceAdbStrings.TrimSpace(line)
+    // dumpsys lines look like "com.example.app/.MainActivity"
+    // possibly followed by filter details.
+    for (var field of deviceAdbStrings.Fields(line)) {
+      field = deviceAdbStrings.Trim(field, "{}")
+      if (deviceAdbStrings.HasPrefix(field, packageName+"/") && len(field) > len(packageName)+1) {
+        component = field
+      }
+    }
+  }
+  return component
+}
+
+// StartActivity starts one component and waits for the start to
+// complete, returning the device's own report.
+func (uc: *DeviceUseCase) StartActivity(ctx: deviceAdbContext.Context, serial: string, component: string): (string, error) {
+  var packageName, _, found = deviceAdbStrings.Cut(component, "/")
+  if (!found || !logPackageRe.MatchString(packageName)) {
+    return "", error(`invalid launcher component ${quote(component)}`)
+  }
+  var out, err = uc.shellOn(ctx, serial, "am", "start", "-W", "-n", component)
+  if (err != null && deviceAdbStrings.TrimSpace(out) == "") {
+    return "", error(`starting ${component} on ${serial} failed`, err)
+  }
+  if (deviceAdbStrings.Contains(out, "Error:") || deviceAdbStrings.Contains(out, "Exception")) {
+    return out, error(`starting ${component} on ${serial} failed: ${firstLine(out)}`)
+  }
+  return out, null
+}
+
+func firstLine(text: string): string {
+  var line, _, _ = deviceAdbStrings.Cut(deviceAdbStrings.TrimSpace(text), "\n")
+  return deviceAdbStrings.TrimSpace(line)
+}
+
+// AppPID returns the running process id of the app, or 0.
+func (uc: *DeviceUseCase) AppPID(ctx: deviceAdbContext.Context, serial: string, packageName: string): int {
+  if (!logPackageRe.MatchString(packageName)) {
+    return 0
+  }
+  var out, err = uc.shellOn(ctx, serial, "pidof", packageName)
+  if (err != null) {
+    return 0
+  }
+  var fields = deviceAdbStrings.Fields(deviceAdbStrings.TrimSpace(out))
+  if (len(fields) == 0) {
+    return 0
+  }
+  var pid = 0
+  for (var r of fields[0]) {
+    if (r < '0' || r > '9') {
+      return 0
+    }
+    pid = pid*10 + int(r-'0')
+  }
+  return pid
+}
+
+export { InstallAPKToSerial, ClearLogcat, ForceStop, LauncherComponent, StartActivity, AppPID, NewDeviceUseCase, Platform, CheckMethod, ADBPath, ADBInstallGuidance, List, Pair, Connect, Disconnect, Use, Resolve, Error, InstallAPK, Status, DeviceUseCase, ConnectOptions, NoDeviceError, DeviceStatus }

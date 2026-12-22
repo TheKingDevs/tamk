@@ -39,6 +39,22 @@ func TestToolArgv() {
   }
 }
 
+// On Windows the kotlinc.bat launcher mangles classpath
+// arguments through cmd.exe, so a .bat compiler with its jar
+// present runs through java; anything else stays as resolved.
+func TestKotlincArgv() {
+  var t = newTestT()
+  defer t.finish()
+  var plain = kotlincArgv("/opt/kotlinc/bin/kotlinc", "")
+  if (!projectBuildArgvTestReflect.DeepEqual(plain, []string{"/opt/kotlinc/bin/kotlinc"})) {
+    t.Errorf("kotlincArgv(plain) = %q", plain)
+  }
+  var bat = kotlincArgv("/nonexistent/kotlinc/bin/kotlinc.bat", "")
+  if (!projectBuildArgvTestReflect.DeepEqual(bat, []string{"/nonexistent/kotlinc/bin/kotlinc.bat"})) {
+    t.Errorf("kotlincArgv(bat without jar) = %q, want launcher fallback", bat)
+  }
+}
+
 func TestToolArgvClasspathForm() {
   var t = newTestT()
   defer t.finish()

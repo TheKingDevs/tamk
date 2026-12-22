@@ -1608,3 +1608,98 @@ what changed and why, what is proven, what is pending, the
 ready-made download and building from a `beta` clone — and
 the official `main` README carries a short pointer to it
 (documentation only; no official code changed).
+
+### Mirror slice — new official CLI surface in Gecko (2026-12-22)
+
+The official Go line grew a second command surface after the
+beta was published: `doctor`, `lock`, `lint`, `test`, `analyze`,
+`launch`, `export`, `import`, `ci generate`,
+`ota keygen|pack|verify`, `template keygen|pack|install|list`,
+`build --profile/--locked/--report-json`,
+`create --template author/name@version`, and the keystore
+password from `TAMK_KEYSTORE_PASSWORD` (order: `--password`,
+environment, masked prompt; non-interactive create without any
+of them keeps the well-known default with its loud warning).
+This slice mirrors that surface in the experimental Gecko tree
+only; the official release and the published v2.0.0-beta binary
+are untouched, and the new commands reach a downloadable binary
+only with a next, explicitly approved prerelease.
+
+What landed in `gecko/src/cli/`: `commands.gk` (917 lines vs
+876 for the Go `commands.go`, +41, +4.7% — the usual per-file
+import aliases) with every command above, human reports
+wrapped to the terminal width, `--json` at `schemaVersion: 1`,
+and doctor returning an error after printing its report when a
+check fails, in JSON mode too, so the exit code CI gates on is
+honest. `root.gk` registers the eleven new command groups,
+carries the build flags and the community-template branch of
+`create`, resolves the build password through the one shared
+`keystorePassword` order, prints `.tamk/build-report.json` for
+`--report-json`, and passes the environment password into
+`dev`. `shell.gk` delegates the new commands to the very same
+cobra commands (no shell reimplementation) and lists them in
+shell help. `wizard.gk` reads `TAMK_KEYSTORE_PASSWORD` between
+the flag and the prompt in the interactive wizard, and between
+the flag and the default-password warning in flag-driven
+create. CLI production lines: 5,056 → 6,071 (+1,015; root
+673 → 713, shell 350 → 402, wizard 954 → 960).
+
+Tests: `cli.test.gk` 413 → 588 lines, 29 → 39 cases. The
+invalid-invocation sweep grows 47 → 78 forms (every new command
+with extra args, unknown flags, missing values, wrong
+`--format`, community-template conflicts), still asserting a
+human error with no date line and no raw library text. Help
+topics grow 27 → 46, each asserted byte-identical in hyphen
+and spaced spelling (`help ci-generate` = `help ci generate`,
+`help ota-verify`, `help template-list`, …). New cases pin the
+build/community/doctor help surface, doctor `--json` at
+`schemaVersion: 1` with report/exit agreement, the password
+order flag-then-environment without a prompt, an empty
+`template list` in a fresh home, shell delegation and typo
+suggestion for the new words, and doctor/lint/analyze rendering
+inside 44 columns from fabricated reports.
+
+**What improved.** Two deliberate 44-column fixes beyond the Go
+original: the doctor header line wraps instead of overflowing
+a phone screen, and one-line confirmations (lockfile written,
+Gradle project written, manifest verified, …) wrap through the
+same `printHuman` path as the reports. Keys, fingerprints and
+the OTA config snippet deliberately print unwrapped — wrapping
+copy-paste material would corrupt it — which is named here
+instead of hidden. Rendering is width-injected
+(`renderDoctorWidth`, `renderLintFindings`, `analyzeLines`), so
+the 44-column proof is a unit test, not a terminal resize.
+
+**What got worse, and the plan.** +4.7% lines in the new file,
+same alias tax as every slice. Gecko has no unexported-but-
+field-accessible return shape across packages the way Go's
+`otaPayload`/`communityManifest` work, so the use-case slice
+must export those report/manifest shapes (and every report
+type the CLI renders: doctor, lint, analyze, test result,
+launch options, import report) — a wider exported API than the
+Go original, accepted because the alternative is the CLI
+re-declaring shadow shapes that drift. `error(someVariable)`
+stays rejected, so dynamic messages keep going through
+templates.
+
+**Losses and cover, named.** This slice was written against
+the Go use-case API while the entity/tools and use-case mirror
+slices land in parallel; at writing time `gecko build` fails
+only on the not-yet-landed use-case symbols (`DoctorReport`,
+`LintProject`, `AnalyzePackage`, `RunProjectTests`,
+`NewLaunchUseCase`, `LockProject`/`CheckLock`, `ExportGradle`,
+`ImportGradle`/`AnalyzeGradleImport`, `GenerateCI`,
+`OTAKeygen`/`OTAPack`/`OTAVerify`,
+`TemplateKeygen`/`TemplatePack`/`TemplateInstall`/
+`TemplateList`, `CreateFromCommunityTemplate`,
+`GenerateProjectKeystore`, `BuildInput.Profile`/`Locked`,
+`LockFileName`), with no syntax or type error in the CLI files
+themselves — so the 39 CLI cases and the help smoke of the new
+commands are **not yet run** and must be run, with numbers,
+once the use-case slice lands; nothing in this section claims
+they passed. Binary size delta is likewise unmeasured until
+the integrated build exists. No race-detector equivalent
+covers `launch`'s signal context or shell delegation of the
+new commands; proof stays behavioral. Device proof of the new
+commands on the owner's Termux is still owed, and the
+published prerelease binary does not contain them.

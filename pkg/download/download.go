@@ -7,6 +7,8 @@ package download
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -78,6 +80,33 @@ func get(ctx context.Context, rawURL string) (*http.Response, error) {
 	return resp, nil
 }
 
+// VerifySHA256 checks data against a pinned lowercase hex digest.
+// An empty digest means the caller has no pin for this artifact.
+func VerifySHA256(data []byte, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
+	if actual != expected {
+		return fmt.Errorf("checksum mismatch: expected sha256 %s, got %s; refusing the download", expected, actual)
+	}
+	return nil
+}
+
+// FetchVerified is Fetch plus a pinned SHA-256 check before the
+// bytes reach any caller.
+func FetchVerified(ctx context.Context, rawURL string, limit int64, expectedSHA256 string) ([]byte, error) {
+	data, err := Fetch(ctx, rawURL, limit)
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifySHA256(data, expectedSHA256); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // Fetch downloads at most limit bytes into memory.
 func Fetch(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
 	resp, err := get(ctx, rawURL)
@@ -107,6 +136,17 @@ func ToFile(ctx context.Context, rawURL, destPath string, limit int64) error {
 // throttled to at most one call per 100ms plus a final call, so it
 // can drive a spinner directly.
 func ToFileWithProgress(ctx context.Context, rawURL, destPath string, limit int64, onProgress func(written, total int64)) error {
+	return toFile(ctx, rawURL, destPath, limit, "", onProgress)
+}
+
+// ToFileVerifiedWithProgress is ToFileWithProgress plus a pinned
+// SHA-256 check. The destination is only replaced after the digest
+// matches, so a tampered or truncated download never lands.
+func ToFileVerifiedWithProgress(ctx context.Context, rawURL, destPath string, limit int64, expectedSHA256 string, onProgress func(written, total int64)) error {
+	return toFile(ctx, rawURL, destPath, limit, expectedSHA256, onProgress)
+}
+
+func toFile(ctx context.Context, rawURL, destPath string, limit int64, expectedSHA256 string, onProgress func(written, total int64)) error {
 	resp, err := get(ctx, rawURL)
 	if err != nil {
 		return err
@@ -124,9 +164,10 @@ func ToFileWithProgress(ctx context.Context, rawURL, destPath string, limit int6
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 
-	var sink io.Writer = tmp
+	hasher := sha256.New()
+	sink := io.MultiWriter(tmp, hasher)
 	if onProgress != nil {
-		sink = &progressWriter{w: tmp, total: resp.ContentLength, report: onProgress}
+		sink = &progressWriter{w: sink, total: resp.ContentLength, report: onProgress}
 	}
 	written, err := io.Copy(sink, io.LimitReader(resp.Body, limit+1))
 	if onProgress != nil && err == nil {
@@ -139,6 +180,13 @@ func ToFileWithProgress(ctx context.Context, rawURL, destPath string, limit int6
 	if written > limit {
 		tmp.Close()
 		return fmt.Errorf("download from %s exceeds %d bytes", rawURL, limit)
+	}
+	if expectedSHA256 != "" {
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if actual != expectedSHA256 {
+			tmp.Close()
+			return fmt.Errorf("checksum mismatch for %s: expected sha256 %s, got %s; refusing the download", rawURL, expectedSHA256, actual)
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err

@@ -83,6 +83,27 @@ func (uc: *BuildProjectUseCase) prepareBuildEnvironment(ctx: buildEnvContext.Con
   } else if (env.webapp) {
     roots, rootsLabel = webAppRoots(), "WebApp (Custom Tabs)"
   }
+  // Per-project dependencies are additional pinned roots. The
+  // built-in roots stay first so an older project without the
+  // field builds exactly as before, and a declared duplicate of a
+  // built-in root is not resolved twice.
+  var seenRoots = map[string]bool{}
+  for (var root of roots) {
+    seenRoots[root.String()] = true
+  }
+  for (var declared of project.Dependencies) {
+    var coordinate, err = parseMavenCoordinate(declared)
+    if (err != null) {
+      return null, err
+    }
+    if (!seenRoots[coordinate.String()]) {
+      roots = append(roots, coordinate)
+      seenRoots[coordinate.String()] = true
+    }
+  }
+  if (len(project.Dependencies) > 0 && rootsLabel == "") {
+    rootsLabel = "project"
+  }
   if (len(roots) > 0) {
     var artifacts, err = ensureArtifacts(ctx, uc.cfg, roots)
     if (err != null) {
@@ -212,12 +233,16 @@ func (env: *BuildEnvironment) classesJars(): []string {
 // manifests as a node tree, ready for the hardening policy in
 // hardening.go. The caller serializes it into the scratch directory.
 func (env: *BuildEnvironment) mergedManifestTree(projectPath: string): (*ManifestNode, error) {
+  return env.mergedManifestTreeFor(projectPath, "")
+}
+
+func (env: *BuildEnvironment) mergedManifestTreeFor(projectPath: string, applicationPackage: string): (*ManifestNode, error) {
   var manifestPath = buildEnvFilepath.Join(projectPath, "AndroidManifest.xml")
   var appData, err = buildEnvOs.ReadFile(manifestPath)
   if (err != null) {
     return null, error(`read AndroidManifest.xml`, err)
   }
-  var merged, errNext1 = mergeManifestTree(appData, env.aarLibs)
+  var merged, errNext1 = mergeManifestTreeForApplication(appData, env.aarLibs, applicationPackage)
   err = errNext1
   if (err != null) {
     return null, error(`merge library manifests`, err)
@@ -295,6 +320,10 @@ func dirHasFiles(dir: string): bool {
 // Library resource zips and the app zip are overlays (-R) in
 // increasing priority order so app resources win conflicts.
 func (env: *BuildEnvironment) linkArgs(proto: bool, sdkPath: string, manifestPath: string, outputPath: string, genDir: string, appResZip: string, libResZips: []string, assetsDirs: []string, proguardOut: string, injectedResZip: string, nonFinalIDs: bool): []string {
+  return env.linkArgsForPackage(proto, sdkPath, manifestPath, outputPath, genDir, appResZip, libResZips, assetsDirs, proguardOut, injectedResZip, nonFinalIDs, "", "")
+}
+
+func (env: *BuildEnvironment) linkArgsForPackage(proto: bool, sdkPath: string, manifestPath: string, outputPath: string, genDir: string, appResZip: string, libResZips: []string, assetsDirs: []string, proguardOut: string, injectedResZip: string, nonFinalIDs: bool, applicationPackage: string, sourcePackage: string): []string {
   var args = []string{"link"}
   if (proto) {
     args = append(args, "--proto-format")
@@ -305,6 +334,12 @@ func (env: *BuildEnvironment) linkArgs(proto: bool, sdkPath: string, manifestPat
     "-o", outputPath,
     "--java", genDir,
   )
+  if (applicationPackage != "" && sourcePackage != "" && applicationPackage != sourcePackage) {
+    // The manifest keeps the source package, so R.java and
+    // relative component names stay in the source package;
+    // only the installed application id changes.
+    args = append(args, "--rename-manifest-package", applicationPackage)
+  }
   if (nonFinalIDs) {
     // Non-final R IDs: with final constants the compiler inlines
     // resource IDs as literals and the R8 resource shrinker cannot
@@ -476,6 +511,22 @@ func withJDKEnv(cmd: *buildEnvExec.Cmd, toolsDir: string): *buildEnvExec.Cmd {
   return cmd
 }
 
+// kotlincArgv turns the resolved compiler into argv. On Windows the
+// launcher is kotlinc.bat, and cmd.exe mangles arguments carrying
+// the classpath separator, so the compiler runs through java and
+// its own jar instead — same compiler, no shell in between.
+func kotlincArgv(kotlincPath: string, toolsDir: string): []string {
+  if (!buildEnvStrings.HasSuffix(buildEnvStrings.ToLower(kotlincPath), ".bat")) {
+    return []string{kotlincPath}
+  }
+  var jar = buildEnvFilepath.Join(buildEnvFilepath.Dir(buildEnvFilepath.Dir(kotlincPath)), "lib", "kotlin-compiler.jar")
+  var java, err = buildEnvTools.ResolveJava(toolsDir)
+  if (err != null || !fileExists(jar)) {
+    return []string{kotlincPath}
+  }
+  return []string{java, javaHeapArg(), "-cp", jar, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler"}
+}
+
 // findJavac locates javac (needed to compile generated R.java files;
 // kotlinc reads Java sources for symbols but emits no bytecode for
 // them, so library R classes would be missing from the DEX). It goes
@@ -504,6 +555,7 @@ func compileRClasses(ctx: buildEnvContext.Context, genDir: string, objDir: strin
     return false, null
   }
   var javac = findJavac()
+  buildEnvLogger.Debug(`R classes: ${len(sources)} source(s) under ${genDir}, javac ${quote(javac)}`)
   if (javac == "") {
     return false, null
   }

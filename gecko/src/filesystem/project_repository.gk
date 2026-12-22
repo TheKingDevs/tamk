@@ -29,6 +29,7 @@ export class ProjectRepository extends ProjectContract {
       Template: project.Template,
       Name: project.Name,
       Version: project.Version,
+      VersionCode: project.VersionCode,
       Company: project.Company,
       PackageName: project.PackageName,
       WebURL: project.WebURL,
@@ -38,6 +39,11 @@ export class ProjectRepository extends ProjectContract {
       UIFramework: string(project.UIFramework),
       MinSDK: project.MinSDK,
       TargetSDK: project.TargetSDK,
+      Dependencies: project.Dependencies,
+      Profiles: project.Profiles,
+      Capabilities: project.Capabilities,
+      OTA: project.OTA,
+      TemplateOrigin: project.TemplateOrigin,
     }
     // Only include the security config when it is enabled.
     if (project.Security.Enabled) {
@@ -87,6 +93,7 @@ export class ProjectRepository extends ProjectContract {
       Type: cfg.Type,
       Template: cfg.Template,
       Version: cfg.Version,
+      VersionCode: cfg.VersionCode,
       Company: company,
       PackageName: cfg.PackageName,
       WebURL: cfg.WebURL,
@@ -96,7 +103,38 @@ export class ProjectRepository extends ProjectContract {
       UIFramework: projectEntity.UIFramework(cfg.UIFramework),
       MinSDK: cfg.MinSDK,
       TargetSDK: cfg.TargetSDK,
+      Dependencies: cfg.Dependencies,
+      Profiles: cfg.Profiles,
+      Capabilities: cfg.Capabilities,
+      OTA: cfg.OTA,
+      TemplateOrigin: cfg.TemplateOrigin,
       LegacyIconSourceURL: cfg.LegacyIconSourceURL,
+    }
+    // The extension fields are untrusted input too: pinned
+    // dependencies, known capabilities in scope, a valid OTA
+    // endpoint and resolvable profiles, all refused by name
+    // before anything builds on them.
+    var dependenciesErr = projectEntity.ValidateDependencies(project.Dependencies)
+    if (dependenciesErr != null) {
+      return null, error("invalid project config", dependenciesErr)
+    }
+    var capabilitiesErr = projectEntity.ValidateCapabilities(project.Capabilities)
+    if (capabilitiesErr != null) {
+      return null, error("invalid project config", capabilitiesErr)
+    }
+    var scopeErr = project.ValidateCapabilityScope()
+    if (scopeErr != null) {
+      return null, error("invalid project config", scopeErr)
+    }
+    var otaErr = project.OTA.Validate()
+    if (otaErr != null) {
+      return null, error("invalid project config", otaErr)
+    }
+    for (name in project.Profiles) {
+      var _, profileErr = project.ResolveBuildProfile(name, false)
+      if (profileErr != null) {
+        return null, error("invalid project config", profileErr)
+      }
     }
     // Drop fields from another engine (older configs leaked
     // web_url into ui_apk/console projects) instead of failing
@@ -129,6 +167,7 @@ export interface ProjectConfig {
   Template: string `json:"template,omitempty"`
   Name: string `json:"name"`
   Version: string `json:"version"`
+  VersionCode: int `json:"version_code,omitempty"`
   Company: string `json:"company"`
   // LegacyAuthor is read-only compatibility: configs written
   // before the field was renamed carry "author" instead of
@@ -144,6 +183,11 @@ export interface ProjectConfig {
   UIFramework: string `json:"ui_framework,omitempty"`
   MinSDK: int `json:"min_sdk,omitempty"`
   TargetSDK: int `json:"target_sdk,omitempty"`
+  Dependencies: []string `json:"dependencies,omitempty"`
+  Profiles: map[string]projectEntity.BuildProfile `json:"profiles,omitempty"`
+  Capabilities: []projectEntity.WebCapability `json:"capabilities,omitempty"`
+  OTA: *projectEntity.OTAConfig `json:"ota,omitempty"`
+  TemplateOrigin: *projectEntity.TemplateOrigin `json:"template_origin,omitempty"`
   Security: *projectEntity.SecurityConfig `json:"security,omitempty"`
   // LegacyIconSourceURL is read-only compatibility, like
   // LegacyAuthor: configs written before the icon origin moved

@@ -1,0 +1,804 @@
+package usecase
+
+import qualityTestZip from "archive/zip"
+import qualityTestBytes from "bytes"
+import qualityTestContext from "context"
+import qualityTestBase64 from "encoding/base64"
+import qualityTestBinary from "encoding/binary"
+import qualityTestErrors from "errors"
+import qualityTestOs from "os"
+import qualityTestFilepath from "path/filepath"
+import qualityTestRuntime from "runtime"
+import qualityTestStrings from "strings"
+import qualityTestConfig from "tamk/config"
+import qualityTestTools from "tamk/tools"
+
+// AnonShape31ee26 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape31ee26 {
+  name: string
+  attrs: []BinaryAttr
+}
+
+func lintCodes(report: LintReport): map[string]Finding {
+  var codes = map[string]Finding{}
+  for (var finding of report.Findings) {
+    codes[finding.Code] = finding
+  }
+  return codes
+}
+
+// writeLintProject builds a clean ui_apk project; tests then break
+// one thing at a time.
+func writeLintProject(t: *TestT, configJSON: string, manifest: string): string {
+  t.Helper()
+  var dir = writeExtProject(t, configJSON)
+  if (manifest != "") {
+    writeExtFile(t, dir, "AndroidManifest.xml", manifest)
+  }
+  writeExtFile(t, dir, ".gitignore", "secret/\n*.keystore\n")
+  return dir
+}
+
+const extCleanManifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.acme.myapp">
+    <application android:label="MyApp">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+`
+
+func TestLintCleanProject() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeLintProject(t, extUIConfig, extCleanManifest)
+  var report, err = LintProject(dir, true)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!report.OK || len(report.Findings) != 0) {
+    t.Errorf("clean project report = %+v, want ok with no findings", report)
+  }
+  if (report.Project != "MyApp" || report.SchemaVersion != 1) {
+    t.Errorf("report identity = %+v", report)
+  }
+}
+
+func TestLintManifestFindings() {
+  var t = newTestT()
+  defer t.finish()
+  var manifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.other.app">
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="MyApp" android:debuggable="true" android:allowBackup="true" android:usesCleartextTraffic="true">
+        <activity android:name=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+            </intent-filter>
+        </activity>
+        <service android:name=".SyncService" android:exported="true" />
+    </application>
+</manifest>
+`
+  var dir = writeLintProject(t, extUIConfig, manifest)
+  var report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.OK) {
+    t.Errorf("report OK despite error findings: %+v", report.Findings)
+  }
+  var codes = lintCodes(report)
+  for (var code, severity of map[string]string{ "package-mismatch":     "error", "exported-missing":     "error", "debuggable":           "warning", "allow-backup":         "warning", "cleartext":            "warning", "sensitive-permission": "warning", "exported-no-filter":   "warning", }) {
+    var finding, ok = codes[code]
+    if (!ok) {
+      t.Errorf("missing finding %s in %+v", code, report.Findings)
+    } else if (finding.Severity != severity) {
+      t.Errorf("finding %s severity = %s, want %s", code, finding.Severity, severity)
+    }
+  }
+  {
+    var _, ok = codes["gitignore-secret"]
+    if (ok) {
+      t.Errorf("gitignore covers secrets but was flagged: %+v", report.Findings)
+    }
+  }
+}
+
+func TestLintMissingAndMalformedManifest() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeLintProject(t, extUIConfig, "")
+  var report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.OK || lintCodes(report)["manifest-missing"].Severity != "error") {
+    t.Errorf("missing manifest report = %+v", report)
+  }
+  dir = writeLintProject(t, extUIConfig, "<manifest><application></manifest>\n")
+  report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.OK || lintCodes(report)["manifest-xml"].Severity != "error") {
+    t.Errorf("malformed manifest report = %+v", report)
+  }
+  dir = writeLintProject(t, extUIConfig, "<manifest package=\"com.acme.myapp\"></manifest>\n")
+  report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (lintCodes(report)["application-missing"].Severity != "error") {
+    t.Errorf("no-application report = %+v", report)
+  }
+}
+
+func TestLintSDKAndStrictWarnings() {
+  var t = newTestT()
+  defer t.finish()
+  var lowTarget = qualityTestStrings.Replace(extUIConfig, `"target_sdk": 36`, `"target_sdk": 34`, 1)
+  var dir = writeLintProject(t, lowTarget, extCleanManifest)
+  var report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!report.OK || lintCodes(report)["target-sdk"].Severity != "warning") {
+    t.Errorf("low target report = %+v, want warning but ok", report)
+  }
+  var strict, errNext1 = LintProject(dir, true)
+  err = errNext1
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (strict.OK) {
+    t.Errorf("strict lint passed with a warning: %+v", strict.Findings)
+  }
+  var inverted = qualityTestStrings.Replace(extUIConfig, `"min_sdk": 24`, `"min_sdk": 37`, 1)
+  dir = writeLintProject(t, inverted, extCleanManifest)
+  report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.OK || lintCodes(report)["sdk-order"].Severity != "error") {
+    t.Errorf("inverted SDK report = %+v", report)
+  }
+}
+
+func TestLintSecretsAndXMLFiles() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeLintProject(t, extUIConfig, extCleanManifest)
+  {
+    var err = qualityTestOs.WriteFile(qualityTestFilepath.Join(dir, ".gitignore"), []byte("build/\n"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  writeExtFile(t, dir, "res/layout/broken.xml", "<LinearLayout><TextView></LinearLayout>\n")
+  var report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var codes = lintCodes(report)
+  if (codes["gitignore-secret"].Severity != "warning") {
+    t.Errorf("gitignore finding missing: %+v", report.Findings)
+  }
+  if (codes["xml-malformed"].Severity != "error" || codes["xml-malformed"].File != "res/layout/broken.xml") {
+    t.Errorf("xml finding = %+v", codes["xml-malformed"])
+  }
+  if (report.OK) {
+    t.Errorf("malformed res XML did not fail lint")
+  }
+  var secretConfig = qualityTestStrings.Replace(extUIConfig, `"target_sdk": 36`, `"target_sdk": 36, "api_key": "abc123"`, 1)
+  dir = writeLintProject(t, secretConfig, extCleanManifest)
+  report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.OK || lintCodes(report)["config-secret"].Severity != "error") {
+    t.Errorf("config secret report = %+v", report)
+  }
+}
+
+func TestLintWebAndOTAAndProfileKeystore() {
+  var t = newTestT()
+  defer t.finish()
+  var external = qualityTestStrings.Replace(extWebConfig, `"web_mode": "internal"`, `"web_mode": "external"`, 1)
+  external = qualityTestStrings.Replace(external, "file:///android_asset/index.html", "http://example.com", 1)
+  var dir = writeLintProject(t, external, qualityTestStrings.ReplaceAll(extCleanManifest, "com.acme.myapp", "com.acme.myweb"))
+  var report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (lintCodes(report)["web-cleartext"].Severity != "warning") {
+    t.Errorf("web cleartext finding missing: %+v", report.Findings)
+  }
+  var key = qualityTestBase64.StdEncoding.EncodeToString(make([]byte, 91))
+  var otaConfig = qualityTestStrings.Replace(extWebConfig, `"target_sdk": 36`,
+    `"target_sdk": 36, "ota": {"update_url": "http://updates.example.com/manifest.json", "public_key": "`+key+`"}`, 1)
+  dir = writeLintProject(t, otaConfig, qualityTestStrings.ReplaceAll(extCleanManifest, "com.acme.myapp", "com.acme.myweb"))
+  report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (lintCodes(report)["ota-cleartext"].Severity != "warning") {
+    t.Errorf("ota cleartext finding missing: %+v", report.Findings)
+  }
+  var profileConfig = qualityTestStrings.Replace(extUIConfig, `"target_sdk": 36`,
+    `"target_sdk": 36, "profiles": {"staging": {"extends": "release", "keystore": "secret/staging.keystore"}}`, 1)
+  dir = writeLintProject(t, profileConfig, extCleanManifest)
+  report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (lintCodes(report)["profile-keystore"].Severity != "warning") {
+    t.Errorf("profile keystore finding missing: %+v", report.Findings)
+  }
+  writeExtFile(t, dir, "secret/staging.keystore", "placeholder\n")
+  report, err = LintProject(dir, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  {
+    var _, ok = lintCodes(report)["profile-keystore"]
+    if (ok) {
+      t.Errorf("profile keystore still flagged after creation: %+v", report.Findings)
+    }
+  }
+}
+
+// --- binary AndroidManifest.xml fixture -------------------------------
+interface BinaryAttr {
+  name: string
+  rawValue: string // string value; empty for typed values
+  dataType: byte
+  dataValue: uint32
+}
+
+func stringAttr(name: string, value: string): BinaryAttr {
+  return BinaryAttr{name: name, rawValue: value, dataType: 0x03}
+}
+
+func intAttr(name: string, value: int): BinaryAttr {
+  return BinaryAttr{name: name, dataType: 0x10, dataValue: uint32(value)}
+}
+
+func boolAttr(name: string, value: bool): BinaryAttr {
+  var data = uint32(0)
+  if (value) {
+    data = 0xffffffff
+  }
+  return BinaryAttr{name: name, dataType: 0x12, dataValue: data}
+}
+
+// binaryManifest builds a minimal Android binary XML document with a
+// UTF-8 string pool and start-element chunks, enough for the analyze
+// parser to read identity, SDK levels, permissions and components.
+func binaryManifest(elements: []AnonShape31ee26): []byte {
+  var poolIndex = map[string]uint32{}
+  var pool: []string
+  var index = func(s: string): uint32 {
+    {
+      var i, ok = poolIndex[s]
+      if (ok) {
+        return i
+      }
+    }
+    poolIndex[s] = uint32(len(pool))
+    pool = append(pool, s)
+    return poolIndex[s]
+  }
+  for (var element of elements) {
+    index(element.name)
+    for (var attr of element.attrs) {
+      index(attr.name)
+      if (attr.rawValue != "") {
+        index(attr.rawValue)
+      }
+    }
+  }
+  // String pool chunk.
+  var poolData: qualityTestBytes.Buffer
+  var offsets = make([]uint32, len(pool))
+  for (var i, s of pool) {
+    offsets[i] = uint32(poolData.Len())
+    poolData.WriteByte(byte(len(s))) // character count
+    poolData.WriteByte(byte(len(s))) // byte count
+    poolData.WriteString(s)
+    poolData.WriteByte(0)
+  }
+  for (poolData.Len()%4 != 0) {
+    poolData.WriteByte(0)
+  }
+  const poolHeader = 28
+  var poolChunkSize = poolHeader + len(pool)*4 + poolData.Len()
+  var out: qualityTestBytes.Buffer
+  var writeU16 = func(v: uint16) { _ = qualityTestBinary.Write(&out, qualityTestBinary.LittleEndian, v) }
+  var writeU32 = func(v: uint32) { _ = qualityTestBinary.Write(&out, qualityTestBinary.LittleEndian, v) }
+  // File header placeholder; total size patched at the end.
+  writeU16(0x0003)
+  writeU16(8)
+  writeU32(0)
+  writeU16(0x0001)
+  writeU16(poolHeader)
+  writeU32(uint32(poolChunkSize))
+  writeU32(uint32(len(pool))) // string count
+  writeU32(0)                 // style count
+  writeU32(1 << 8)            // UTF-8 flag
+  writeU32(uint32(poolHeader + len(pool)*4))
+  writeU32(0) // styles start
+  for (var offset of offsets) {
+    writeU32(offset)
+  }
+  out.Write(poolData.Bytes())
+  for (var element of elements) {
+    const headerSize = 16
+    const attrExtSize = 20
+    var chunkSize = headerSize + attrExtSize + len(element.attrs)*20
+    writeU16(0x0102)
+    writeU16(headerSize)
+    writeU32(uint32(chunkSize))
+    writeU32(0)          // line number
+    writeU32(0xffffffff) // comment
+    writeU32(0xffffffff) // namespace
+    writeU32(index(element.name))
+    writeU16(attrExtSize) // attribute start, from attrExt
+    writeU16(20)          // attribute size
+    writeU16(uint16(len(element.attrs)))
+    writeU16(0) // id index
+    writeU16(0) // class index
+    writeU16(0) // style index
+    for (var attr of element.attrs) {
+      writeU32(0xffffffff) // namespace
+      writeU32(index(attr.name))
+      if (attr.rawValue != "") {
+        writeU32(index(attr.rawValue))
+      } else {
+        writeU32(0xffffffff)
+      }
+      writeU16(8) // typed value size
+      out.WriteByte(0)
+      out.WriteByte(attr.dataType)
+      if (attr.dataType == 0x03) {
+        writeU32(index(attr.rawValue))
+      } else {
+        writeU32(attr.dataValue)
+      }
+    }
+  }
+  var data = out.Bytes()
+  qualityTestBinary.LittleEndian.PutUint32(data[4:8], uint32(len(data)))
+  return data
+}
+
+func writePackage(t: *TestT, name: string, entries: map[string][]byte): string {
+  t.Helper()
+  var path = qualityTestFilepath.Join(t.TempDir(), name)
+  var file, err = qualityTestOs.Create(path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var writer = qualityTestZip.NewWriter(file)
+  for (var entryName, content of entries) {
+    var w, err = writer.Create(entryName)
+    if (err != null) {
+      t.Fatal(err)
+    }
+    {
+      var _, err = w.Write(content)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+  }
+  {
+    var err = writer.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = file.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  return path
+}
+
+func extBinaryManifest(): []byte {
+  return binaryManifest([]AnonShape31ee26{
+      {"manifest", []BinaryAttr{stringAttr("package", "com.acme.myapp"), stringAttr("versionName", "1.2.3"), intAttr("versionCode", 7)}},
+      {"uses-sdk", []BinaryAttr{intAttr("minSdkVersion", 24), intAttr("targetSdkVersion", 36)}},
+      {"uses-permission", []BinaryAttr{stringAttr("name", "android.permission.INTERNET")}},
+      {"uses-permission", []BinaryAttr{stringAttr("name", "android.permission.CAMERA")}},
+      {"application", []BinaryAttr{boolAttr("debuggable", false)}},
+      {"activity", []BinaryAttr{stringAttr("name", ".MainActivity")}},
+      {"activity", []BinaryAttr{stringAttr("name", ".SettingsActivity")}},
+      {"service", []BinaryAttr{stringAttr("name", ".SyncService")}},
+      {"provider", []BinaryAttr{stringAttr("name", ".DataProvider")}},
+    })
+}
+
+func TestAnalyzeAPKWithBinaryManifest() {
+  var t = newTestT()
+  defer t.finish()
+  var path = writePackage(t, "app.apk", map[string][]byte{
+      "AndroidManifest.xml":          extBinaryManifest(),
+      "classes.dex":                  []byte("dex\n035\x00fake-dex-body"),
+      "classes2.dex":                 []byte("dex\n035\x00second"),
+      "lib/arm64-v8a/libnative.so":   []byte("\x7fELF fake"),
+      "res/layout/activity_main.xml": []byte("<LinearLayout/>"),
+      "resources.arsc":               []byte("arsc"),
+      "assets/index.html":            []byte("<html/>"),
+      "META-INF/CERT.RSA":            []byte("cert"),
+      "mapping.txt":                  []byte("com.acme.MyApp -> a:"),
+      "kotlin/Unit.class":            []byte("class"),
+    })
+  var report, err = AnalyzePackage(qualityTestContext.Background(), null, null, path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.Kind != "apk" || report.File != "app.apk" || report.Size == 0) {
+    t.Errorf("report identity = %+v", report)
+  }
+  if (report.Package != "com.acme.myapp" || report.VersionName != "1.2.3" || report.VersionCode != 7) {
+    t.Errorf("identity from binary manifest = %q %q %d", report.Package, report.VersionName, report.VersionCode)
+  }
+  if (report.MinSDK != 24 || report.TargetSDK != 36) {
+    t.Errorf("sdk levels = %d/%d, want 24/36", report.MinSDK, report.TargetSDK)
+  }
+  if (report.Debuggable == null || *report.Debuggable) {
+    t.Errorf("debuggable = %v, want explicit false", report.Debuggable)
+  }
+  if (len(report.Permissions) != 2) {
+    t.Errorf("permissions = %v", report.Permissions)
+  }
+  if (report.Components["activity"] != 2 || report.Components["service"] != 1 || report.Components["provider"] != 1) {
+    t.Errorf("components = %v", report.Components)
+  }
+  if (report.DexCount != 2) {
+    t.Errorf("dex count = %d, want 2", report.DexCount)
+  }
+  if (len(report.NativeLibs) != 1 || report.NativeLibs[0] != "lib/arm64-v8a/libnative.so") {
+    t.Errorf("native libs = %v", report.NativeLibs)
+  }
+  for (var category of []string{"dex", "resources", "assets", "native", "manifest", "signature", "other"}) {
+    {
+      var _, ok = report.Categories[category]
+      if (!ok) {
+        t.Errorf("category %s missing from %v", category, report.Categories)
+      }
+    }
+  }
+  var mappingWarned = false
+  for (var warning of report.Warnings) {
+    if (qualityTestStrings.Contains(warning, "mapping file")) {
+      mappingWarned = true
+    }
+  }
+  if (!mappingWarned) {
+    t.Errorf("mapping.txt inside the package was not warned about: %v", report.Warnings)
+  }
+}
+
+func TestAnalyzeAABIsPartialWithoutBundletool() {
+  var t = newTestT()
+  defer t.finish()
+  var path = writePackage(t, "app.aab", map[string][]byte{
+      "base/manifest/AndroidManifest.xml": []byte("<manifest/>"),
+      "base/dex/classes.dex":              []byte("dex body"),
+      "base/lib/arm64-v8a/libnative.so":   []byte("\x7fELF"),
+      "base/assets/index.html":            []byte("<html/>"),
+      "base/res/layout/main.xml":          []byte("<LinearLayout/>"),
+    })
+  var report, err = AnalyzePackage(qualityTestContext.Background(), null, null, path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.Kind != "aab" || !report.Partial) {
+    t.Errorf("aab report = %+v, want partial without bundletool", report)
+  }
+  if (report.DexCount != 1 || len(report.NativeLibs) != 1) {
+    t.Errorf("dex/native = %d/%v", report.DexCount, report.NativeLibs)
+  }
+  var joined = qualityTestStrings.Join(report.Warnings, "\n")
+  if (!qualityTestStrings.Contains(joined, "bundle manifest details need the bundle tool")) {
+    t.Errorf("warnings = %v", report.Warnings)
+  }
+}
+
+func TestAnalyzeRefusalsAndCorruptManifest() {
+  var t = newTestT()
+  defer t.finish()
+  var ctx = qualityTestContext.Background()
+  {
+    var _, err = AnalyzePackage(ctx, null, null, qualityTestFilepath.Join(t.TempDir(), "missing.apk"))
+    if (err == null) {
+      t.Errorf("missing package analyzed without error")
+    }
+  }
+  var zipPath = writePackage(t, "app.zip", map[string][]byte{"classes.dex": []byte("dex")})
+  {
+    var _, err = AnalyzePackage(ctx, null, null, zipPath)
+    if (err == null || !qualityTestStrings.Contains(err.Error(), ".apk or .aab")) {
+      t.Errorf("zip extension error = %v", err)
+    }
+  }
+  var notZip = writeExtFile(t, t.TempDir(), "app.apk", "this is not a zip archive")
+  {
+    var _, err = AnalyzePackage(ctx, null, null, notZip)
+    if (err == null || !qualityTestStrings.Contains(err.Error(), "not a readable package")) {
+      t.Errorf("non-zip apk error = %v", err)
+    }
+  }
+  // A text manifest inside an APK is a partial result, not a crash.
+  var path = writePackage(t, "app.apk", map[string][]byte{
+      "AndroidManifest.xml": []byte("<manifest package=\"com.acme.myapp\"/>"),
+      "classes.dex":         []byte("dex body"),
+    })
+  var report, err = AnalyzePackage(ctx, null, null, path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!report.Partial || !qualityTestStrings.Contains(qualityTestStrings.Join(report.Warnings, "\n"), "manifest could not be parsed")) {
+    t.Errorf("corrupt manifest report = %+v", report)
+  }
+  if (report.DexCount != 1) {
+    t.Errorf("dex count lost on partial report: %+v", report)
+  }
+}
+
+func TestAnalyzeEntryCountCap() {
+  var t = newTestT()
+  defer t.finish()
+  var path = qualityTestFilepath.Join(t.TempDir(), "many.apk")
+  var file, err = qualityTestOs.Create(path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var writer = qualityTestZip.NewWriter(file)
+  for (var i = 0; i < 20001; i++) {
+    var header = &qualityTestZip.FileHeader{Name: `assets/file-${i:d}.txt`, Method: qualityTestZip.Store}
+    {
+      var _, err = writer.CreateHeader(header)
+      if (err != null) {
+        t.Fatal(err)
+      }
+    }
+  }
+  {
+    var err = writer.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var err = file.Close()
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var _, err = AnalyzePackage(qualityTestContext.Background(), null, null, path)
+    if (err == null || !qualityTestStrings.Contains(err.Error(), "above the analysis limit")) {
+      t.Errorf("entry cap error = %v", err)
+    }
+  }
+}
+
+// FakeToolManager overrides only the tool lookups the quality
+// surfaces use; every other method fails loudly through the base
+// class, which is the point: an unexpected lookup fails the test.
+class FakeToolManager extends qualityTestTools.ToolManager {
+  signer: string
+  signerErr: error
+  bundletoolPath: string
+  bundleErr: error
+  kotlinc: string
+  kotlincErr: error
+  javaPath: string
+  javaErr: error
+
+  constructor(signer: string, signerErr: error, bundletoolPath: string, bundleErr: error, kotlinc: string, kotlincErr: error, javaPath: string, javaErr: error) {
+    super()
+    this.signer = signer
+    this.signerErr = signerErr
+    this.bundletoolPath = bundletoolPath
+    this.bundleErr = bundleErr
+    this.kotlinc = kotlinc
+    this.kotlincErr = kotlincErr
+    this.javaPath = javaPath
+    this.javaErr = javaErr
+  }
+
+  ApkSigner(ctx: qualityTestContext.Context): (string, error) {
+    return this.signer, this.signerErr
+  }
+
+  Bundletool(ctx: qualityTestContext.Context): (string, error) {
+    return this.bundletoolPath, this.bundleErr
+  }
+
+  KotlinCompiler(ctx: qualityTestContext.Context): (string, error) {
+    return this.kotlinc, this.kotlincErr
+  }
+
+  Java(ctx: qualityTestContext.Context): (string, error) {
+    return this.javaPath, this.javaErr
+  }
+}
+
+func writeFakeTool(t: *TestT, output: string): string {
+  t.Helper()
+  if (qualityTestRuntime.GOOS == "windows") {
+    t.Skip("fake shell tools are not portable to Windows")
+  }
+  var path = writeExtFile(t, t.TempDir(), "tool.sh", "#!/bin/sh\ncat <<'EOF'\n"+output+"\nEOF\n")
+  {
+    var err = qualityTestOs.Chmod(path, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  return path
+}
+
+func TestAnalyzeSignatureWithAndWithoutTool() {
+  var t = newTestT()
+  defer t.finish()
+  var path = writePackage(t, "app.apk", map[string][]byte{
+      "AndroidManifest.xml": extBinaryManifest(),
+      "classes.dex":         []byte("dex body"),
+    })
+  var ctx = qualityTestContext.Background()
+  var signer = writeFakeTool(t, "Verified using v2 scheme (APK Signature Scheme v2): true\nSigner #1 certificate SHA-256 digest: abcd1234")
+  var report, err = AnalyzePackage(ctx, null, new FakeToolManager(signer, null, "", null, "", null, "", null), path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!qualityTestStrings.Contains(report.Signature, "v2 scheme") || !qualityTestStrings.Contains(report.Signature, "cert abcd1234")) {
+    t.Errorf("signature summary = %q", report.Signature)
+  }
+  if (report.Partial) {
+    t.Errorf("verified apk reported partial: %+v", report)
+  }
+  report, err = AnalyzePackage(ctx, null, new FakeToolManager("", qualityTestErrors.New("missing"), "", null, "", null, "", null), path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!report.Partial || !qualityTestStrings.Contains(qualityTestStrings.Join(report.Warnings, "\n"), "signature could not be verified")) {
+    t.Errorf("missing signer report = %+v, want partial with warning", report)
+  }
+  var badSigner = writeFakeTool(t, "DOES NOT VERIFY")
+  report, err = AnalyzePackage(ctx, null, new FakeToolManager(badSigner, null, "", null, "", null, "", null), path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.Signature != "does not verify") {
+    t.Errorf("bad signature summary = %q", report.Signature)
+  }
+}
+
+func TestAnalyzeAABWithBundletoolDump() {
+  var t = newTestT()
+  defer t.finish()
+  var path = writePackage(t, "app.aab", map[string][]byte{
+      "base/dex/classes.dex": []byte("dex body"),
+    })
+  // The shape bundletool prints: android:-prefixed attributes and
+  // self-closing uses-permission elements on one line.
+  var dump = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"com.acme.myapp\" android:versionCode=\"7\" android:versionName=\"1.2.3\">\n" +
+  "  <uses-permission android:name=\"android.permission.INTERNET\"/>\n</manifest>"
+  var bundletool = writeFakeTool(t, dump)
+  var report, err = AnalyzePackage(qualityTestContext.Background(), null, new FakeToolManager("", null, bundletool, null, "", null, "", null), path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.Partial) {
+    t.Errorf("aab with bundletool dump still partial: %+v", report)
+  }
+  if (report.Package != "com.acme.myapp" || report.VersionCode != 7 || report.VersionName != "1.2.3") {
+    t.Errorf("identity from dump = %q %d %q", report.Package, report.VersionCode, report.VersionName)
+  }
+  if (len(report.Permissions) != 1 || report.Permissions[0] != "android.permission.INTERNET") {
+    t.Errorf("permissions from dump = %v", report.Permissions)
+  }
+}
+
+func TestProjectTestsWithoutTestSources() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeExtProject(t, extUIConfig)
+  var result, err = RunProjectTests(qualityTestContext.Background(), &qualityTestConfig.Config{}, null, dir)
+  if (err == null || !qualityTestStrings.Contains(err.Error(), "no tests found in src/test/kotlin")) {
+    t.Fatalf("error = %v, want clear no-tests error", err)
+  }
+  if (!qualityTestStrings.Contains(err.Error(), "src/test/kotlin/com/acme/myapp/AppTest.kt")) {
+    t.Errorf("error does not show where tests belong: %v", err)
+  }
+  if (result.Project != "MyApp" || result.OK) {
+    t.Errorf("result = %+v", result)
+  }
+  // An existing but empty test directory is the same clear error.
+  {
+    var err = qualityTestOs.MkdirAll(qualityTestFilepath.Join(dir, "src", "test", "kotlin"), 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var _, err = RunProjectTests(qualityTestContext.Background(), &qualityTestConfig.Config{}, null, dir)
+    if (err == null || !qualityTestStrings.Contains(err.Error(), "no tests found")) {
+      t.Errorf("empty test dir error = %v", err)
+    }
+  }
+  {
+    var _, err = RunProjectTests(qualityTestContext.Background(), &qualityTestConfig.Config{}, null, t.TempDir())
+    if (err == null) {
+      t.Errorf("tests ran without a project")
+    }
+  }
+}
+
+func TestProjectTestsMissingTools() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeExtProject(t, extUIConfig)
+  writeExtFile(t, dir, "src/test/kotlin/com/acme/myapp/AppTest.kt", "package com.acme.myapp\n")
+  var ctx = qualityTestContext.Background()
+  var noCompiler = new FakeToolManager("", null, "", null, "", qualityTestErrors.New("missing"), "", null)
+  {
+    var _, err = RunProjectTests(ctx, &qualityTestConfig.Config{}, noCompiler, dir)
+    if (err == null || !qualityTestStrings.Contains(err.Error(), "compiler is missing")) {
+      t.Errorf("missing kotlinc error = %v", err)
+    }
+  }
+  var noJava = new FakeToolManager("", null, "", null, "kotlinc", null, "", qualityTestErrors.New("missing"))
+  {
+    var _, err = RunProjectTests(ctx, &qualityTestConfig.Config{}, noJava, dir)
+    if (err == null || !qualityTestStrings.Contains(err.Error(), "JDK 21 is required")) {
+      t.Errorf("missing java error = %v", err)
+    }
+  }
+}
+
+func TestLintConsoleProjectSkipsAndroidRules() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeExtProject(t, `{"type":"console","name":"MyCli","version":"1.0.0","company":"acme","package":"com.acme.mycli"}`)
+  writeExtFile(t, dir, ".gitignore", "secret/\n*.keystore\n")
+  var report, err = LintProject(dir, true)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (!report.OK || len(report.Findings) != 0) {
+    t.Errorf("console lint = %+v, want clean without a manifest", report)
+  }
+}
+
+func TestAnalyzeDebuggableTrue() {
+  var t = newTestT()
+  defer t.finish()
+  var manifest = binaryManifest([]AnonShape31ee26{
+      {"manifest", []BinaryAttr{stringAttr("package", "com.acme.myapp")}},
+      {"application", []BinaryAttr{boolAttr("debuggable", true)}},
+    })
+  var path = writePackage(t, "app.apk", map[string][]byte{
+      "AndroidManifest.xml": manifest,
+      "classes.dex":         []byte("dex body"),
+    })
+  var report, err = AnalyzePackage(qualityTestContext.Background(), null, null, path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.Debuggable == null || !*report.Debuggable) {
+    t.Errorf("debuggable = %v, want explicit true", report.Debuggable)
+  }
+}

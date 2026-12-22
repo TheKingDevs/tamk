@@ -14,6 +14,19 @@ class StubSystemManager extends ToolManager {
     this.cfg = cfg
   }
 
+  // Inspect on the stub still resolves JDK tools, which exist
+  // on every platform; the system build tools are absent
+  // here by definition.
+  Inspect(name: string): ToolInspection {
+    if (IsJDKTool(name) || name == "javac") {
+      var path, err = ResolveJDKTool(name, this.cfg.ToolsDir)
+      if (err == null) {
+        return ToolInspection{Name: name, Present: true, Path: path, Reference: path}
+      }
+    }
+    return ToolInspection{Name: name}
+  }
+
   Setup(): error {
     return error("system tools not available on Windows; use embedded tools")
   }

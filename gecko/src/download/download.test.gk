@@ -2,6 +2,8 @@ package download
 
 import testBytes from "bytes"
 import testContext from "context"
+import testSha256 from "crypto/sha256"
+import testHex from "encoding/hex"
 import testErrors from "errors"
 import testHttp from "net/http"
 import testHttptest from "net/http/httptest"
@@ -330,6 +332,61 @@ func TestProgress() {
           expect(testStrings.Contains(buf.String(), "\033")).toBe(false)
           var data, _ = testOs.ReadFile(dest)
           expect(len(data)).toBe(100)
+        })
+    })
+}
+
+func TestVerifiedDownload() {
+  describe("verified downloads", () => {
+      it("checks data against a pinned digest", () => {
+          var sum = testSha256.Sum256([]byte("tamk"))
+          var digest = testHex.EncodeToString(sum[:])
+          expect(VerifySHA256([]byte("tamk"), digest)).toBeNull()
+          expect(VerifySHA256([]byte("tamk"), "")).toBeNull()
+          var err = VerifySHA256([]byte("other"), digest)
+          expect(err).not.toBeNull()
+          expect(testStrings.Contains(`${err}`, "checksum mismatch")).toBe(true)
+        })
+      it("fetches only bytes matching the pin", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var sum = testSha256.Sum256([]byte(testStrings.Repeat("a", 100)))
+          var digest = testHex.EncodeToString(sum[:])
+          var data, err = FetchVerified(testContext.Background(), srv.URL + "/ok", 1024, digest)
+          expect(err).toBeNull()
+          expect(len(data)).toBe(100)
+          var _, mismatchErr = FetchVerified(testContext.Background(), srv.URL + "/ok", 1024, testStrings.Repeat("0", 64))
+          expect(mismatchErr).not.toBeNull()
+        })
+      // Regression: the progress writer must wrap the hashing
+      // sink, not bypass it. With progress attached, a verified
+      // download used to hash zero bytes and refuse every pinned
+      // tool archive.
+      it("verifies with progress attached and keeps the previous file on mismatch", () => {
+          var srv = downloadServer()
+          defer srv.Close()
+          var dir = downloadTempDir()
+          defer testOs.RemoveAll(dir)
+          var dest = testFilepath.Join(dir, "tool.zip")
+          var sum = testSha256.Sum256([]byte(testStrings.Repeat("a", 100)))
+          var digest = testHex.EncodeToString(sum[:])
+          var lastWritten: int64 = 0
+          var err = ToFileVerifiedWithProgress(testContext.Background(), srv.URL + "/ok", dest, 1024, digest, (written: int64, total: int64) => {
+              lastWritten = written
+            })
+          expect(err).toBeNull()
+          expect(lastWritten == 100).toBe(true)
+          var data, readErr = testOs.ReadFile(dest)
+          expect(readErr).toBeNull()
+          expect(len(data)).toBe(100)
+          var mismatchErr = ToFileVerifiedWithProgress(testContext.Background(), srv.URL + "/ok", dest, 1024, testStrings.Repeat("0", 64), (written: int64, total: int64) => {
+            })
+          expect(mismatchErr).not.toBeNull()
+          expect(testStrings.Contains(`${mismatchErr}`, "checksum mismatch")).toBe(true)
+          var kept, keptErr = testOs.ReadFile(dest)
+          expect(keptErr).toBeNull()
+          expect(string(kept)).toBe(testStrings.Repeat("a", 100))
+          expect(leftoverTemps(dir)).toBe(0)
         })
     })
 }

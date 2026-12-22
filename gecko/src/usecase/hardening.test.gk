@@ -7,6 +7,7 @@ import hardeningTestZip from "archive/zip"
 import hardeningTestOs from "os"
 import hardeningTestFilepath from "path/filepath"
 import hardeningTestStrings from "strings"
+import hardeningTestEntity from "tamk/entity"
 
 func TestReleaseKeepRules() {
   var t = newTestT()
@@ -310,6 +311,56 @@ func TestHardenManifestCleartextExceptionAndOldTarget() {
     if (ok) {
       t.Error("network config resource injected despite cleartext exception")
     }
+  }
+}
+
+// Debug OTA against a local http server needs cleartext, and a
+// network security config would override the flag; release and
+// https OTA keep the manifest untouched.
+func TestSyncManifestDebugOTAHttpCleartext() {
+  var t = newTestT()
+  defer t.finish()
+  var xml = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+    <application android:label="App" android:networkSecurityConfig="@xml/network_security_config">
+        <activity android:name=".MainActivity" android:exported="true" />
+    </application>
+</manifest>`
+  var project = &hardeningTestEntity.Project{
+    Name: "App", PackageName: "com.example.app", Version: "1.0.0", VersionCode: 1,
+    OTA: &hardeningTestEntity.OTAConfig{UpdateURL: "http://10.0.2.2:8080/manifest.json"},
+  }
+  var root = manifestTree(t, xml)
+  var err = syncManifestConfigForProfile(root, project, hardeningTestEntity.ResolvedBuildProfile{Name: "development", Debug: true})
+  if (err != null) {
+    t.Fatalf("syncManifestConfigForProfile(debug ota http): %v", err)
+  }
+  var app = root.child("application")
+  if (app == null) {
+    t.Fatal("manifest has no application element")
+    return
+  }
+  if (app.attr("android:usesCleartextTraffic") != "true") {
+    t.Error("debug OTA over http must allow cleartext")
+  }
+  if (app.attr("android:networkSecurityConfig") != "") {
+    t.Error("debug OTA over http must drop the network security config")
+  }
+  var releaseRoot = manifestTree(t, xml)
+  err = syncManifestConfigForProfile(releaseRoot, project, hardeningTestEntity.ResolvedBuildProfile{Name: "production", Debug: false})
+  if (err != null) {
+    t.Fatalf("syncManifestConfigForProfile(release ota http): %v", err)
+  }
+  var releaseApp = releaseRoot.child("application")
+  if (releaseApp == null) {
+    t.Fatal("release manifest has no application element")
+    return
+  }
+  if (releaseApp.attr("android:usesCleartextTraffic") == "true") {
+    t.Error("release OTA over http must not allow cleartext")
+  }
+  if (releaseApp.attr("android:networkSecurityConfig") == "") {
+    t.Error("release OTA over http must keep the network security config")
   }
 }
 

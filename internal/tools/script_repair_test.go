@@ -324,10 +324,14 @@ func TestSetupValidatesToolsActuallyRun(t *testing.T) {
 		t.Cleanup(server.Close)
 		oldBuild, oldKotlin, oldBundle := buildToolsDownloadURL, kotlinDownloadURL, bundletoolDownloadURL
 		buildToolsDownloadURL = server.URL + "/build-tools.zip"
+		buildToolsDownloadSHA256 = ""
+		kotlinDownloadSHA256 = ""
+		bundletoolDownloadSHA256 = ""
 		kotlinDownloadURL = server.URL + "/kotlin.zip"
 		bundletoolDownloadURL = server.URL + "/bundletool.jar"
 		t.Cleanup(func() {
 			buildToolsDownloadURL, kotlinDownloadURL, bundletoolDownloadURL = oldBuild, oldKotlin, oldBundle
+			buildToolsDownloadSHA256, kotlinDownloadSHA256, bundletoolDownloadSHA256 = "", KotlinCompilerSHA256, BundletoolSHA256
 		})
 		return hits
 	}

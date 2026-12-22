@@ -1,0 +1,363 @@
+package entity
+
+import extBytes from "bytes"
+import extBase64 from "encoding/base64"
+import extJson from "encoding/json"
+import extUrl from "net/url"
+import extFilepath from "path/filepath"
+import extRegexp from "regexp"
+import extSort from "sort"
+import extStrings from "strings"
+
+// BuildProfile is one named build configuration in tamk.config. It
+// deliberately carries no password: signing names a keystore only,
+// and the password still comes from the prompt or the environment.
+export interface BuildProfile {
+  Extends: string `json:"extends,omitempty"`
+  APIURL: string `json:"api_url,omitempty"`
+  PackageSuffix: string `json:"package_suffix,omitempty"`
+  VersionNameSuffix: string `json:"version_name_suffix,omitempty"`
+  Keystore: string `json:"keystore,omitempty"`
+  Target: string `json:"target,omitempty"`
+  Guardian: *bool `json:"guardian,omitempty"`
+  Debuggable: *bool `json:"debuggable,omitempty"`
+}
+
+// buildProfileJSON is the same shape without the custom decoder,
+// so decoding into it cannot recurse.
+type buildProfileJSON BuildProfile
+
+// UnmarshalJSON refuses unknown fields: a profile carrying a
+// password (or any other invented key) is a config error, never
+// silently ignored.
+export func (p: *BuildProfile) UnmarshalJSON(data: []byte): error {
+  var decoder = extJson.NewDecoder(extBytes.NewReader(data))
+  decoder.DisallowUnknownFields()
+  var value: buildProfileJSON
+  var err = decoder.Decode(&value)
+  if (err != null) {
+    return err
+  }
+  *p = BuildProfile(value)
+  return null
+}
+
+// ResolvedBuildProfile is the effective profile after inheritance.
+export interface ResolvedBuildProfile {
+  Name: string
+  Debug: bool
+  APIURL: string
+  PackageSuffix: string
+  VersionNameSuffix: string
+  Keystore: string
+  Target: string
+  Guardian: bool
+}
+
+var profileNamePattern = extRegexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+var packageSuffixPattern = extRegexp.MustCompile(`^\.[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
+
+var dependencyPattern = extRegexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*:[A-Za-z0-9][A-Za-z0-9._+-]*:[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+// DefaultBuildProfiles are written into new Android projects. The
+// development profile is debuggable and installs beside
+// production; staging is a hardened build with its own
+// application id.
+export func DefaultBuildProfiles(): map[string]BuildProfile {
+  return map[string]BuildProfile{
+    "development": BuildProfile{Extends: "debug", PackageSuffix: ".dev", VersionNameSuffix: "-dev"},
+    "staging":     BuildProfile{Extends: "release", PackageSuffix: ".staging", VersionNameSuffix: "-staging"},
+    "production":  BuildProfile{Extends: "release"},
+  }
+}
+
+/**
+ * ResolveBuildProfile resolves name against built-ins and
+ * project profiles. Empty means the historical default: release,
+ * or debug when the caller explicitly asked for a debug build.
+ * The extends chain is walked to its built-in root first (cycle
+ * and unknown names refuse there), then applied root-first so a
+ * child overrides only the fields it sets.
+ */
+export func (p: *Project) ResolveBuildProfile(name: string, debugFlag: bool): (ResolvedBuildProfile, error) {
+  name = extStrings.ToLower(extStrings.TrimSpace(name))
+  if (name == "") {
+    if (debugFlag) {
+      name = "debug"
+    } else {
+      name = "release"
+    }
+  }
+  if (!profileNamePattern.MatchString(name)) {
+    return ResolvedBuildProfile{}, error(`invalid build profile ${quote(name)}: use lowercase letters, digits, '-' or '_'`)
+  }
+  var resolved = ResolvedBuildProfile{Name: name, Target: "apk"}
+  var seen = map[string]bool{}
+  var chain: []BuildProfile
+  var current = name
+  for (true) {
+    if (seen[current]) {
+      return ResolvedBuildProfile{}, error(`build profile ${quote(name)} extends itself through a cycle`)
+    }
+    seen[current] = true
+    if (current == "debug" || current == "release") {
+      resolved.Debug = current == "debug"
+      break
+    }
+    var profile, ok = p.Profiles[current]
+    if (!ok) {
+      return ResolvedBuildProfile{}, error(`unknown build profile ${quote(current)}: define it under "profiles" in tamk.config or use debug, development, staging or production`)
+    }
+    chain = append(chain, profile)
+    var parent = extStrings.ToLower(extStrings.TrimSpace(profile.Extends))
+    if (parent == "") {
+      parent = "release"
+    }
+    current = parent
+  }
+  for (i = len(chain) - 1; i >= 0; i--) {
+    var profile = chain[i]
+    if (profile.APIURL != "") {
+      resolved.APIURL = profile.APIURL
+    }
+    if (profile.PackageSuffix != "") {
+      resolved.PackageSuffix = profile.PackageSuffix
+    }
+    if (profile.VersionNameSuffix != "") {
+      resolved.VersionNameSuffix = profile.VersionNameSuffix
+    }
+    if (profile.Keystore != "") {
+      resolved.Keystore = profile.Keystore
+    }
+    if (profile.Target != "") {
+      resolved.Target = profile.Target
+    }
+    if (profile.Guardian != null) {
+      resolved.Guardian = *profile.Guardian
+    }
+    if (profile.Debuggable != null) {
+      resolved.Debug = *profile.Debuggable
+    }
+  }
+  if (debugFlag && !resolved.Debug) {
+    return ResolvedBuildProfile{}, error(`--debug conflicts with profile ${quote(name)}, which is a release profile: drop one of them`)
+  }
+  var validateErr = resolved.Validate()
+  if (validateErr != null) {
+    return ResolvedBuildProfile{}, validateErr
+  }
+  return resolved, null
+}
+
+// Validate checks the effective profile values a build would
+// bake into the app: the API URL, the application id and version
+// suffixes, the target and the signing keystore location.
+export func (p: ResolvedBuildProfile) Validate(): error {
+  if (p.APIURL != "") {
+    var u, parseErr = extUrl.Parse(p.APIURL)
+    if (parseErr != null || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != null) {
+      return error(`profile ${quote(p.Name)} has an invalid api_url: use an http(s) URL without credentials`)
+    }
+    if (u.Scheme == "http" && !p.Debug) {
+      return error(`profile ${quote(p.Name)} uses an http api_url in a release build: use https, or make the profile debuggable for local development`)
+    }
+  }
+  if (p.PackageSuffix != "" && !packageSuffixPattern.MatchString(p.PackageSuffix)) {
+    return error(`profile ${quote(p.Name)} has an invalid package_suffix ${quote(p.PackageSuffix)}: use a suffix such as ".staging"`)
+  }
+  if (len(p.VersionNameSuffix) > 32 || extStrings.ContainsAny(p.VersionNameSuffix, " \t\r\n\"'<>")) {
+    return error(`profile ${quote(p.Name)} has an invalid version_name_suffix`)
+  }
+  switch (p.Target) {
+    case "", "apk", "aab", "apk,aab": {
+    }
+    default {
+      return error(`profile ${quote(p.Name)} has an invalid target ${quote(p.Target)}: use apk, aab or apk,aab`)
+    }
+  }
+  if (p.Keystore != "") {
+    // Reject absolute paths in either spelling on every OS: a
+    // config cloned from Linux must not smuggle /etc/... past a
+    // Windows build, nor C:\\... past a Linux one.
+    var slash = extStrings.ReplaceAll(p.Keystore, "\\", "/")
+    var clean = extFilepath.Clean(p.Keystore)
+    if (extFilepath.IsAbs(clean) || extStrings.HasPrefix(slash, "/") ||
+      (len(slash) > 2 && slash[1] == ':' && slash[2] == '/') ||
+      clean == ".." || extStrings.HasPrefix(clean, ".." + string(extFilepath.Separator)) ||
+      extStrings.HasPrefix(slash, "../")) {
+      return error(`profile ${quote(p.Name)} keystore must be a path inside the project, such as "secret/staging.keystore"`)
+    }
+  }
+  return null
+}
+
+// WebCapability names one native bridge capability. Capabilities
+// are denied unless listed in tamk.config.
+export type WebCapability string
+
+export const CapabilityShare: WebCapability = "share"
+
+export const CapabilityClipboard: WebCapability = "clipboard"
+
+export const CapabilityVibrate: WebCapability = "vibrate"
+
+export const CapabilityDeviceInfo: WebCapability = "device_info"
+
+export const CapabilitySecureStorage: WebCapability = "secure_storage"
+
+// KnownWebCapabilities lists every capability tamk.config may
+// grant, in stable order.
+export func KnownWebCapabilities(): []WebCapability {
+  return []WebCapability{CapabilityShare, CapabilityClipboard, CapabilityVibrate, CapabilityDeviceInfo, CapabilitySecureStorage}
+}
+
+// HasCapability reports whether the project granted one
+// capability.
+export func (p: *Project) HasCapability(want: WebCapability): bool {
+  for (capability of p.Capabilities) {
+    if (capability == want) {
+      return true
+    }
+  }
+  return false
+}
+
+// ValidateCapabilities refuses unknown and duplicate capability
+// names in tamk.config.
+export func ValidateCapabilities(capabilities: []WebCapability): error {
+  var known = map[WebCapability]bool{}
+  for (capability of KnownWebCapabilities()) {
+    known[capability] = true
+  }
+  var seen = map[WebCapability]bool{}
+  for (capability of capabilities) {
+    if (!known[capability]) {
+      return error(`unknown WebApp capability ${quote(string(capability))}: use share, clipboard, vibrate, device_info or secure_storage`)
+    }
+    if (seen[capability]) {
+      return error(`duplicate WebApp capability ${quote(string(capability))} in tamk.config`)
+    }
+    seen[capability] = true
+  }
+  return null
+}
+
+/**
+ * ValidateCapabilityScope refuses the sensitive capabilities on
+ * an external WebApp. The bridge checks the main-frame origin,
+ * but a JavaScript interface is reachable from iframes too, so
+ * clipboard reading and secure storage are internal-assets-only
+ * until the bridge can identify the calling frame.
+ */
+export func (p: *Project) ValidateCapabilityScope(): error {
+  if (p.Type != ProjectTypeWebApp || p.WebMode == WebContentInternal) {
+    return null
+  }
+  for (capability of p.Capabilities) {
+    if (capability == CapabilityClipboard || capability == CapabilitySecureStorage) {
+      return error(`capability ${quote(string(capability))} is only available to internal WebApps; external WebApps may use share, vibrate and device_info`)
+    }
+  }
+  return null
+}
+
+// OTAConfig configures signed over-the-air updates for the local
+// assets of an internal WebApp. It never carries native code.
+export interface OTAConfig {
+  UpdateURL: string `json:"update_url"`
+  PublicKey: string `json:"public_key"`
+  Channel: string `json:"channel,omitempty"`
+  RuntimeVersion: int `json:"runtime_version,omitempty"`
+}
+
+// otaConfigJSON is the same shape without the custom decoder.
+type otaConfigJSON OTAConfig
+
+// UnmarshalJSON refuses unknown fields, so a private key can
+// never be recorded in tamk.config by mistake.
+export func (c: *OTAConfig) UnmarshalJSON(data: []byte): error {
+  var decoder = extJson.NewDecoder(extBytes.NewReader(data))
+  decoder.DisallowUnknownFields()
+  var value: otaConfigJSON
+  var err = decoder.Decode(&value)
+  if (err != null) {
+    return err
+  }
+  *c = OTAConfig(value)
+  return null
+}
+
+// Validate checks the OTA endpoint and the pinned public key. A
+// missing config is valid: OTA is opt-in.
+export func (c: *OTAConfig) Validate(): error {
+  if (c == null) {
+    return null
+  }
+  var u, parseErr = extUrl.Parse(c.UpdateURL)
+  if (parseErr != null || u.Host == "" || u.User != null || (u.Scheme != "https" && u.Scheme != "http")) {
+    return error("invalid ota.update_url: use an http(s) URL without credentials")
+  }
+  var key, keyErr = extBase64.StdEncoding.DecodeString(c.PublicKey)
+  if (keyErr != null || len(key) < 50 || len(key) > 200) {
+    return error("invalid ota.public_key: use the base64 public key printed by 'tamk ota keygen'")
+  }
+  if (c.Channel != "" && !profileNamePattern.MatchString(c.Channel)) {
+    return error(`invalid ota.channel ${quote(c.Channel)}`)
+  }
+  if (c.RuntimeVersion < 0) {
+    return error("invalid ota.runtime_version: use a positive integer")
+  }
+  return null
+}
+
+// TemplateOrigin records a verified community template without
+// pretending it is one of the built-in named templates.
+export interface TemplateOrigin {
+  Name: string `json:"name"`
+  Version: string `json:"version"`
+  Fingerprint: string `json:"fingerprint"`
+}
+
+// templateOriginJSON is the same shape without the custom
+// decoder.
+type templateOriginJSON TemplateOrigin
+
+// UnmarshalJSON refuses unknown fields in the recorded origin.
+export func (o: *TemplateOrigin) UnmarshalJSON(data: []byte): error {
+  var decoder = extJson.NewDecoder(extBytes.NewReader(data))
+  decoder.DisallowUnknownFields()
+  var value: templateOriginJSON
+  var err = decoder.Decode(&value)
+  if (err != null) {
+    return err
+  }
+  *o = TemplateOrigin(value)
+  return null
+}
+
+// ValidateDependencies refuses unpinned, malformed and duplicate
+// Maven coordinates in tamk.config.
+export func ValidateDependencies(dependencies: []string): error {
+  var seen = map[string]bool{}
+  for (dependency of dependencies) {
+    if (!dependencyPattern.MatchString(dependency) || extStrings.Contains(dependency, "..")) {
+      return error(`invalid dependency ${quote(dependency)}: use group:artifact:version with a pinned version`)
+    }
+    if (seen[dependency]) {
+      return error(`duplicate dependency ${quote(dependency)} in tamk.config`)
+    }
+    seen[dependency] = true
+  }
+  return null
+}
+
+// SortedProfileNames returns profile names in stable order.
+export func (p: *Project) SortedProfileNames(): []string {
+  var names: []string
+  for (name in p.Profiles) {
+    names = append(names, name)
+  }
+  extSort.Strings(names)
+  return names
+}

@@ -42,7 +42,7 @@ import webappRuntimeLogger from "tamk/logger"
 //
 // webRuntimeVersion is part of the build cache key: bumping it
 // forces a rebuild when the generated runtime changes.
-const webRuntimeVersion = "3"
+const webRuntimeVersion = "7"
 
 // browserVersion is the pinned androidx.browser release that provides
 // Custom Tabs for WebApp sign-in. It is resolved through the same
@@ -51,6 +51,8 @@ const webRuntimeVersion = "3"
 // offline exactly as before. The first WebApp build downloads it
 // once (like the first Compose build); later builds reuse the cache.
 const browserVersion = "1.10.0"
+
+const webBrowserCoordinate = "androidx.browser:browser:" + browserVersion
 
 // barColorLuminanceGap is how far apart (relative luminance) the
 // page theme-color and the real page background may be before the
@@ -187,8 +189,16 @@ func configFingerprint(project: *webappRuntimeEntity.Project): string {
     string(project.UIFramework),
     webappRuntimeStrconv.Itoa(project.MinSDK),
     webappRuntimeStrconv.Itoa(project.TargetSDK),
+    webappRuntimeStrconv.Itoa(project.VersionCode),
+    webappRuntimeStrings.Join(project.Dependencies, ","),
   }
   var hasher = webappRuntimeSha256.New()
+  for (var capability of project.Capabilities) {
+    fields = append(fields, "capability:"+string(capability))
+  }
+  if (project.OTA != null) {
+    fields = append(fields, "ota:"+project.OTA.UpdateURL, "ota-key:"+project.OTA.PublicKey, "ota-channel:"+project.OTA.Channel, "ota-runtime:"+webappRuntimeStrconv.Itoa(project.OTA.RuntimeVersion))
+  }
   for (var field of fields) {
     print(hasher, `${len(field):d}:${field}` + "\x00")
   }
@@ -235,7 +245,14 @@ interface StagedWebApp {
 // stageWebApp prepares scratch copies of the WebApp sources and
 // assets for one build. The project tree is only read.
 func stageWebApp(project: *webappRuntimeEntity.Project, projectPath: string, scratch: string, debug: bool): (*StagedWebApp, error) {
+  return stageWebAppForProfile(project, projectPath, scratch, debug, webappRuntimeEntity.ResolvedBuildProfile{Name: "release"})
+}
+
+func stageWebAppForProfile(project: *webappRuntimeEntity.Project, projectPath: string, scratch: string, debug: bool, profile: webappRuntimeEntity.ResolvedBuildProfile): (*StagedWebApp, error) {
   var webURL, err = effectiveWebURL(project)
+  if (err == null && profile.APIURL != "" && project.WebMode == webappRuntimeEntity.WebContentExternal) {
+    webURL = profile.APIURL
+  }
   if (err != null) {
     return null, err
   }
@@ -318,7 +335,7 @@ func stageWebApp(project: *webappRuntimeEntity.Project, projectPath: string, scr
       }
     }
   }
-  var runtime = webRuntimeSource(project.PackageName, webURL, authReturnURL, project.WebMode == webappRuntimeEntity.WebContentExternal, encrypted, key)
+  var runtime = webRuntimeSourceForProject(project, webURL, authReturnURL, encrypted, key, profile)
   {
     var err = webappRuntimeOs.WriteFile(webappRuntimeFilepath.Join(stagedKotlin, "TamkWebRuntime.kt"), []byte(runtime), 0o644)
     if (err != null) {

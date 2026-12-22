@@ -48,6 +48,9 @@ type BuildTool struct {
 // Canonical build tool names, shared by the catalog, resolution and
 // version policy so they can never drift apart.
 const (
+	toolKeytool    = "keytool"
+	toolJava       = "java"
+	toolJavac      = "javac"
 	toolAAPT2      = "aapt2"
 	toolZipalign   = "zipalign"
 	toolApkSigner  = "apksigner"
@@ -64,9 +67,9 @@ const unknownVersion = "unknown"
 // buildToolCatalog lists every tool a build can need, in the order
 // guidance should present them.
 var buildToolCatalog = []BuildTool{
-	{Name: "keytool", TermuxPackage: TermuxJDKPackage},
-	{Name: "java", TermuxPackage: TermuxJDKPackage},
-	{Name: "javac", TermuxPackage: TermuxJDKPackage},
+	{Name: toolKeytool, TermuxPackage: TermuxJDKPackage},
+	{Name: toolJava, TermuxPackage: TermuxJDKPackage},
+	{Name: toolJavac, TermuxPackage: TermuxJDKPackage},
 	{Name: toolAAPT2, TermuxPackage: toolAAPT2, Downloadable: true},
 	{Name: toolZipalign, TermuxPackage: "aapt", Downloadable: true},
 	{Name: toolKotlinc, Downloadable: true},
@@ -155,9 +158,9 @@ func Names(missing []MissingTool) []string {
 // resolves paths: no downloads, no installs.
 func CheckMissing(ctx context.Context, m ToolManager, names []string) []MissingTool {
 	resolvers := map[string]func(context.Context) (string, error){
-		"keytool":      m.Keytool,
-		"java":         m.Java,
-		"javac":        func(context.Context) (string, error) { return ResolveJavac(m.ToolsDir()) },
+		toolKeytool:    m.Keytool,
+		toolJava:       m.Java,
+		toolJavac:      func(context.Context) (string, error) { return ResolveJavac(m.ToolsDir()) },
 		toolAAPT2:      m.AAPT2,
 		toolZipalign:   m.Zipalign,
 		toolKotlinc:    m.KotlinCompiler,
@@ -212,7 +215,7 @@ func MissingGuidance(missing []MissingTool) string {
 	var jdk, native []string
 	for _, m := range missing {
 		switch {
-		case IsJDKTool(m.Name) || m.Name == "javac":
+		case IsJDKTool(m.Name) || m.Name == toolJavac:
 			jdk = append(jdk, m.Name)
 		case m.TermuxPackage != "" && !nativeDownloadable(runtime.GOOS, runtime.GOARCH, false):
 			native = append(native, m.Name)

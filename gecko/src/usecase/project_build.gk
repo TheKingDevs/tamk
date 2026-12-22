@@ -502,6 +502,20 @@ interface BuildInput {
   // other builds are already running on the device. The default
   // queues heavy builds so several at once do not freeze it.
   Parallel: bool
+  // Profile names a build profile from tamk.config (development,
+  // staging, production, debug, release, or a custom profile).
+  Profile: string
+  // Locked refuses the build when tamk.lock.json is missing or
+  // the resolved dependencies differ from it, instead of
+  // updating the lock. This is the CI mode: inputs either match
+  // the checked-in lock byte for byte or the build stops.
+  Locked: bool
+  // resolved is filled by FullBuild from Profile; unexported so a
+  // caller cannot forge a profile the config did not declare.
+  resolved: projectBuildEntity.ResolvedBuildProfile
+  keystoreOverride: string
+  startedAt: projectBuildTime.Time
+  cacheHit: bool
 }
 
 // buildEnvName is the artifact suffix for the build mode.
@@ -512,11 +526,41 @@ func buildEnvName(debug: bool): string {
   return "release"
 }
 
+func (input: BuildInput) artifactEnvName(): string {
+  if (input.resolved.Name != "" && input.resolved.Name != "debug" && input.resolved.Name != "release") {
+    return input.resolved.Name
+  }
+  return buildEnvName(input.Debug)
+}
+
+func (input: BuildInput) applicationPackage(project: *projectBuildEntity.Project): string {
+  return project.PackageName + input.resolved.PackageSuffix
+}
+
+func (input: BuildInput) versionName(project: *projectBuildEntity.Project): string {
+  return project.Version + input.resolved.VersionNameSuffix
+}
+
+func parseProfileTarget(target: string): []projectBuildEntity.BuildTarget {
+  switch (target) {
+    case "aab": {
+      return []projectBuildEntity.BuildTarget{projectBuildEntity.BuildTargetAAB}
+    }
+    case "apk,aab": {
+      return []projectBuildEntity.BuildTarget{projectBuildEntity.BuildTargetAPK, projectBuildEntity.BuildTargetAAB}
+    }
+    default {
+      return []projectBuildEntity.BuildTarget{projectBuildEntity.BuildTargetAPK}
+    }
+  }
+}
+
 func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, input: BuildInput): (*projectBuildEntity.BuildResult, error) {
   // R8 full mode over a large library graph (Compose) takes
   // minutes, and APK+AAB share one compile (see buildPlan).
   var ctxTimeout, cancel = projectBuildContext.WithTimeout(ctx, 30*projectBuildTime.Minute)
   defer cancel()
+  input.startedAt = projectBuildTime.Now()
   if (!uc.projRepo.Exists(ctxTimeout, input.ProjectPath)) {
     return null, error(`no project found at ${input.ProjectPath}`)
   }
@@ -529,6 +573,21 @@ func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, inpu
     if (err != null) {
       return null, err
     }
+  }
+  var profile, profileErr = project.ResolveBuildProfile(input.Profile, input.Debug)
+  if (profileErr != null) {
+    return null, profileErr
+  }
+  input.resolved = profile
+  input.Debug = profile.Debug
+  if (profile.Guardian) {
+    input.Guardian = true
+  }
+  if (len(input.Targets) == 0 && profile.Target != "") {
+    input.Targets = parseProfileTarget(profile.Target)
+  }
+  if (profile.Keystore != "") {
+    input.keystoreOverride = projectBuildFilepath.Join(input.ProjectPath, projectBuildFilepath.FromSlash(profile.Keystore))
   }
   if (input.Password != "" && len(input.Password) < 6) {
     return null, error(`keystore password too short (minimum 6 characters)`)
@@ -549,6 +608,9 @@ func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, inpu
   uc.refreshSiteIconIfURLChanged(ctxTimeout, project, input.ProjectPath)
   // Validate keystore password before starting build
   var keystorePath = resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
+  if (input.keystoreOverride != "") {
+    keystorePath = input.keystoreOverride
+  }
   {
     var err = validateKeystorePassword(ctxTimeout, uc.cfg.ToolsDir, keystorePath, input.Password)
     if (err != null) {
@@ -569,6 +631,16 @@ func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, inpu
   if (err != null) {
     return null, err
   }
+  if (input.Locked) {
+    var lock, lockErr = buildProjectLock(uc.cfg, env)
+    if (lockErr != null) {
+      return null, lockErr
+    }
+    var verifyErr = verifyExistingLock(input.ProjectPath, lock)
+    if (verifyErr != null) {
+      return null, verifyErr
+    }
+  }
   // The expected signer is embedded in release builds, so it is part
   // of the cache key: swapping the keystore must rebuild.
   var fingerprints: []string
@@ -578,13 +650,13 @@ func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, inpu
       return null, err
     }
   }
-  var envName = buildEnvName(input.Debug)
+  var envName = input.artifactEnvName()
   // The cache key covers the config fields that change the
   // package (web_url above all: editing it in tamk.config and
   // rebuilding must not report "Nothing changed" with the old
   // site inside) and, for WebApps, the asset key identity.
   var currentHash = projectHash + ":" + env.fingerprint() +
-  `:mode=${envName}:guardian=${input.Guardian}:hardening=${hardeningVersion}:signer=${fingerprintKey(fingerprints)}:config=${configFingerprint(project)}`
+  `:mode=${envName}:guardian=${input.Guardian}:hardening=${hardeningVersion}:signer=${fingerprintKey(fingerprints)}:config=${configFingerprint(project)+":"+profileFingerprint(input.resolved)}`
   if (project.Type == projectBuildEntity.ProjectTypeWebApp && !input.Debug) {
     // Create the asset key before hashing when local assets
     // will be encrypted, so the first build's cache key already
@@ -645,6 +717,8 @@ func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, inpu
           }
         }
       }
+      input.cacheHit = true
+      uc.writeBuildArtifacts(project, input, env, result)
       return result, null
     }
   }
@@ -666,6 +740,7 @@ func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, inpu
   }
   var result = uc.executeBuild(ctxTimeout, project, input, env, fingerprints)
   if (result.Success) {
+    uc.writeBuildArtifacts(project, input, env, result)
     {
       var err = uc.buildRepo.SaveCache(ctxTimeout, input.ProjectPath, &projectBuildEntity.BuildCache{Hash: currentHash})
       if (err != null) {
@@ -920,6 +995,7 @@ interface BuildPlan {
   injectedResZip: string
   guardSrcDir: string
   logSrcDir: string
+  profileSrcDir: string
   fingerprints: []string
   // componentRenames maps application-package manifest classes
   // to the illegible names the shipped manifest declares; R8 is
@@ -1057,7 +1133,7 @@ func (uc: *BuildProjectUseCase) executeBuild(ctx: projectBuildContext.Context, p
         }
         case 1: {
           if (project.Type == projectBuildEntity.ProjectTypeWebApp) {
-            staged, stageErrs[1] = stageWebApp(project, projPath, scratch, input.Debug)
+            staged, stageErrs[1] = stageWebAppForProfile(project, projPath, scratch, input.Debug, input.resolved)
           }
         }
         case 2: {
@@ -1103,7 +1179,7 @@ func (uc: *BuildProjectUseCase) executeBuild(ctx: projectBuildContext.Context, p
         projectBuildLogger.Warn("The app bundle will not include the optimization report the store reads; run 'tamk setup' to update the build tools")
       }
     }
-    var manifestTree, errNext13 = env.mergedManifestTree(projPath)
+    var manifestTree, errNext13 = env.mergedManifestTreeFor(projPath, input.applicationPackage(project))
     err = errNext13
     if (err != null) {
       return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
@@ -1111,12 +1187,12 @@ func (uc: *BuildProjectUseCase) executeBuild(ctx: projectBuildContext.Context, p
     // Version, SDK levels, label and Custom Tab queries follow
     // tamk.config, not the values baked in at creation time.
     {
-      var err = syncManifestConfig(manifestTree, project)
+      var err = syncManifestConfigForProfile(manifestTree, project, input.resolved)
       if (err != null) {
         return failedResult(projectBuildEntity.BuildPhaseAAPT2Link, err.Error())
       }
     }
-    var inject, warnings, guard = hardenManifest(manifestTree, project.PackageName, input.Debug)
+    var inject, warnings, guard = hardenManifestForApplication(manifestTree, project.PackageName, input.applicationPackage(project), input.Debug)
     plan.componentRenames = guard.componentRenames
     for (var warning of warnings) {
       projectBuildLogger.Warn(warning)
@@ -1160,6 +1236,11 @@ func (uc: *BuildProjectUseCase) executeBuild(ctx: projectBuildContext.Context, p
       return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, err.Error())
     }
     plan.logSrcDir = logSrcDir
+    var profileSrcDir, profileErr = writeBuildProfileSource(scratch, project, input.resolved)
+    if (profileErr != null) {
+      return failedResult(projectBuildEntity.BuildPhaseKotlinCompile, profileErr.Error())
+    }
+    plan.profileSrcDir = profileSrcDir
     // If Guardian is enabled, copy security templates to project. A
     // missing or unreadable template fails the build: shipping an APK
     // the user believes is Guardian-protected, without the protection,
@@ -1245,7 +1326,7 @@ func (uc: *BuildProjectUseCase) buildAPK(ctx: projectBuildContext.Context, proje
   var projPath = input.ProjectPath
   var apkPath = projectBuildFilepath.Join(projPath, "app.apk")
   var unsignedPath = projectBuildFilepath.Join(projPath, "app-unsigned.apk")
-  var finalPath = projectBuildFilepath.Join(projPath, apkFilename(project, buildEnvName(input.Debug)))
+  var finalPath = projectBuildFilepath.Join(projPath, apkFilename(project, input.artifactEnvName()))
   var objDir = projectBuildFilepath.Join(projPath, "obj")
   var zipalignPath = buildTools.zipalign
   projectBuildLogger.Debug("Linking resources (AAPT2)...")
@@ -1265,7 +1346,7 @@ func (uc: *BuildProjectUseCase) buildAPK(ctx: projectBuildContext.Context, proje
   if (!input.Debug) {
     linkOutput = projectBuildFilepath.Join(plan.scratch, "linked-proto.apk")
   }
-  var linkArgs = env.linkArgs(!input.Debug, buildTools.sdk, plan.manifestPath, linkOutput, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
+  var linkArgs = env.linkArgsForPackage(!input.Debug, buildTools.sdk, plan.manifestPath, linkOutput, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug, input.applicationPackage(project), project.PackageName)
   {
     var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, buildTools.aapt2, linkArgs...))
     if (err != null) {
@@ -1335,6 +1416,9 @@ func (uc: *BuildProjectUseCase) buildAPK(ctx: projectBuildContext.Context, proje
     }
   }
   var keystorePath = resolveKeystorePath(projPath, uc.cfg.Keystore)
+  if (input.keystoreOverride != "") {
+    keystorePath = input.keystoreOverride
+  }
   projectBuildLogger.Step("Signing the app...")
   var signArgs = apksignerArgv(buildTools.apksigner)
   signArgs = append(signArgs, "sign",
@@ -1383,7 +1467,7 @@ func (uc: *BuildProjectUseCase) buildAAB(ctx: projectBuildContext.Context, proje
   var moduleDir = projectBuildFilepath.Join(projPath, "assets", "cache", "aab-module")
   var moduleZip = projectBuildFilepath.Join(projPath, "module.zip")
   var aabPath = projectBuildFilepath.Join(projPath, "bundle.aab")
-  var finalPath = projectBuildFilepath.Join(projPath, aabFilename(project, buildEnvName(input.Debug)))
+  var finalPath = projectBuildFilepath.Join(projPath, aabFilename(project, input.artifactEnvName()))
   var objDir = projectBuildFilepath.Join(projPath, "obj")
   projectBuildLogger.Debug("Linking resources in proto format (AAPT2)...")
   var genDir = projectBuildFilepath.Join(projPath, "gen")
@@ -1394,7 +1478,7 @@ func (uc: *BuildProjectUseCase) buildAAB(ctx: projectBuildContext.Context, proje
     }
   }
   var aaptRules = projectBuildFilepath.Join(plan.scratch, "aapt2-rules.pro")
-  var linkArgs = env.linkArgs(true, buildTools.sdk, plan.manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
+  var linkArgs = env.linkArgsForPackage(true, buildTools.sdk, plan.manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug, input.applicationPackage(project), project.PackageName)
   {
     var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, buildTools.aapt2, linkArgs...))
     if (err != null) {
@@ -1540,6 +1624,9 @@ func (uc: *BuildProjectUseCase) buildAAB(ctx: projectBuildContext.Context, proje
     }
   }
   var keystorePath = resolveKeystorePath(projPath, uc.cfg.Keystore)
+  if (input.keystoreOverride != "") {
+    keystorePath = input.keystoreOverride
+  }
   projectBuildLogger.Step("Signing the app bundle...")
   var minSdk = extractMinSdkVersion(plan.manifestPath)
   var signArgs = apksignerArgv(buildTools.apksigner)
@@ -1646,6 +1733,9 @@ func (uc: *BuildProjectUseCase) compileAndDex(ctx: projectBuildContext.Context, 
   if (plan.logSrcDir != "") {
     kotlinArgs = append(kotlinArgs, plan.logSrcDir)
   }
+  if (plan.profileSrcDir != "") {
+    kotlinArgs = append(kotlinArgs, plan.profileSrcDir)
+  }
   if (!rCompiled) {
     // No javac: kotlinc still needs R symbols; app R fields are
     // final constants and inline into the app bytecode.
@@ -1677,7 +1767,8 @@ func (uc: *BuildProjectUseCase) compileAndDex(ctx: projectBuildContext.Context, 
       "-Xassertions=always-disable",
     )
   }
-  var kotlinCmd = withJDKEnv(projectBuildExec.CommandContext(ctx, buildTools.kotlinc, kotlinArgs...), uc.cfg.ToolsDir)
+  var kotlinArgv = kotlincArgv(buildTools.kotlinc, uc.cfg.ToolsDir)
+  var kotlinCmd = withJDKEnv(projectBuildExec.CommandContext(ctx, kotlinArgv[0], append(kotlinArgv[1:], kotlinArgs...)...), uc.cfg.ToolsDir)
   {
     var out, err = uc.executeWithLoading("Compiling code", kotlinCmd)
     if (err != null) {

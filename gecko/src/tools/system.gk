@@ -40,6 +40,10 @@ class SystemToolManager extends ToolManager {
     this.state = &SystemState{cfg: cfg, cache: newCachedTool(), toolsDir: cfg.ToolsDir}
   }
 
+  Inspect(name: string): ToolInspection {
+    return this.state.inspect(name)
+  }
+
   Setup(): error {
     return this.state.setup()
   }
@@ -728,4 +732,200 @@ func (m: *SystemState) sdkJar(): (string, error) {
   }
   m.cache.Set("sdk_jar", path)
   return path, null
+}
+
+// inspect is the read-only twin of the resolvers above: same
+// precedence (managed pinned copy, then PATH/Termux locations),
+// but it never repairs a managed script, never downloads and
+// never writes. A managed script that cannot exec is reported
+// as present at its path; the version probe in doctor is what
+// says it does not run, and setup is the repair path.
+func (m: *SystemState) inspect(name: string): ToolInspection {
+  var inspection = ToolInspection{Name: name}
+  if (IsJDKTool(name) || name == "javac") {
+    var path, err = ResolveJDKTool(name, m.toolsDir)
+    if (err != null) {
+      return inspection
+    }
+    return m.finishInspection(inspection, path, path)
+  }
+  switch (name) {
+    case toolBundletool: {
+      var jar = m.managedToolInspect("bundletool.jar")
+      if (jar != "") {
+        return m.finishInspection(inspection, jar, m.jarReferenceInspect(jar, ""))
+      }
+      var path = m.resolveToolInspect(toolBundletool)
+      if (path != "" && !systemStrings.HasSuffix(path, ".jar")) {
+        return m.finishInspection(inspection, path, path)
+      }
+      var javaJar = m.javaToolInspect("bundletool.jar")
+      if (javaJar != "") {
+        return m.finishInspection(inspection, javaJar, m.jarReferenceInspect(javaJar, ""))
+      }
+    }
+    case toolApkSigner: {
+      var jar = m.managedOrTermuxJarInspect("apksigner.jar")
+      if (jar != "") {
+        return m.finishInspection(inspection, jar, m.jarReferenceInspect(jar, ""))
+      }
+      var path = m.resolveToolInspect(toolApkSigner)
+      if (path != "") {
+        var sibling = m.managedSiblingJar(path, "apksigner.jar")
+        if (sibling != "") {
+          return m.finishInspection(inspection, sibling, m.jarReferenceInspect(sibling, ""))
+        }
+        return m.finishInspection(inspection, path, path)
+      }
+      var javaJar = m.javaToolInspect("apksigner.jar")
+      if (javaJar != "") {
+        return m.finishInspection(inspection, javaJar, m.jarReferenceInspect(javaJar, ""))
+      }
+    }
+    case toolD8, toolR8: {
+      var className = "com.android.tools.r8.D8"
+      if (name == toolR8) {
+        className = "com.android.tools.r8.R8"
+      }
+      var jar = m.managedOrTermuxJarInspect("d8.jar")
+      if (jar != "") {
+        return m.finishInspection(inspection, jar, m.jarReferenceInspect(jar, className))
+      }
+      var path = m.resolveToolInspect(name)
+      if (path != "") {
+        var sibling = m.managedSiblingJar(path, "d8.jar")
+        if (sibling != "") {
+          return m.finishInspection(inspection, sibling, m.jarReferenceInspect(sibling, className))
+        }
+        return m.finishInspection(inspection, path, path)
+      }
+      var jarName = "d8.jar"
+      if (name == toolR8) {
+        jarName = "r8.jar"
+      }
+      var javaJar = m.javaToolInspect(jarName)
+      if (javaJar != "") {
+        return m.finishInspection(inspection, javaJar, m.jarReferenceInspect(javaJar, className))
+      }
+      if (name == toolR8) {
+        var d8Jar = m.resolveToolInspect("d8.jar")
+        if (d8Jar != "") {
+          return m.finishInspection(inspection, d8Jar, m.jarReferenceInspect(d8Jar, className))
+        }
+      }
+    }
+    default {
+      var path = m.resolveToolInspect(name)
+      if (path != "") {
+        return m.finishInspection(inspection, path, path)
+      }
+    }
+  }
+  return inspection
+}
+
+// finishInspection fills one inspection from the path found and
+// the invocation a build would use for it.
+func (m: *SystemState) finishInspection(inspection: ToolInspection, path: string, reference: string): ToolInspection {
+  inspection.Present = path != ""
+  inspection.Path = path
+  inspection.Reference = reference
+  if (inspection.Reference == "") {
+    inspection.Reference = path
+  }
+  inspection.Managed = path != "" && m.isManagedReference(path)
+  return inspection
+}
+
+// jarReferenceInspect is the invocation for a jar tool, or the
+// jar itself when no java is available to run it.
+func (m: *SystemState) jarReferenceInspect(jar: string, className: string): string {
+  if (jar == "") {
+    return ""
+  }
+  var java, err = ResolveJava(m.toolsDir)
+  if (err != null) {
+    return jar
+  }
+  if (className != "") {
+    return `${java} -cp ${jar} ${className}`
+  }
+  return `${java} -jar ${jar}`
+}
+
+// managedToolInspect is managedTool without the in-place script
+// repair: inspection must not write.
+func (m: *SystemState) managedToolInspect(name: string): string {
+  if ((name == toolAAPT2 || name == toolZipalign) && systemConfig.IsTermuxEnv()) {
+    return ""
+  }
+  var candidates = []string{
+    systemFilepath.Join(m.toolsDir, name),
+    systemFilepath.Join(m.toolsDir, "bin", name),
+    systemFilepath.Join(m.toolsDir, "build-tools", name),
+    systemFilepath.Join(m.toolsDir, "build-tools", "lib", name),
+    systemFilepath.Join(m.toolsDir, toolKotlinc, "bin", name),
+  }
+  for (candidate of candidates) {
+    var info, err = systemOs.Stat(candidate)
+    if (err == null && !info.IsDir()) {
+      return candidate
+    }
+  }
+  return ""
+}
+
+func (m: *SystemState) managedOrTermuxJarInspect(jarName: string): string {
+  var jar = m.managedToolInspect(jarName)
+  if (jar != "") {
+    return jar
+  }
+  return m.termuxJar(jarName)
+}
+
+func (m: *SystemState) javaToolInspect(jarName: string): string {
+  var jar = m.managedToolInspect(jarName)
+  if (jar != "") {
+    return jar
+  }
+  jar = m.termuxJar(jarName)
+  if (jar != "") {
+    return jar
+  }
+  return m.resolveToolInspect(jarName)
+}
+
+// resolveToolInspect mirrors resolveTool precedence without the
+// fallback warning and without repairing the managed copy.
+func (m: *SystemState) resolveToolInspect(name: string): string {
+  if (IsJDKTool(name)) {
+    var path, err = ResolveJDKTool(name, m.toolsDir)
+    if (err != null) {
+      return ""
+    }
+    return path
+  }
+  var managed = m.managedToolInspect(name)
+  if (managed != "" && scriptRuns(managed)) {
+    return managed
+  }
+  var path, findErr = findTool(name)
+  if (findErr == null && path != managed) {
+    return path
+  }
+  var prefix = systemConfig.TermuxPrefix()
+  if (prefix != "") {
+    var candidates = []string{
+      systemFilepath.Join(prefix, "opt", "kotlin", "bin", name),
+      systemFilepath.Join(prefix, "share", "java", name),
+      systemFilepath.Join(prefix, "bin", name),
+    }
+    for (candidate of candidates) {
+      var info, err = systemOs.Stat(candidate)
+      if (err == null && !info.IsDir() && candidate != managed) {
+        return candidate
+      }
+    }
+  }
+  return managed
 }

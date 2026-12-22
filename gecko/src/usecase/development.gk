@@ -10,6 +10,7 @@ import developmentHtml from "html"
 import developmentNet from "net"
 import developmentHttp from "net/http"
 import developmentOs from "os"
+import developmentPath from "path"
 import developmentFilepath from "path/filepath"
 import developmentStrings from "strings"
 import developmentSync from "sync"
@@ -298,7 +299,7 @@ func (uc: *DevModeUseCase) handleDevRoot(w: developmentHttp.ResponseWriter, r: *
     return
   }
   // Static preview of the local assets, confined to assetsDir.
-  var rel = developmentStrings.TrimPrefix(developmentFilepath.Clean("/"+r.URL.Path), "/")
+  var rel = developmentStrings.TrimPrefix(developmentPath.Clean("/"+r.URL.Path), "/")
   if (rel == "" || rel == ".") {
     rel = "index.html"
   }

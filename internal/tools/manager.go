@@ -18,8 +18,33 @@ import (
 	"github.com/TheKingDevs/tamk/internal/config"
 )
 
+// ToolInspection is a read-only snapshot of one tool: where it is,
+// how a build would invoke it, and whether that copy is the managed
+// pinned one. Inspecting never downloads, extracts, repairs or
+// writes anything; it is what `tamk doctor` stands on, so a doctor
+// run before `tamk setup` reports the machine as it is instead of
+// silently provisioning it first.
+type ToolInspection struct {
+	Name string
+	// Present reports whether any copy was found.
+	Present bool
+	// Path is the file the tool lives in (the jar for jar tools).
+	Path string
+	// Reference is the invocation a build would use: a plain path,
+	// or the "<java> -jar <jar>" / "<java> -cp <jar> <class>" forms.
+	// It equals Path when no java is available to run a jar tool.
+	Reference string
+	// Managed reports whether Path is inside the managed tools
+	// directory (the pinned copy setup provisioned).
+	Managed bool
+}
+
 // ToolManager resolves paths to build tools (aapt2, kotlinc, d8, etc.).
 type ToolManager interface {
+	// Inspect reports one catalog tool without side effects: no
+	// download, no extraction, no script repair, no writes.
+	Inspect(name string) ToolInspection
+
 	// Setup extracts tools to persistent directory if needed.
 	Setup() error
 

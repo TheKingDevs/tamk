@@ -226,6 +226,10 @@ func addFileToZip(zipPath, filePath string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+	// Windows refuses to replace a file that is still open.
+	if err := reader.Close(); err != nil {
+		return err
+	}
 	return os.Rename(tmpName, zipPath)
 }
 
@@ -293,6 +297,10 @@ func addEntriesToZip(zipPath string, entries map[string]string) error {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
+		return err
+	}
+	// Windows refuses to replace a file that is still open.
+	if err := reader.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmpName, zipPath)

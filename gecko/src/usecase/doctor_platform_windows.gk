@@ -1,0 +1,52 @@
+//go:build windows
+package usecase
+
+import doctorPlatformWindowsSyscall from "syscall"
+import doctorPlatformWindowsUnsafe from "unsafe"
+
+interface MemoryStatus {
+  Length: uint32
+  MemoryLoad: uint32
+  TotalPhys: uint64
+  AvailPhys: uint64
+  TotalPageFile: uint64
+  AvailPageFile: uint64
+  TotalVirtual: uint64
+  AvailVirtual: uint64
+  AvailExtendedVirtual: uint64
+}
+
+var (
+  kernel32             = doctorPlatformWindowsSyscall.NewLazyDLL("kernel32.dll")
+  getDiskFreeSpaceExW  = kernel32.NewProc("GetDiskFreeSpaceExW")
+  globalMemoryStatusEx = kernel32.NewProc("GlobalMemoryStatusEx")
+)
+
+func diskSpace(path: string): (free: int64, total: int64, ok: bool) {
+  var pathPtr, err = doctorPlatformWindowsSyscall.UTF16PtrFromString(path)
+  if (err != null) {
+    return 0, 0, false
+  }
+  var freeAvailable, totalBytes, totalFree: uint64
+  var result, _, _ = getDiskFreeSpaceExW.Call(
+    uintptr(doctorPlatformWindowsUnsafe.Pointer(pathPtr)),
+    uintptr(doctorPlatformWindowsUnsafe.Pointer(&freeAvailable)),
+    uintptr(doctorPlatformWindowsUnsafe.Pointer(&totalBytes)),
+    uintptr(doctorPlatformWindowsUnsafe.Pointer(&totalFree)),
+  )
+  if (result == 0) {
+    return 0, 0, false
+  }
+  // #nosec G115 -- disk sizes fit int64 on supported platforms
+  return int64(freeAvailable), int64(totalBytes), true
+}
+
+func platformMemoryMB(): int {
+  var status = MemoryStatus{Length: uint32(doctorPlatformWindowsUnsafe.Sizeof(MemoryStatus{}))}
+  var result, _, _ = globalMemoryStatusEx.Call(uintptr(doctorPlatformWindowsUnsafe.Pointer(&status)))
+  if (result == 0) {
+    return 0
+  }
+  // #nosec G115 -- physical memory in MB fits int
+  return int(status.TotalPhys / (1024 * 1024))
+}

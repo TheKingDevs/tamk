@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -39,8 +40,14 @@ func TestStageCauseNeverEmpty(t *testing.T) {
 		entity.BuildPhaseAABBuild,
 	} {
 		result := stageFailure(phase, out, err)
-		if result.Success || !strings.Contains(result.ErrorMsg, "no such file") {
+		// The cause is the exec error itself on every platform;
+		// only its wording differs (Windows reports the
+		// extensionless script as not found in %PATH%).
+		if result.Success || !strings.Contains(result.ErrorMsg, err.Error()) {
 			t.Errorf("stageFailure(%s) = %q, want the exec cause named", phase, result.ErrorMsg)
+		}
+		if runtime.GOOS != "windows" && !strings.Contains(result.ErrorMsg, "no such file") {
+			t.Errorf("stageFailure(%s) = %q, want the missing-interpreter cause named", phase, result.ErrorMsg)
 		}
 		if strings.HasSuffix(strings.TrimSpace(result.ErrorMsg), ":") {
 			t.Errorf("stageFailure(%s) ends in an empty cause: %q", phase, result.ErrorMsg)

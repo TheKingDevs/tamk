@@ -58,9 +58,9 @@ const (
 // is the compiler the bundled libraries and Compose support are
 // paired with, and the JDK floor is the documented requirement.
 var minimumToolVersions = map[string]string{
-	"java":         "21",
-	"keytool":      "21",
-	"javac":        "21",
+	toolJava:       "21",
+	toolKeytool:    "21",
+	toolJavac:      "21",
 	toolAAPT2:      "2.19",
 	toolZipalign:   "35.0.0",
 	toolKotlinc:    PinnedKotlinVersion,
@@ -224,7 +224,7 @@ func probeVersion(ctx context.Context, argv []string, toolsDir string) string {
 // memory. Script launchers get the same tuning through JAVA_OPTS
 // in probeEnv. A heap the caller already chose is left alone.
 func probeArgv(argv []string) []string {
-	if filepath.Base(argv[0]) != "java" && filepath.Base(argv[0]) != "java.exe" {
+	if filepath.Base(argv[0]) != toolJava && filepath.Base(argv[0]) != "java.exe" {
 		return argv
 	}
 	for _, arg := range argv[1:] {

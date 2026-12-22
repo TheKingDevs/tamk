@@ -50,6 +50,7 @@ func newLogsCmd(projRepo *repoFS.ProjectRepository, cfg *config.Config) *cobra.C
 		noFollow   bool
 		clear      bool
 		all        bool
+		profile    string
 	)
 	cmd := &cobra.Command{
 		Use:   "logs",
@@ -81,7 +82,9 @@ retries); without it, the remembered device is used,
 else the only ready one. --method pins how the device is reached
 (usb, wifi, emulator, or local for the same-phone log file); a
 method that cannot log on this system (for example lan, which is
-install-only) says so and names the recommended one. Details in
+install-only) says so and names the recommended one. --profile
+logs the installed variant of a build profile (its package
+suffix), matching what 'tamk launch --profile' installed. Details in
 documentation/APP_LOGS.md and documentation/DEVICE_CONNECTION.md.`,
 		Args: logsArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -116,6 +119,13 @@ documentation/APP_LOGS.md and documentation/DEVICE_CONNECTION.md.`,
 					return fmt.Errorf("console projects have no installed app to log: run it with 'tamk run' and read its output there")
 				}
 				packageName = project.PackageName
+				if profile != "" {
+					resolved, err := project.ResolveBuildProfile(profile, false)
+					if err != nil {
+						return err
+					}
+					packageName += resolved.PackageSuffix
+				}
 			}
 			if packageName == "" {
 				return fmt.Errorf("no package name: run inside a project folder, point -p/--project at one, or pass --package <package>")
@@ -150,6 +160,7 @@ documentation/APP_LOGS.md and documentation/DEVICE_CONNECTION.md.`,
 	cmd.Flags().IntVarP(&lines, "lines", "n", 100, "Recent lines to show before following (0 = none)")
 	cmd.Flags().BoolVar(&noFollow, "no-follow", false, "Print recent lines and exit instead of following")
 	cmd.Flags().BoolVar(&clear, "clear", false, "Clear the log buffer (or file) first")
+	cmd.Flags().StringVar(&profile, "profile", "", "Build profile whose installed variant to log (package suffix from tamk.config, e.g. development)")
 	cmd.Flags().BoolVar(&all, "all", false, "Show every line from the app's process and system lines about the package, not only the app's own lines")
 	return cmd
 }

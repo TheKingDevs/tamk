@@ -7,6 +7,8 @@
 package download
 
 import context from "context"
+import sha256 from "crypto/sha256"
+import hex from "encoding/hex"
 import io from "io"
 import math from "math"
 import net from "net"
@@ -145,6 +147,35 @@ func Fetch(ctx: context.Context, rawURL: string, limit: int64): ([]byte, error) 
   return data, null
 }
 
+// VerifySHA256 checks data against a pinned lowercase hex
+// digest. An empty digest means the caller has no pin for this
+// artifact.
+func VerifySHA256(data: []byte, expected: string): error {
+  if (expected == "") {
+    return null
+  }
+  var sum = sha256.Sum256(data)
+  var actual = hex.EncodeToString(sum[:])
+  if (actual != expected) {
+    return error(`checksum mismatch: expected sha256 ${expected}, got ${actual}; refusing the download`)
+  }
+  return null
+}
+
+// FetchVerified is Fetch plus a pinned SHA-256 check before the
+// bytes reach any caller.
+func FetchVerified(ctx: context.Context, rawURL: string, limit: int64, expectedSHA256: string): ([]byte, error) {
+  var data, err = Fetch(ctx, rawURL, limit)
+  if (err != null) {
+    return null, err
+  }
+  var verifyErr = VerifySHA256(data, expectedSHA256)
+  if (verifyErr != null) {
+    return null, verifyErr
+  }
+  return data, null
+}
+
 // ToFile downloads at most limit bytes to destPath atomically.
 func ToFile(ctx: context.Context, rawURL: string, destPath: string, limit: int64): error {
   return ToFileWithProgress(ctx, rawURL, destPath, limit, null)
@@ -159,6 +190,18 @@ func ToFile(ctx: context.Context, rawURL: string, destPath: string, limit: int64
 // over whatever was there: a symlink at destPath is replaced, never
 // followed, and a failed download leaves the previous file intact.
 func ToFileWithProgress(ctx: context.Context, rawURL: string, destPath: string, limit: int64, onProgress: func(written: int64, total: int64)): error {
+  return toFile(ctx, rawURL, destPath, limit, "", onProgress)
+}
+
+// ToFileVerifiedWithProgress is ToFileWithProgress plus a pinned
+// SHA-256 check. The destination is only replaced after the
+// digest matches, so a tampered or truncated download never
+// lands.
+func ToFileVerifiedWithProgress(ctx: context.Context, rawURL: string, destPath: string, limit: int64, expectedSHA256: string, onProgress: func(written: int64, total: int64)): error {
+  return toFile(ctx, rawURL, destPath, limit, expectedSHA256, onProgress)
+}
+
+func toFile(ctx: context.Context, rawURL: string, destPath: string, limit: int64, expectedSHA256: string, onProgress: func(written: int64, total: int64)): error {
   var resp, err = get(ctx, rawURL, limit)
   if (err != null) {
     return err
@@ -175,9 +218,14 @@ func ToFileWithProgress(ctx: context.Context, rawURL: string, destPath: string, 
   }
   var tmpName = tmp.Name()
   defer os.Remove(tmpName)
-  var sink: io.Writer = tmp
+  // The progress writer wraps the hashing sink, never bypasses
+  // it: with progress attached, a verified download must hash
+  // the same bytes it reports, or every pinned archive is
+  // refused for hashing zero bytes.
+  var hasher = sha256.New()
+  var sink: io.Writer = io.MultiWriter(tmp, hasher)
   if (onProgress != null) {
-    sink = &ProgressWriter{w: tmp, total: resp.ContentLength, report: onProgress}
+    sink = &ProgressWriter{w: sink, total: resp.ContentLength, report: onProgress}
   }
   var written, copyErr = io.Copy(sink, limitReader(resp.Body, limit))
   if (copyErr != null) {
@@ -190,6 +238,13 @@ func ToFileWithProgress(ctx: context.Context, rawURL: string, destPath: string, 
   }
   if (onProgress != null) {
     onProgress(written, resp.ContentLength)
+  }
+  if (expectedSHA256 != "") {
+    var actual = hex.EncodeToString(hasher.Sum(null))
+    if (actual != expectedSHA256) {
+      tmp.Close()
+      return error(`checksum mismatch for ${rawURL}: expected sha256 ${expectedSHA256}, got ${actual}; refusing the download`)
+    }
   }
   // Flush before the rename so a crash right after it cannot leave
   // a renamed but empty artifact that later looks cached.
@@ -229,8 +284,11 @@ export {
   HTTPError,
   Error,
   ValidateURL,
+  VerifySHA256,
   Fetch,
+  FetchVerified,
   ToFile,
   ToFileWithProgress,
+  ToFileVerifiedWithProgress,
   Write
 }
