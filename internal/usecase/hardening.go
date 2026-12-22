@@ -612,6 +612,10 @@ var injectedResources = map[string]string{
 // project declared it. A debug APK is for the developer's own device
 // and must never be distributed.
 func hardenManifest(root *manifestNode, packageName string, debug bool) (inject map[string]string, warnings []string, plan guardPlan) {
+	return hardenManifestForApplication(root, packageName, packageName, debug)
+}
+
+func hardenManifestForApplication(root *manifestNode, packageName, applicationPackage string, debug bool) (inject map[string]string, warnings []string, plan guardPlan) {
 	app := root.child("application")
 	if app == nil {
 		app = &manifestNode{Name: "application"}
@@ -738,7 +742,7 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 			process := child.attr("android:process")
 			existing[process] = true
 			child.setAttr("android:name", guardProviderClass(packageName))
-			child.setAttr("android:authorities", guardAuthoritiesFor(packageName, process))
+			child.setAttr("android:authorities", guardAuthoritiesFor(applicationPackage, process))
 			child.setAttr("android:exported", attrFalse)
 			child.setAttr("android:initOrder", strconv.Itoa(guardInitOrder))
 			child.setAttr("android:directBootAware", attrTrue)
@@ -751,7 +755,7 @@ func hardenManifest(root *manifestNode, packageName string, debug bool) (inject 
 		}
 		provider := &manifestNode{Name: "provider"}
 		provider.setAttr("android:name", guardProviderClass(packageName))
-		provider.setAttr("android:authorities", guardAuthoritiesFor(packageName, process))
+		provider.setAttr("android:authorities", guardAuthoritiesFor(applicationPackage, process))
 		provider.setAttr("android:exported", attrFalse)
 		provider.setAttr("android:initOrder", strconv.Itoa(guardInitOrder))
 		// Direct-boot aware so the check also runs when a

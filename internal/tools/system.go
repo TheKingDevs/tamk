@@ -605,3 +605,165 @@ func (m *systemToolManager) SDKJar() (string, error) {
 	m.cache.Set("sdk_jar", p)
 	return p, nil
 }
+
+// Inspect is the read-only twin of the resolvers above: same
+// precedence (managed pinned copy, then PATH/Termux locations), but
+// it never repairs a managed script, never downloads and never
+// writes. A managed script that cannot exec is reported as present
+// at its path; the version probe in doctor is what says it does not
+// run, and `tamk setup` is the repair path.
+func (m *systemToolManager) Inspect(name string) ToolInspection {
+	inspection := ToolInspection{Name: name}
+	finish := func(path, reference string) ToolInspection {
+		inspection.Present = path != ""
+		inspection.Path = path
+		inspection.Reference = reference
+		if inspection.Reference == "" {
+			inspection.Reference = path
+		}
+		inspection.Managed = path != "" && m.isManagedReference(path)
+		return inspection
+	}
+	if IsJDKTool(name) || name == "javac" {
+		path, err := ResolveJDKTool(name, m.toolsDir)
+		if err != nil {
+			return inspection
+		}
+		return finish(path, path)
+	}
+	jarReference := func(jar string, class string) string {
+		java, err := ResolveJava(m.toolsDir)
+		if err != nil {
+			return jar
+		}
+		if class != "" {
+			return fmt.Sprintf("%s -cp %s %s", java, jar, class)
+		}
+		return fmt.Sprintf("%s -jar %s", java, jar)
+	}
+	switch name {
+	case toolBundletool:
+		if jar := m.managedToolInspect("bundletool.jar"); jar != "" {
+			return finish(jar, jarReference(jar, ""))
+		}
+		if p := m.resolveToolInspect(toolBundletool); p != "" && !strings.HasSuffix(p, ".jar") {
+			return finish(p, p)
+		}
+		if jar := m.javaToolInspect("bundletool.jar"); jar != "" {
+			return finish(jar, jarReference(jar, ""))
+		}
+	case toolApkSigner:
+		if jar := m.managedOrTermuxJarInspect("apksigner.jar"); jar != "" {
+			return finish(jar, jarReference(jar, ""))
+		}
+		if p := m.resolveToolInspect(toolApkSigner); p != "" {
+			if jar := m.managedSiblingJar(p, "apksigner.jar"); jar != "" {
+				return finish(jar, jarReference(jar, ""))
+			}
+			return finish(p, p)
+		}
+		if jar := m.javaToolInspect("apksigner.jar"); jar != "" {
+			return finish(jar, jarReference(jar, ""))
+		}
+	case toolD8, toolR8:
+		class := "com.android.tools.r8.D8"
+		if name == toolR8 {
+			class = "com.android.tools.r8.R8"
+		}
+		if jar := m.managedOrTermuxJarInspect("d8.jar"); jar != "" {
+			return finish(jar, jarReference(jar, class))
+		}
+		if p := m.resolveToolInspect(name); p != "" {
+			if jar := m.managedSiblingJar(p, "d8.jar"); jar != "" {
+				return finish(jar, jarReference(jar, class))
+			}
+			return finish(p, p)
+		}
+		jarName := "d8.jar"
+		if name == toolR8 {
+			jarName = "r8.jar"
+		}
+		if jar := m.javaToolInspect(jarName); jar != "" {
+			return finish(jar, jarReference(jar, class))
+		}
+		if name == toolR8 {
+			if jar := m.resolveToolInspect("d8.jar"); jar != "" {
+				return finish(jar, jarReference(jar, class))
+			}
+		}
+	default:
+		if p := m.resolveToolInspect(name); p != "" {
+			return finish(p, p)
+		}
+	}
+	return inspection
+}
+
+// managedToolInspect is managedTool without the in-place script
+// repair: inspection must not write.
+func (m *systemToolManager) managedToolInspect(name string) string {
+	if (name == toolAAPT2 || name == toolZipalign) && config.IsTermuxEnv() {
+		return ""
+	}
+	candidates := []string{
+		filepath.Join(m.toolsDir, name),
+		filepath.Join(m.toolsDir, "bin", name),
+		filepath.Join(m.toolsDir, "build-tools", name),
+		filepath.Join(m.toolsDir, "build-tools", "lib", name),
+		filepath.Join(m.toolsDir, toolKotlinc, "bin", name),
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func (m *systemToolManager) managedOrTermuxJarInspect(jarName string) string {
+	if jar := m.managedToolInspect(jarName); jar != "" {
+		return jar
+	}
+	return m.termuxJar(jarName)
+}
+
+func (m *systemToolManager) javaToolInspect(jarName string) string {
+	if jar := m.managedToolInspect(jarName); jar != "" {
+		return jar
+	}
+	if jar := m.termuxJar(jarName); jar != "" {
+		return jar
+	}
+	return m.resolveToolInspect(jarName)
+}
+
+// resolveToolInspect mirrors resolveTool precedence without the
+// fallback warning and without repairing the managed copy.
+func (m *systemToolManager) resolveToolInspect(name string) string {
+	if IsJDKTool(name) {
+		path, err := ResolveJDKTool(name, m.toolsDir)
+		if err != nil {
+			return ""
+		}
+		return path
+	}
+	managed := m.managedToolInspect(name)
+	if managed != "" && scriptRuns(managed) {
+		return managed
+	}
+	if p, err := findTool(name); err == nil && p != managed {
+		return p
+	}
+	if prefix := config.TermuxPrefix(); prefix != "" {
+		for _, c := range []string{
+			filepath.Join(prefix, "opt", "kotlin", "bin", name),
+			filepath.Join(prefix, "share", "java", name),
+			filepath.Join(prefix, "bin", name),
+		} {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() && c != managed {
+				return c
+			}
+		}
+	}
+	return managed
+}

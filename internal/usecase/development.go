@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -285,7 +286,7 @@ func (uc *DevModeUseCase) handleDevRoot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// Static preview of the local assets, confined to assetsDir.
-	rel := strings.TrimPrefix(filepath.Clean("/"+r.URL.Path), "/")
+	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if rel == "" || rel == "." {
 		rel = "index.html"
 	}

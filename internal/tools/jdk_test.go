@@ -17,7 +17,7 @@ func fakeResolver(t *testing.T, goos string, termux bool, prefix, toolsDir strin
 	for _, f := range files {
 		fileSet[f] = true
 		// Register every ancestor so readDir can list JVM roots.
-		for dir := filepath.Dir(f); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		for dir := filepath.Dir(f); dir != "." && dir != string(filepath.Separator) && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
 			parent := filepath.Dir(dir)
 			found := false
 			for _, e := range dirs[parent] {

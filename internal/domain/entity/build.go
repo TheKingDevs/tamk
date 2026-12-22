@@ -22,11 +22,16 @@ const (
 )
 
 type BuildResult struct {
-	Success  bool
-	APKPath  string
-	AABPath  string
-	Phase    BuildPhase
-	ErrorMsg string
+	Success       bool
+	APKPath       string
+	AABPath       string
+	Phase         BuildPhase
+	ErrorMsg      string
+	Profile       string
+	ApplicationID string
+	CacheHit      bool
+	DurationMS    int64
+	ReportPath    string
 }
 
 type BuildCache struct {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,9 @@ func answerWizard(t *testing.T, input string, tty bool) {
 // here, which drops a keytool into the JVM tree like the real
 // package) and the preflight then passes in the same process.
 func TestEnsureKeytoolInstallOfferAccepted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Termux pkg offer: the fake pkg is a POSIX shell script and Windows has no Termux/pkg")
+	}
 	install := "/bin/mkdir -p \"$PREFIX/lib/jvm/java-21-openjdk/bin\" && " +
 		"printf '#!/bin/sh\\n' > \"$PREFIX/lib/jvm/java-21-openjdk/bin/keytool\" && " +
 		"/bin/chmod +x \"$PREFIX/lib/jvm/java-21-openjdk/bin/keytool\""
@@ -118,6 +122,9 @@ func TestEnsureKeytoolNoTTYNoInstall(t *testing.T) {
 
 // A failed install stops the wizard with guidance, not a half setup.
 func TestEnsureKeytoolInstallFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Termux pkg offer: the fake pkg is a POSIX shell script and Windows has no Termux/pkg")
+	}
 	f := newTermuxFixture(t, "exit 1")
 	answerWizard(t, "y\n", true)
 	err := ensureKeytool(context.Background(), f.uc, true)
@@ -181,6 +188,9 @@ func TestRenderInstallOfferSpacingAndWrap(t *testing.T) {
 // loading line, then shows the tail of the captured log and where
 // the full log lives — the error is never swallowed.
 func TestEnsureKeytoolInstallFailureShowsLogTail(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Termux pkg offer: the fake pkg is a POSIX shell script and Windows has no Termux/pkg")
+	}
 	script := "echo 'Get:1 https://mirror.example stable InRelease'\n" +
 		"echo 'E: Unable to locate package openjdk-21' >&2\n" +
 		"exit 1"
@@ -206,6 +216,9 @@ func TestEnsureKeytoolInstallFailureShowsLogTail(t *testing.T) {
 // Ctrl+C (context cancellation) during the install stops cleanly
 // and says how to resume, instead of a raw signal death.
 func TestEnsureKeytoolInstallInterrupted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Termux pkg offer: the fake pkg is a POSIX shell script and Windows has no Termux/pkg")
+	}
 	f := newTermuxFixture(t, "/bin/sleep 30")
 	answerWizard(t, "y\n", true)
 	ctx, cancel := context.WithCancel(context.Background())

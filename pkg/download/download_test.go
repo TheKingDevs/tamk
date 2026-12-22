@@ -2,6 +2,8 @@ package download
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,5 +51,41 @@ func TestToFile_StatusAndLimit(t *testing.T) {
 	data, err := os.ReadFile(dest)
 	if err != nil || len(data) != 100 {
 		t.Errorf("downloaded %d bytes, err %v", len(data), err)
+	}
+}
+
+// Regression: the progress writer must wrap the hashing sink, not
+// bypass it. With progress attached, a verified download used to
+// hash zero bytes and refuse every pinned tool archive.
+func TestToFileVerifiedWithProgress(t *testing.T) {
+	payload := []byte(strings.Repeat("tamk", 4096))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "tool.zip")
+	var lastWritten int64
+	err := ToFileVerifiedWithProgress(context.Background(), srv.URL+"/tool.zip", dest, 1<<20,
+		hex.EncodeToString(func() []byte { sum := sha256.Sum256(payload); return sum[:] }()), func(written, total int64) { lastWritten = written })
+	if err != nil {
+		t.Fatalf("verified download with progress failed: %v", err)
+	}
+	if lastWritten != int64(len(payload)) {
+		t.Errorf("progress reported %d bytes, want %d", lastWritten, len(payload))
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil || len(data) != len(payload) {
+		t.Errorf("downloaded %d bytes, err %v", len(data), err)
+	}
+
+	// A wrong pin refuses and leaves the previous file untouched.
+	if err := ToFileVerifiedWithProgress(context.Background(), srv.URL+"/tool.zip", dest, 1<<20,
+		strings.Repeat("0", 64), func(written, total int64) {}); err == nil {
+		t.Error("checksum mismatch was accepted")
+	}
+	data, err = os.ReadFile(dest)
+	if err != nil || len(data) != len(payload) {
+		t.Errorf("refused download clobbered destination: %d bytes, err %v", len(data), err)
 	}
 }

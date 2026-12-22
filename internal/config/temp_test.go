@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -82,7 +83,9 @@ func TestTempDirSkipsInvalidTMPDIR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o700 {
+	// Windows has no Unix mode bits (it reports 0777); the 0700
+	// tightening is a Unix/Termux guarantee.
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o700 {
 		t.Fatalf("tamk-owned temp dir perm = %o, want 700", perm)
 	}
 }
@@ -111,6 +114,12 @@ func TestEnsureTempEnvExportsWorkingTMPDIR(t *testing.T) {
 
 func TestHomeDirTermuxWithoutHOME(t *testing.T) {
 	scrubEnv(t)
+	// os.UserHomeDir consults USERPROFILE (then HOMEDRIVE/HOMEPATH)
+	// on Windows, not HOME; scrub those too so the Termux prefix is
+	// the only home signal left, as in a scrubbed Termux session.
+	for _, key := range []string{"USERPROFILE", "HOMEDRIVE", "HOMEPATH"} {
+		t.Setenv(key, "")
+	}
 	prefix := filepath.Join(t.TempDir(), "data", "data", "com.termux", "files", "usr")
 	t.Setenv("PREFIX", prefix)
 	want := filepath.Join(filepath.Dir(prefix), "home")

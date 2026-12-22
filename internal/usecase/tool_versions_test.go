@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -124,6 +125,9 @@ func TestToolVersionsOnlyInVerboseLog(t *testing.T) {
 // language in the normal log (no tool names), with the detail
 // behind --verbose.
 func TestOutdatedToolWarnsCleanly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake kotlinc is a POSIX shell script without a .exe suffix and cannot execute on Windows")
+	}
 	dir := t.TempDir()
 	kotlinc := filepath.Join(dir, "kotlinc")
 	script := "#!/bin/sh\necho 'kotlinc-jvm 2.4.0 (JRE 21)' >&2\n"

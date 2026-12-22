@@ -480,6 +480,20 @@ type BuildInput struct {
 	// other builds are already running on the device. The default
 	// queues heavy builds so several at once do not freeze it.
 	Parallel bool
+	// Profile names a build profile from tamk.config (development,
+	// staging, production, debug, release, or a custom profile).
+	Profile string
+	// Locked refuses the build when tamk.lock.json is missing or
+	// the resolved dependencies differ from it, instead of
+	// updating the lock. This is the CI mode: inputs either match
+	// the checked-in lock byte for byte or the build stops.
+	Locked bool
+	// resolved is filled by FullBuild from Profile; unexported so a
+	// caller cannot forge a profile the config did not declare.
+	resolved         entity.ResolvedBuildProfile
+	keystoreOverride string
+	startedAt        time.Time
+	cacheHit         bool
 }
 
 // buildEnvName is the artifact suffix for the build mode.
@@ -490,11 +504,38 @@ func buildEnvName(debug bool) string {
 	return "release"
 }
 
+func (input BuildInput) artifactEnvName() string {
+	if input.resolved.Name != "" && input.resolved.Name != "debug" && input.resolved.Name != "release" {
+		return input.resolved.Name
+	}
+	return buildEnvName(input.Debug)
+}
+
+func (input BuildInput) applicationPackage(project *entity.Project) string {
+	return project.PackageName + input.resolved.PackageSuffix
+}
+
+func (input BuildInput) versionName(project *entity.Project) string {
+	return project.Version + input.resolved.VersionNameSuffix
+}
+
+func parseProfileTarget(target string) []entity.BuildTarget {
+	switch target {
+	case "aab":
+		return []entity.BuildTarget{entity.BuildTargetAAB}
+	case "apk,aab":
+		return []entity.BuildTarget{entity.BuildTargetAPK, entity.BuildTargetAAB}
+	default:
+		return []entity.BuildTarget{entity.BuildTargetAPK}
+	}
+}
+
 func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) (*entity.BuildResult, error) {
 	// R8 full mode over a large library graph (Compose) takes
 	// minutes, and APK+AAB share one compile (see buildPlan).
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	input.startedAt = time.Now()
 
 	if !uc.projRepo.Exists(ctx, input.ProjectPath) {
 		return nil, fmt.Errorf("no project found at %s", input.ProjectPath)
@@ -507,6 +548,21 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 
 	if err := checkBuildable(project, input.ProjectPath); err != nil {
 		return nil, err
+	}
+	profile, err := project.ResolveBuildProfile(input.Profile, input.Debug)
+	if err != nil {
+		return nil, err
+	}
+	input.resolved = profile
+	input.Debug = profile.Debug
+	if profile.Guardian {
+		input.Guardian = true
+	}
+	if len(input.Targets) == 0 && profile.Target != "" {
+		input.Targets = parseProfileTarget(profile.Target)
+	}
+	if profile.Keystore != "" {
+		input.keystoreOverride = filepath.Join(input.ProjectPath, filepath.FromSlash(profile.Keystore))
 	}
 
 	if input.Password != "" && len(input.Password) < 6 {
@@ -528,6 +584,9 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 
 	// Validate keystore password before starting build
 	keystorePath := resolveKeystorePath(input.ProjectPath, uc.cfg.Keystore)
+	if input.keystoreOverride != "" {
+		keystorePath = input.keystoreOverride
+	}
 	if err := validateKeystorePassword(ctx, uc.cfg.ToolsDir, keystorePath, input.Password); err != nil {
 		return nil, err
 	}
@@ -544,6 +603,15 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	if err != nil {
 		return nil, err
 	}
+	if input.Locked {
+		lock, err := buildProjectLock(uc.cfg, env)
+		if err != nil {
+			return nil, err
+		}
+		if err := verifyExistingLock(input.ProjectPath, lock); err != nil {
+			return nil, err
+		}
+	}
 	// The expected signer is embedded in release builds, so it is part
 	// of the cache key: swapping the keystore must rebuild.
 	var fingerprints []string
@@ -553,7 +621,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 			return nil, err
 		}
 	}
-	envName := buildEnvName(input.Debug)
+	envName := input.artifactEnvName()
 	// The cache key covers the config fields that change the
 	// package (web_url above all: editing it in tamk.config and
 	// rebuilding must not report "Nothing changed" with the old
@@ -561,7 +629,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	currentHash := projectHash + ":" + env.fingerprint() +
 		fmt.Sprintf(":mode=%s:guardian=%v:hardening=%s:signer=%s:config=%s",
 			envName, input.Guardian, hardeningVersion, fingerprintKey(fingerprints),
-			configFingerprint(project))
+			configFingerprint(project)+":"+profileFingerprint(input.resolved))
 	if project.Type == entity.ProjectTypeWebApp && !input.Debug {
 		// Create the asset key before hashing when local assets
 		// will be encrypted, so the first build's cache key already
@@ -609,6 +677,8 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 					result.AABPath = filepath.Join(input.ProjectPath, aabFilename(project, envName))
 				}
 			}
+			input.cacheHit = true
+			uc.writeBuildArtifacts(project, input, env, result)
 			return result, nil
 		}
 	}
@@ -632,6 +702,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	}
 	result := uc.executeBuild(ctx, project, input, env, fingerprints)
 	if result.Success {
+		uc.writeBuildArtifacts(project, input, env, result)
 		if err := uc.buildRepo.SaveCache(ctx, input.ProjectPath, &entity.BuildCache{Hash: currentHash}); err != nil {
 			logger.Debug(fmt.Sprintf("Failed to save build cache: %v", err))
 		}
@@ -854,6 +925,7 @@ type buildPlan struct {
 	injectedResZip string
 	guardSrcDir    string
 	logSrcDir      string
+	profileSrcDir  string
 	fingerprints   []string
 	// componentRenames maps application-package manifest classes
 	// to the illegible names the shipped manifest declares; R8 is
@@ -991,7 +1063,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 			}
 		case 1:
 			if project.Type == entity.ProjectTypeWebApp {
-				staged, stageErrs[1] = stageWebApp(project, projPath, scratch, input.Debug)
+				staged, stageErrs[1] = stageWebAppForProfile(project, projPath, scratch, input.Debug, input.resolved)
 			}
 		case 2:
 			libResZips, stageErrs[2] = env.compileLibraryResources(ctx, aapt2Path, uc.executeOutput)
@@ -1035,16 +1107,16 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 			logger.Warn("The app bundle will not include the optimization report the store reads; run 'tamk setup' to update the build tools")
 		}
 	}
-	manifestTree, err := env.mergedManifestTree(projPath)
+	manifestTree, err := env.mergedManifestTreeFor(projPath, input.applicationPackage(project))
 	if err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
 	// Version, SDK levels, label and Custom Tab queries follow
 	// tamk.config, not the values baked in at creation time.
-	if err := syncManifestConfig(manifestTree, project); err != nil {
+	if err := syncManifestConfigForProfile(manifestTree, project, input.resolved); err != nil {
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
-	inject, warnings, guard := hardenManifest(manifestTree, project.PackageName, input.Debug)
+	inject, warnings, guard := hardenManifestForApplication(manifestTree, project.PackageName, input.applicationPackage(project), input.Debug)
 	plan.componentRenames = guard.componentRenames
 	for _, warning := range warnings {
 		logger.Warn(warning)
@@ -1081,6 +1153,11 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
 	}
 	plan.logSrcDir = logSrcDir
+	profileSrcDir, err := writeBuildProfileSource(scratch, project, input.resolved)
+	if err != nil {
+		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+	}
+	plan.profileSrcDir = profileSrcDir
 
 	// If Guardian is enabled, copy security templates to project. A
 	// missing or unreadable template fails the build: shipping an APK
@@ -1163,7 +1240,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 	projPath := input.ProjectPath
 	apkPath := filepath.Join(projPath, "app.apk")
 	unsignedPath := filepath.Join(projPath, "app-unsigned.apk")
-	finalPath := filepath.Join(projPath, apkFilename(project, buildEnvName(input.Debug)))
+	finalPath := filepath.Join(projPath, apkFilename(project, input.artifactEnvName()))
 	objDir := filepath.Join(projPath, "obj")
 
 	zipalignPath := tools.zipalign
@@ -1182,7 +1259,7 @@ func (uc *BuildProjectUseCase) buildAPK(
 	if !input.Debug {
 		linkOutput = filepath.Join(plan.scratch, "linked-proto.apk")
 	}
-	linkArgs := env.linkArgs(!input.Debug, tools.sdk, plan.manifestPath, linkOutput, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
+	linkArgs := env.linkArgsForPackage(!input.Debug, tools.sdk, plan.manifestPath, linkOutput, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug, input.applicationPackage(project), project.PackageName)
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, linkArgs...)); err != nil {
 		return stageFailure(entity.BuildPhaseAAPT2Link, out, err)
 	}
@@ -1236,6 +1313,9 @@ func (uc *BuildProjectUseCase) buildAPK(
 	}
 
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
+	if input.keystoreOverride != "" {
+		keystorePath = input.keystoreOverride
+	}
 
 	logger.Step("Signing the app...")
 	signArgs := apksignerArgv(tools.apksigner)
@@ -1279,7 +1359,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	moduleDir := filepath.Join(projPath, "assets", "cache", "aab-module")
 	moduleZip := filepath.Join(projPath, "module.zip")
 	aabPath := filepath.Join(projPath, "bundle.aab")
-	finalPath := filepath.Join(projPath, aabFilename(project, buildEnvName(input.Debug)))
+	finalPath := filepath.Join(projPath, aabFilename(project, input.artifactEnvName()))
 	objDir := filepath.Join(projPath, "obj")
 
 	logger.Debug("Linking resources in proto format (AAPT2)...")
@@ -1288,7 +1368,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 		return failedResult(entity.BuildPhaseAAPT2Link, err.Error())
 	}
 	aaptRules := filepath.Join(plan.scratch, "aapt2-rules.pro")
-	linkArgs := env.linkArgs(true, tools.sdk, plan.manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug)
+	linkArgs := env.linkArgsForPackage(true, tools.sdk, plan.manifestPath, protoAPK, genDir, resZip, libResZips, env.assetsDirs(assetsDir), aaptRules, plan.injectedResZip, !input.Debug, input.applicationPackage(project), project.PackageName)
 	if out, err := uc.executeOutput(exec.CommandContext(ctx, tools.aapt2, linkArgs...)); err != nil {
 		return stageFailure(entity.BuildPhaseAAPT2Link, out, err)
 	}
@@ -1400,6 +1480,9 @@ func (uc *BuildProjectUseCase) buildAAB(
 	}
 
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
+	if input.keystoreOverride != "" {
+		keystorePath = input.keystoreOverride
+	}
 
 	logger.Step("Signing the app bundle...")
 	minSdk := extractMinSdkVersion(plan.manifestPath)
@@ -1498,6 +1581,9 @@ func (uc *BuildProjectUseCase) compileAndDex(
 	if plan.logSrcDir != "" {
 		kotlinArgs = append(kotlinArgs, plan.logSrcDir)
 	}
+	if plan.profileSrcDir != "" {
+		kotlinArgs = append(kotlinArgs, plan.profileSrcDir)
+	}
 	if !rCompiled {
 		// No javac: kotlinc still needs R symbols; app R fields are
 		// final constants and inline into the app bytecode.
@@ -1529,7 +1615,8 @@ func (uc *BuildProjectUseCase) compileAndDex(
 			"-Xassertions=always-disable",
 		)
 	}
-	kotlinCmd := withJDKEnv(exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...), uc.cfg.ToolsDir)
+	kotlinArgv := kotlincArgv(tools.kotlinc, uc.cfg.ToolsDir)
+	kotlinCmd := withJDKEnv(exec.CommandContext(ctx, kotlinArgv[0], append(kotlinArgv[1:], kotlinArgs...)...), uc.cfg.ToolsDir)
 	if out, err := uc.executeWithLoading("Compiling code", kotlinCmd); err != nil {
 		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", stageCause(out, err)))
 		return stageFailure(entity.BuildPhaseKotlinCompile, out, err)

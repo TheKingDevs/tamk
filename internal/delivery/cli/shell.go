@@ -48,7 +48,9 @@ func newShellCmd(
 		Args:  noArgs(""),
 		Long: `Open an interactive shell with the same commands as the CLI
 (create, build, dev, install, logs, device, libs, templates,
-setup, update, run, version) plus cd, pwd, history and help.
+doctor, lock, lint, test, analyze, launch, export, import, ci,
+ota, template, setup, update, run, version) plus cd, pwd,
+history and help.
 'help' lists them; 'help device-use' shows a command's full help,
 exactly like 'tamk help device-use'.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -126,7 +128,9 @@ func (s *shellState) run() error {
 // the two surfaces.
 var shellCommands = []string{
 	"help", "create", "templates", "build", "dev", "run", "install",
-	"logs", deviceCommandName, "libs", "setup", "update", "version",
+	"logs", deviceCommandName, "libs", "doctor", "lock", "lint",
+	"test", "analyze", "launch", "export", "import", "ci", "ota",
+	"template", "setup", "update", "version",
 	"cd", "pwd", "history", "exit", "quit",
 }
 
@@ -174,7 +178,7 @@ func (s *shellState) exec(input string) error {
 		}
 		return s.showVersion()
 	case "create":
-		return s.delegate(newCreateCmd(s.createUC), args)
+		return s.delegate(newCreateCmd(s.createUC, s.cfg), args)
 	case "templates":
 		return s.delegate(newTemplatesCmd(), args)
 	case "build":
@@ -198,6 +202,28 @@ func (s *shellState) exec(input string) error {
 		return s.delegate(newDeviceCmd(s.cfg), args)
 	case "libs":
 		return s.delegate(newLibsCmd(s.cfg), args)
+	case "doctor":
+		return s.delegate(newDoctorCmd(s.cfg, s.toolMgr), args)
+	case "lock":
+		return s.delegate(newLockCmd(s.buildUC), args)
+	case "lint":
+		return s.delegate(newLintCmd(), args)
+	case "test":
+		return s.delegate(newTestCmd(s.cfg, s.toolMgr), args)
+	case "analyze":
+		return s.delegate(newAnalyzeCmd(s.cfg, s.toolMgr), args)
+	case "launch":
+		return s.delegate(newLaunchCmd(s.cfg, s.buildUC, s.projRepo), args)
+	case "export":
+		return s.delegate(newExportCmd(), args)
+	case "import":
+		return s.delegate(newImportCmd(s.cfg, s.createUC), args)
+	case "ci":
+		return s.delegate(newCICmd(), args)
+	case "ota":
+		return s.delegate(newOTACmd(), args)
+	case "template":
+		return s.delegate(newTemplateCmd(s.cfg, s.createUC), args)
 	default:
 		msg := fmt.Sprintf("unknown command %q.", cmd)
 		if near := closestName(cmd, shellCommands); near != "" {
@@ -240,6 +266,17 @@ func (s *shellState) showHelp() error {
 		{"device [--list|--connect|--remove <id>]", "Status, known devices, guided Wi-Fi connect, remove"},
 		{"device pair|disconnect|use|methods", "Pairing, disconnect, remembered default, method matrix"},
 		{"libs [list|install|remove|installed|classpath]", "Manage Android libraries"},
+		{"doctor [--json] [-p <project>]", "Check tools, versions, disk, memory, devices"},
+		{"lock [--check]", "Write or verify tamk.lock.json"},
+		{"lint [--strict] [--json]", "Check the project as written (tamk rules)"},
+		{"test [--json]", "Run JVM unit tests from src/test/kotlin"},
+		{"analyze <file.apk|file.aab>", "Inspect a built package"},
+		{"launch [--device <id>] [--no-logs]", "Build, install, open the app, follow logs"},
+		{"export [--format gradle]", "Export to Gradle / Android Studio"},
+		{"import <gradle-project>", "Import a simple Gradle project"},
+		{"ci generate [--play-internal]", "Generate GitHub Actions CI for the project"},
+		{"ota keygen|pack|verify", "Signed OTA for internal WebApp assets"},
+		{"template keygen|pack|install|list", "Signed community templates"},
 		{"setup", "Download build tools and create the debug signing key"},
 		{"update", "Check for and install updates"},
 		{"version", "Version, environment and working directory"},

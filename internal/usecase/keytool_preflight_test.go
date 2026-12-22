@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -94,6 +95,9 @@ func TestCreateConsoleProjectNeedsNoKeytool(t *testing.T) {
 // keytool only inside $PREFIX/lib/jvm/java-21-openjdk/bin (off the
 // PATH, no JAVA_HOME) must generate a complete Compose project.
 func TestCreateComposeProjectKeytoolOnlyInTermuxJVM(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Termux JVM layout: the keytool symlink has no .exe suffix and cannot execute on Windows, which has no Termux")
+	}
 	realKeytool, err := tools.ResolveKeytool("")
 	if err != nil {
 		t.Skipf("no real keytool to place in the simulated tree: %v", err)
@@ -128,6 +132,9 @@ func TestCreateComposeProjectKeytoolOnlyInTermuxJVM(t *testing.T) {
 // A failing keytool reports "failed to generate keystore" exactly
 // once and leaves no partial project.
 func TestGenerateKeystoreErrorNotDuplicatedAndCleansUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake keytool is a POSIX shell script without a .exe suffix and cannot execute on Windows")
+	}
 	scrubJDKEnv(t)
 	fakeBin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(fakeBin, "keytool"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
@@ -175,6 +182,9 @@ func TestValidateKeystorePasswordMissingKeytool(t *testing.T) {
 
 // Build preflight reports every missing tool at once, up front.
 func TestPreflightBuildToolsReportsAllMissing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Termux: the embedded manager resolves kotlinc/apksigner/d8 itself, so the all-missing Termux guidance block does not exist there")
+	}
 	scrubJDKEnv(t)
 	cfg := testConfig(t)
 	uc := NewBuildProjectUseCase(cfg, repoFS.NewBuildRepository(), repoFS.NewProjectRepository())
