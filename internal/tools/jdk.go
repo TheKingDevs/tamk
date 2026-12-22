@@ -77,7 +77,7 @@ func jdkInstallGuidance(goos string, termux bool) string {
 // must therefore resolve through the JDK locations, not only the PATH.
 func IsJDKTool(name string) bool {
 	switch strings.TrimSuffix(name, ".exe") {
-	case "java", "keytool", "javac", "jarsigner":
+	case toolJava, toolKeytool, toolJavac, "jarsigner":
 		return true
 	}
 	return false
@@ -124,17 +124,17 @@ func ResolveJDKTool(name, toolsDir string) (string, error) {
 
 // ResolveKeytool resolves keytool; see ResolveJDKTool.
 func ResolveKeytool(toolsDir string) (string, error) {
-	return ResolveJDKTool("keytool", toolsDir)
+	return ResolveJDKTool(toolKeytool, toolsDir)
 }
 
 // ResolveJava resolves java; see ResolveJDKTool.
 func ResolveJava(toolsDir string) (string, error) {
-	return ResolveJDKTool("java", toolsDir)
+	return ResolveJDKTool(toolJava, toolsDir)
 }
 
 // ResolveJavac resolves javac; see ResolveJDKTool.
 func ResolveJavac(toolsDir string) (string, error) {
-	return ResolveJDKTool("javac", toolsDir)
+	return ResolveJDKTool(toolJavac, toolsDir)
 }
 
 func (r jdkResolver) resolve(name string) (string, error) {

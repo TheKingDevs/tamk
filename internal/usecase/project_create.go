@@ -481,12 +481,12 @@ func (uc *CreateProjectUseCase) makePlaceholders(project *entity.Project, input 
 		webURL = "file:///android_asset/index.html"
 	}
 
-	devMode := "false"
+	devMode := attrFalse
 	// File access is only for internal WebApps loading their bundled
 	// assets; an external WebApp must never reach the file system.
 	webFileAccess := attrTrue
 	if input.WebMode == entity.WebContentExternal {
-		devMode = "true"
+		devMode = attrTrue
 		webFileAccess = attrFalse
 	}
 

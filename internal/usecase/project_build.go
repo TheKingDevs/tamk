@@ -406,15 +406,15 @@ func checkBuildable(project *entity.Project, projectPath string) error {
 // every APK build, so it is preflighted too instead of being
 // discovered after signing.
 func buildToolNames(debug bool, targets []entity.BuildTarget) []string {
-	names := []string{"keytool", "java", "aapt2", "zipalign", "kotlinc", "apksigner"}
+	names := []string{toolKeytool, toolJava, toolAAPT2, toolZipalign, toolKotlinc, toolApkSigner}
 	if debug {
-		names = append(names, "d8")
+		names = append(names, toolD8)
 	} else {
-		names = append(names, "d8", "r8")
+		names = append(names, toolD8, toolR8)
 	}
 	for _, target := range targets {
 		if target == entity.BuildTargetAAB {
-			names = append(names, "bundletool")
+			names = append(names, toolBundletool)
 		}
 	}
 	return names

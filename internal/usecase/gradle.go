@@ -300,7 +300,7 @@ func copyTree(src, dst string) error {
 		if info.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- copying the project's own tree
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- copying the project's own tree; symlinks are refused earlier in this walk
 		if err != nil {
 			return err
 		}
@@ -521,7 +521,7 @@ func ImportGradle(dir, outDir, name string) (string, error) {
 	var manifest bytes.Buffer
 	manifest.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
 	root.writeXML(&manifest, "")
-	if err := os.WriteFile(filepath.Join(outDir, "AndroidManifest.xml"), []byte(manifest.String()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(outDir, "AndroidManifest.xml"), manifest.Bytes(), 0o644); err != nil {
 		return "", err
 	}
 	if err := copyTree(filepath.Join(dir, "app", "src", "main", "res"), filepath.Join(outDir, "res")); err != nil {

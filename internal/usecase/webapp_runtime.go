@@ -239,12 +239,9 @@ type stagedWebApp struct {
 	wired     bool
 }
 
-// stageWebApp prepares scratch copies of the WebApp sources and
-// assets for one build. The project tree is only read.
-func stageWebApp(project *entity.Project, projectPath, scratch string, debug bool) (*stagedWebApp, error) {
-	return stageWebAppForProfile(project, projectPath, scratch, debug, entity.ResolvedBuildProfile{Name: "release"})
-}
-
+// stageWebAppForProfile prepares scratch copies of the WebApp
+// sources and assets for one build under the given profile. The
+// project tree is only read.
 func stageWebAppForProfile(project *entity.Project, projectPath, scratch string, debug bool, profile entity.ResolvedBuildProfile) (*stagedWebApp, error) {
 	webURL, err := effectiveWebURL(project)
 	if err == nil && profile.APIURL != "" && project.WebMode == entity.WebContentExternal {
@@ -752,7 +749,7 @@ func syncManifestConfig(root *manifestNode, project *entity.Project) error {
 			sdk.setAttr("android:targetSdkVersion", strconv.Itoa(project.TargetSDK))
 		}
 	}
-	if app := root.child("application"); app != nil {
+	if app := root.child(componentApplication); app != nil {
 		if label := app.attr("android:label"); label != "" && !strings.HasPrefix(label, "@") && project.Name != "" {
 			app.setAttr("android:label", project.Name)
 		}

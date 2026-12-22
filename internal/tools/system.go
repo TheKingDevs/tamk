@@ -624,7 +624,7 @@ func (m *systemToolManager) Inspect(name string) ToolInspection {
 		inspection.Managed = path != "" && m.isManagedReference(path)
 		return inspection
 	}
-	if IsJDKTool(name) || name == "javac" {
+	if IsJDKTool(name) || name == toolJavac {
 		path, err := ResolveJDKTool(name, m.toolsDir)
 		if err != nil {
 			return inspection

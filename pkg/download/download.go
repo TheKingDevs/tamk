@@ -165,7 +165,7 @@ func toFile(ctx context.Context, rawURL, destPath string, limit int64, expectedS
 	defer os.Remove(tmpName)
 
 	hasher := sha256.New()
-	var sink io.Writer = io.MultiWriter(tmp, hasher)
+	sink := io.MultiWriter(tmp, hasher)
 	if onProgress != nil {
 		sink = &progressWriter{w: sink, total: resp.ContentLength, report: onProgress}
 	}

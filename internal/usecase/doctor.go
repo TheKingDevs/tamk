@@ -16,6 +16,31 @@ import (
 	"github.com/TheKingDevs/tamk/internal/tools"
 )
 
+// Doctor check statuses. A fail makes the command exit non-zero;
+// warn and info never do.
+const (
+	doctorStatusOK   = "ok"
+	doctorStatusWarn = "warn"
+	doctorStatusFail = "fail"
+	doctorStatusInfo = "info"
+)
+
+// Canonical external tool names, mirroring the tools catalog, so
+// the doctor, setup and build preflights can never drift apart on
+// a spelling.
+const (
+	toolKeytool    = "keytool"
+	toolJava       = "java"
+	toolJavac      = "javac"
+	toolAAPT2      = "aapt2"
+	toolZipalign   = "zipalign"
+	toolKotlinc    = "kotlinc"
+	toolApkSigner  = "apksigner"
+	toolD8         = "d8"
+	toolR8         = "r8"
+	toolBundletool = "bundletool"
+)
+
 // DoctorCheck is one measured fact about this machine. Status is
 // ok, warn, fail or info; a fail makes the command exit non-zero.
 // ID is stable for scripts; Name is the human label.
@@ -64,7 +89,7 @@ func NewDoctorUseCase(cfg *config.Config, manager tools.ToolManager) *DoctorUseC
 	return &DoctorUseCase{cfg: cfg, tools: manager}
 }
 
-var doctorToolNames = []string{"java", "keytool", "javac", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+var doctorToolNames = []string{toolJava, toolKeytool, toolJavac, toolAAPT2, toolZipalign, toolKotlinc, toolApkSigner, toolD8, toolR8, toolBundletool}
 
 // Run measures the machine with default options.
 func (uc *DoctorUseCase) Run(ctx context.Context) DoctorReport {
@@ -88,12 +113,12 @@ func (uc *DoctorUseCase) RunWithOptions(ctx context.Context, opts DoctorOptions)
 	}
 	add := func(check DoctorCheck) {
 		switch check.Status {
-		case "fail":
+		case doctorStatusFail:
 			report.OK = false
 			report.Summary.Fail++
-		case "warn":
+		case doctorStatusWarn:
 			report.Summary.Warn++
-		case "info":
+		case doctorStatusInfo:
 			report.Summary.Info++
 		default:
 			report.Summary.OK++
@@ -101,41 +126,41 @@ func (uc *DoctorUseCase) RunWithOptions(ctx context.Context, opts DoctorOptions)
 		report.Checks = append(report.Checks, check)
 	}
 
-	add(DoctorCheck{ID: "tamk", Name: "tamk", Status: "ok", Detail: "version " + config.DisplayVersion(), Version: config.DisplayVersion()})
-	add(DoctorCheck{ID: "platform", Name: "platform", Status: "info", Detail: report.Platform + " (" + report.Environment + ")"})
+	add(DoctorCheck{ID: "tamk", Name: "tamk", Status: doctorStatusOK, Detail: "version " + config.DisplayVersion(), Version: config.DisplayVersion()})
+	add(DoctorCheck{ID: "platform", Name: "platform", Status: doctorStatusInfo, Detail: report.Platform + " (" + report.Environment + ")"})
 	stateStatus, stateDetail, stateFix := stateDirCheck(uc.cfg.TAMKHome)
 	add(DoctorCheck{ID: "state-directory", Name: "state directory", Status: stateStatus, Path: uc.cfg.TAMKHome, Detail: stateDetail, Fix: stateFix})
 	toolsDetail := "not provisioned yet; run 'tamk setup'"
 	if info, err := os.Stat(uc.cfg.ToolsDir); err == nil && info.IsDir() {
 		toolsDetail = "present"
 	}
-	add(DoctorCheck{ID: "tools-directory", Name: "tools directory", Status: "info", Path: uc.cfg.ToolsDir, Detail: toolsDetail})
+	add(DoctorCheck{ID: "tools-directory", Name: "tools directory", Status: doctorStatusInfo, Path: uc.cfg.ToolsDir, Detail: toolsDetail})
 
 	if free, total, ok := diskSpace(existingAncestor(uc.cfg.TAMKHome)); ok {
-		status := "ok"
+		status := doctorStatusOK
 		fix := ""
 		if free < 1<<30 {
-			status = "warn"
+			status = doctorStatusWarn
 			fix = "free at least 1 GB before downloading build tools or building a Compose app"
 		}
 		add(DoctorCheck{ID: "disk", Name: "disk", Status: status, Detail: fmt.Sprintf("%s free of %s", humanBytes(free), humanBytes(total)), Fix: fix})
 	} else {
-		add(DoctorCheck{ID: "disk", Name: "disk", Status: "info", Detail: "free space could not be measured on this platform"})
+		add(DoctorCheck{ID: "disk", Name: "disk", Status: doctorStatusInfo, Detail: "free space could not be measured on this platform"})
 	}
 	totalMB := totalRAMMB()
 	if totalMB == 0 {
 		totalMB = platformMemoryMB()
 	}
 	if totalMB > 0 {
-		status := "ok"
+		status := doctorStatusOK
 		fix := ""
 		if totalMB < 2048 {
-			status = "warn"
+			status = doctorStatusWarn
 			fix = "builds will be slow and may be killed; close other apps before building"
 		}
 		add(DoctorCheck{ID: "memory", Name: "memory", Status: status, Detail: fmt.Sprintf("%d MB total", totalMB), Fix: fix})
 	} else {
-		add(DoctorCheck{ID: "memory", Name: "memory", Status: "info", Detail: "total memory could not be measured on this platform"})
+		add(DoctorCheck{ID: "memory", Name: "memory", Status: doctorStatusInfo, Detail: "total memory could not be measured on this platform"})
 	}
 
 	for _, name := range doctorToolNames {
@@ -155,7 +180,7 @@ func (uc *DoctorUseCase) toolCheck(ctx context.Context, name string, noProbe boo
 	inspection := uc.tools.Inspect(name)
 	if !inspection.Present {
 		return DoctorCheck{
-			ID: "tool." + name, Name: name, Status: "fail", Detail: "not found",
+			ID: "tool." + name, Name: name, Status: doctorStatusFail, Detail: "not found",
 			Fix: missingToolFix(name),
 		}
 	}
@@ -163,22 +188,22 @@ func (uc *DoctorUseCase) toolCheck(ctx context.Context, name string, noProbe boo
 	if inspection.Managed {
 		origin = "pinned copy"
 	}
-	check := DoctorCheck{ID: "tool." + name, Name: name, Status: "ok", Path: inspection.Path, Detail: origin}
+	check := DoctorCheck{ID: "tool." + name, Name: name, Status: doctorStatusOK, Path: inspection.Path, Detail: origin}
 	if noProbe {
 		check.Detail = origin + "; version not probed (--no-probe)"
 		return check
 	}
 	version := probeDoctorTool(ctx, name, inspection.Reference)
 	check.Version = version
-	if version == "unknown" && name != "zipalign" {
-		check.Status = "warn"
+	if version == "unknown" && name != toolZipalign {
+		check.Status = doctorStatusWarn
 		check.Detail = origin + ", but its version could not be read; it may not run"
 		check.Fix = "run 'tamk setup' to provision the pinned copy"
 		return check
 	}
 	if tools.BelowMinimum(name, version) {
 		minimum, _ := tools.MinimumVersion(name)
-		check.Status = "warn"
+		check.Status = doctorStatusWarn
 		check.Detail = fmt.Sprintf("%s, version %s is below the supported minimum %s", origin, version, minimum)
 		check.Fix = "run 'tamk setup' to provision the pinned copy"
 		return check
@@ -190,16 +215,16 @@ func (uc *DoctorUseCase) toolCheck(ctx context.Context, name string, noProbe boo
 }
 
 func probeDoctorTool(ctx context.Context, name, reference string) string {
-	if name == "zipalign" {
+	if name == toolZipalign {
 		return tools.ZipalignVersion(reference)
 	}
 	argv := toolArgv(reference)
 	switch name {
-	case "aapt2", "apksigner", "bundletool":
+	case toolAAPT2, toolApkSigner, toolBundletool:
 		argv = append(argv, "version")
-	case "kotlinc":
+	case toolKotlinc:
 		argv = append(argv, "-version")
-	case "d8", "r8":
+	case toolD8, toolR8:
 		argv = append(argv, "--version")
 	default:
 		argv = append(argv, "-version")
@@ -212,15 +237,15 @@ func probeDoctorTool(ctx context.Context, name, reference string) string {
 func missingToolFix(name string) string {
 	if config.IsTermuxEnv() {
 		switch name {
-		case "java", "keytool", "javac":
+		case toolJava, toolKeytool, toolJavac:
 			return "pkg install -y openjdk-21"
-		case "aapt2":
+		case toolAAPT2:
 			return "pkg install -y aapt2"
-		case "zipalign":
+		case toolZipalign:
 			return "pkg install -y aapt"
 		}
 	}
-	if name == "java" || name == "keytool" || name == "javac" {
+	if name == toolJava || name == toolKeytool || name == toolJavac {
 		return tools.JDKInstallGuidance()
 	}
 	return "run 'tamk setup' to download the pinned build tools"
@@ -230,20 +255,20 @@ func (uc *DoctorUseCase) androidJarCheck() DoctorCheck {
 	path := uc.cfg.SDKPath
 	info, err := os.Stat(path)
 	if err != nil {
-		return DoctorCheck{ID: "android-jar", Name: "android.jar", Status: "warn", Path: path, Detail: "not present yet; setup extracts it from the binary", Fix: "run 'tamk setup'"}
+		return DoctorCheck{ID: "android-jar", Name: "android.jar", Status: doctorStatusWarn, Path: path, Detail: "not present yet; setup extracts it from the binary", Fix: "run 'tamk setup'"}
 	}
-	return DoctorCheck{ID: "android-jar", Name: "android.jar", Status: "ok", Path: path, Detail: humanBytes(info.Size())}
+	return DoctorCheck{ID: "android-jar", Name: "android.jar", Status: doctorStatusOK, Path: path, Detail: humanBytes(info.Size())}
 }
 
 func (uc *DoctorUseCase) deviceCheck(ctx context.Context) DoctorCheck {
 	devices := NewDeviceUseCase(uc.cfg)
 	adb := devices.ADBPath()
 	if adb == "" {
-		return DoctorCheck{ID: "adb", Name: "adb", Status: "info", Detail: "not found; only needed to install on a device or read its logs", Fix: devices.ADBInstallGuidance()}
+		return DoctorCheck{ID: "adb", Name: "adb", Status: doctorStatusInfo, Detail: "not found; only needed to install on a device or read its logs", Fix: devices.ADBInstallGuidance()}
 	}
 	list, err := devices.List(ctx)
 	if err != nil {
-		return DoctorCheck{ID: "adb", Name: "adb", Status: "warn", Path: adb, Detail: "found, but listing devices failed", Fix: "run 'tamk device' for the guided connection flow"}
+		return DoctorCheck{ID: "adb", Name: "adb", Status: doctorStatusWarn, Path: adb, Detail: "found, but listing devices failed", Fix: "run 'tamk device' for the guided connection flow"}
 	}
 	ready := 0
 	var names []string
@@ -261,7 +286,7 @@ func (uc *DoctorUseCase) deviceCheck(ctx context.Context) DoctorCheck {
 	if len(names) > 0 {
 		detail += ": " + strings.Join(names, ", ")
 	}
-	return DoctorCheck{ID: "adb", Name: "adb", Status: "ok", Path: adb, Detail: detail}
+	return DoctorCheck{ID: "adb", Name: "adb", Status: doctorStatusOK, Path: adb, Detail: detail}
 }
 
 // projectChecks validates the project as written: config load
@@ -273,13 +298,13 @@ func (uc *DoctorUseCase) projectChecks(projectPath string) []DoctorCheck {
 	project, err := repo.Load(context.Background(), projectPath)
 	if err != nil {
 		return []DoctorCheck{{
-			ID: "project.config", Name: "project config", Status: "fail",
+			ID: "project.config", Name: "project config", Status: doctorStatusFail,
 			Path: filepath.Join(projectPath, "tamk.config"), Detail: err.Error(),
 			Fix: "fix tamk.config, or run doctor inside a project folder",
 		}}
 	}
 	checks := []DoctorCheck{{
-		ID: "project.config", Name: "project config", Status: "ok",
+		ID: "project.config", Name: "project config", Status: doctorStatusOK,
 		Path:   filepath.Join(projectPath, "tamk.config"),
 		Detail: fmt.Sprintf("%s, %s, package %s, version %s (%d)", project.Name, project.Type, project.PackageName, project.Version, project.VersionCode),
 	}}
@@ -287,32 +312,32 @@ func (uc *DoctorUseCase) projectChecks(projectPath string) []DoctorCheck {
 		manifest := filepath.Join(projectPath, "AndroidManifest.xml")
 		if _, err := os.Stat(manifest); err != nil {
 			checks = append(checks, DoctorCheck{
-				ID: "project.manifest", Name: "project manifest", Status: "fail",
+				ID: "project.manifest", Name: "project manifest", Status: doctorStatusFail,
 				Path: manifest, Detail: "AndroidManifest.xml is missing",
 				Fix: "restore it from the template or recreate the project",
 			})
 		} else {
 			checks = append(checks, DoctorCheck{
-				ID: "project.manifest", Name: "project manifest", Status: "ok", Path: manifest,
+				ID: "project.manifest", Name: "project manifest", Status: doctorStatusOK, Path: manifest,
 			})
 		}
 		keystore := filepath.Join(projectPath, "secret", "project.keystore")
 		if _, err := os.Stat(keystore); err != nil {
 			checks = append(checks, DoctorCheck{
-				ID: "project.keystore", Name: "project keystore", Status: "warn",
+				ID: "project.keystore", Name: "project keystore", Status: doctorStatusWarn,
 				Path: keystore, Detail: "signing key not found; builds cannot sign",
 				Fix: "recreate the project interactively to generate a key, or restore secret/project.keystore from backup",
 			})
 		} else {
 			checks = append(checks, DoctorCheck{
-				ID: "project.keystore", Name: "project keystore", Status: "ok", Path: keystore,
+				ID: "project.keystore", Name: "project keystore", Status: doctorStatusOK, Path: keystore,
 			})
 		}
 	}
 	profiles := project.SortedProfileNames()
 	if len(profiles) > 0 {
 		checks = append(checks, DoctorCheck{
-			ID: "project.profiles", Name: "build profiles", Status: "info",
+			ID: "project.profiles", Name: "build profiles", Status: doctorStatusInfo,
 			Detail: "debug, release, " + strings.Join(profiles, ", "),
 		})
 	}
@@ -323,24 +348,24 @@ func (uc *DoctorUseCase) projectChecks(projectPath string) []DoctorCheck {
 		}
 		sort.Strings(names)
 		checks = append(checks, DoctorCheck{
-			ID: "project.capabilities", Name: "WebApp capabilities", Status: "info",
+			ID: "project.capabilities", Name: "WebApp capabilities", Status: doctorStatusInfo,
 			Detail: strings.Join(names, ", "),
 		})
 	}
 	if project.OTA != nil {
 		checks = append(checks, DoctorCheck{
-			ID: "project.ota", Name: "WebApp OTA", Status: "info",
+			ID: "project.ota", Name: "WebApp OTA", Status: doctorStatusInfo,
 			Detail: "channel " + project.OTA.Channel + ", runtime " + fmt.Sprint(project.OTA.RuntimeVersion),
 		})
 	}
 	lockPath := filepath.Join(projectPath, LockFileName)
 	if _, err := os.Stat(lockPath); err == nil {
 		checks = append(checks, DoctorCheck{
-			ID: "project.lock", Name: "lockfile", Status: "ok", Path: lockPath,
+			ID: "project.lock", Name: "lockfile", Status: doctorStatusOK, Path: lockPath,
 		})
 	} else {
 		checks = append(checks, DoctorCheck{
-			ID: "project.lock", Name: "lockfile", Status: "info", Path: lockPath,
+			ID: "project.lock", Name: "lockfile", Status: doctorStatusInfo, Path: lockPath,
 			Detail: "not written yet; the first build or 'tamk lock' writes it",
 		})
 	}
@@ -352,21 +377,21 @@ func (uc *DoctorUseCase) projectChecks(projectPath string) []DoctorCheck {
 // the directory mode, and the detail says so.
 func stateDirCheck(path string) (status, detail, fix string) {
 	if path == "" {
-		return "warn", "not configured", "point TAMK_HOME at a writable directory"
+		return doctorStatusWarn, "not configured", "point TAMK_HOME at a writable directory"
 	}
 	info, err := os.Stat(path)
 	if err == nil && info.IsDir() {
 		if info.Mode().Perm()&0o200 != 0 {
-			return "ok", "present and writable by its owner", ""
+			return doctorStatusOK, "present and writable by its owner", ""
 		}
-		return "warn", "present but not writable by its owner",
+		return doctorStatusWarn, "present but not writable by its owner",
 			"fix the directory permissions, or point TAMK_HOME at a writable directory"
 	}
 	parent := filepath.Dir(path)
 	if parentInfo, parentErr := os.Stat(parent); parentErr == nil && parentInfo.IsDir() {
-		return "info", "will be created on first use", "run 'tamk setup'"
+		return doctorStatusInfo, "will be created on first use", "run 'tamk setup'"
 	}
-	return "warn", "does not exist yet", "run 'tamk setup', or point TAMK_HOME at a writable directory"
+	return doctorStatusWarn, "does not exist yet", "run 'tamk setup', or point TAMK_HOME at a writable directory"
 }
 
 func humanBytes(size int64) string {

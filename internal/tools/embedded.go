@@ -549,7 +549,7 @@ func (m *embeddedToolManager) Inspect(name string) ToolInspection {
 		return fmt.Sprintf("%s -jar %s", java, jar)
 	}
 	switch {
-	case IsJDKTool(name) || name == "javac":
+	case IsJDKTool(name) || name == toolJavac:
 		path, err := ResolveJDKTool(name, m.toolsDir)
 		if err != nil {
 			return inspection
