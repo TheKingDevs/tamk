@@ -2,12 +2,23 @@ name: Test Windows Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat]
     paths:
-      - 'internal/tools/**'
-      - 'internal/usecase/project_build.go'
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/bundled/**'
+      - 'assets/**'
+      - '.github/workflows/**'
   pull_request:
-    branches: [main]
+    branches: [main, feat]
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/bundled/**'
+      - 'assets/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -18,6 +29,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Cheap early proof that the Windows build tags compile and vet
+  # clean from Linux, plus the release-style cross-compiled binary.
+  # The Windows job below builds natively and does not depend on
+  # this artifact, so both jobs run in parallel.
   cross-compile:
     name: Cross-compile for Windows
     runs-on: ubuntu-24.04
@@ -30,6 +45,13 @@ jobs:
           go-version: '1.26.12'
           check-latest: true
           cache: true
+
+      - name: Vet for Windows
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: go vet ./...
 
       - name: Build Windows binary
         env:
@@ -57,60 +79,198 @@ jobs:
           path: tamk-windows-amd64.exe
           retention-days: 7
 
+  # Real Windows proof: full vet + test suite, then the lone .exe
+  # copied outside the repo drives doctor/create/setup/build/
+  # analyze end to end. windows-2022 is pinned (not windows-latest)
+  # so the image only changes when this file does.
+  # Steps use pwsh, the native Windows shell: $LASTEXITCODE and
+  # ConvertFrom-Json are exact, and there is no Git Bash path
+  # translation between the shell and the .exe/TAMK_HOME paths.
   test-windows:
     name: Test on Windows
-    needs: cross-compile
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          name: tamk-windows-amd64
+          go-version: '1.26.12'
+          check-latest: true
+          cache: true
 
-      - name: Test binary runs
-        run: |
-          .\tamk-windows-amd64.exe version
-        shell: cmd
-
-      # No TAMK_HOME and no deployed assets: templates and the
-      # catalog are embedded, which the project creation in the
-      # full-build job below proves.
-      - name: Verify temp directory created
-        run: |
-          $tempDir = "$env:TEMP\tamk-tools"
-          if (Test-Path $tempDir) {
-            Write-Host "Tools extracted to: $tempDir"
-            Get-ChildItem $tempDir -Recurse | Select-Object FullName, Length
-          } else {
-            Write-Host "Temp directory not yet created (lazy extraction)"
-          }
-        shell: pwsh
-
-  test-windows-build:
-    name: Full Build Test on Windows
-    needs: test-windows
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          name: tamk-windows-amd64
+          distribution: temurin
+          java-version: '21'
 
-      - name: Setup test project
-        run: |
-          .\tamk-windows-amd64.exe create --name TestApp --type webapp --author "CI Test" --version "1.0.0"
-        shell: cmd
-
-      - name: Verify project structure
-        run: |
-          if (Test-Path "TestApp\AndroidManifest.xml") {
-            Write-Host "Project created successfully"
-          } else {
-            Write-Host "ERROR: Project creation failed"
-            exit 1
-          }
+      - name: Vet
         shell: pwsh
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # No continue-on-error on purpose: a Windows-incompatible
+      # test must fail this job for real so the cause gets fixed.
+      - name: Test
+        shell: pwsh
+        run: |
+          go test ./... -count=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build tamk.exe
+        shell: pwsh
+        run: |
+          go build -trimpath -ldflags="-s -w" -o tamk.exe ./cmd/tamk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # The installed binary is a single self-contained executable:
+      # copy only it outside the repo, with an isolated TAMK_HOME
+      # and temp dir, and run everything from an unrelated cwd.
+      - name: Isolate the lone binary
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'tamk-isolated'
+          foreach ($dir in 'bin', 'home', 'work', 'tmp') {
+            New-Item -ItemType Directory -Force -Path (Join-Path $root $dir) | Out-Null
+          }
+          Copy-Item .\tamk.exe (Join-Path $root 'bin\tamk.exe')
+          "TAMK_EXE=$(Join-Path $root 'bin\tamk.exe')" >> $env:GITHUB_ENV
+          "TAMK_WORK=$(Join-Path $root 'work')" >> $env:GITHUB_ENV
+          "TAMK_HOME=$(Join-Path $root 'home\.tamk')" >> $env:GITHUB_ENV
+          "TMP=$(Join-Path $root 'tmp')" >> $env:GITHUB_ENV
+          "TEMP=$(Join-Path $root 'tmp')" >> $env:GITHUB_ENV
+
+      - name: Version (isolated binary)
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tamk-isolated/work
+        run: |
+          & $env:TAMK_EXE version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Before setup, doctor must report what is missing honestly.
+      # A non-zero exit is expected while tools are absent, so it
+      # is captured and shown, not required to be 0; the JSON must
+      # still parse and carry the ok field.
+      - name: Doctor before setup
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tamk-isolated/work
+        run: |
+          & $env:TAMK_EXE doctor --json > doctor-before.json
+          $code = $LASTEXITCODE
+          Get-Content doctor-before.json
+          $report = Get-Content doctor-before.json -Raw | ConvertFrom-Json
+          if ($null -eq $report.ok) { throw 'doctor --json has no ok field' }
+          Write-Host "doctor before setup: exit=$code ok=$($report.ok)"
+
+      # The keystore password travels only via the environment,
+      # never argv. The value is a disposable CI-only password for
+      # throwaway projects, not a secret.
+      - name: Create every project type
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tamk-isolated/work
+        env:
+          TAMK_KEYSTORE_PASSWORD: tamk-ci-test-password
+        run: |
+          function Invoke-Tamk {
+            & $env:TAMK_EXE @args
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Invoke-Tamk create --template simple --name CiSimple
+          Invoke-Tamk create --template counter --name CiCounter
+          Invoke-Tamk create --template webLab --name CiWebInternal
+          Invoke-Tamk create --template webLab --web-mode external --url https://example.com --name CiWebExternal
+          Invoke-Tamk create --name CiConsole --type console
+          foreach ($app in 'CiSimple', 'CiCounter', 'CiWebInternal', 'CiWebExternal') {
+            if (-not (Test-Path "$app\AndroidManifest.xml")) { throw "$app missing AndroidManifest.xml" }
+            if (-not (Test-Path "$app\tamk.config")) { throw "$app missing tamk.config" }
+          }
+          if (-not (Test-Path 'CiConsole\src\Main.kt')) { throw 'CiConsole missing src\Main.kt' }
+          if (-not (Test-Path 'CiConsole\tamk.config')) { throw 'CiConsole missing tamk.config' }
+
+      - name: Setup
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tamk-isolated/work
+        run: |
+          & $env:TAMK_EXE setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # After setup the environment must be whole: exit 0 and
+      # ok=true, no excuses.
+      - name: Doctor after setup
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tamk-isolated/work
+        run: |
+          & $env:TAMK_EXE doctor --json > doctor-after.json
+          $code = $LASTEXITCODE
+          Get-Content doctor-after.json
+          $report = Get-Content doctor-after.json -Raw | ConvertFrom-Json
+          if ($code -ne 0) { throw "doctor after setup exited $code" }
+          if ($report.ok -ne $true) { throw 'doctor after setup reports ok=false' }
+
+      - name: Build signed APK (simple)
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tamk-isolated/work/CiSimple
+        env:
+          TAMK_KEYSTORE_PASSWORD: tamk-ci-test-password
+        run: |
+          & $env:TAMK_EXE build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Analyze the APK and verify its signature
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tamk-isolated/work
+        run: |
+          $apk = Get-ChildItem 'CiSimple\*.apk' |
+            Where-Object { $_.Name -notin 'app.apk', 'app-unsigned.apk', 'base.apk' } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $apk) { throw 'no signed APK found in CiSimple' }
+          Write-Host "APK: $($apk.FullName) ($($apk.Length) bytes)"
+          "TAMK_APK=$($apk.FullName)" >> $env:GITHUB_ENV
+          & $env:TAMK_EXE analyze $apk.FullName --json > analyze.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content analyze.json
+          $report = Get-Content analyze.json -Raw | ConvertFrom-Json
+          if (-not $report.package) { throw 'analyze --json has no package' }
+          if (-not $report.signature) { throw 'analyze --json reports no signature' }
+          # Independent signature check when apksigner is reachable
+          # under TAMK_HOME; analyze already summarized it above.
+          $signer = Get-ChildItem $env:TAMK_HOME -Recurse -Filter 'apksigner.jar' -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if ($signer) {
+            java -jar $signer.FullName verify --verbose $apk.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host 'apksigner.jar not found under TAMK_HOME; relying on analyze signature summary'
+          }
+
+      - name: Collect artifacts
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ci-artifacts | Out-Null
+          $candidates = @(
+            $env:TAMK_APK
+            (Join-Path $env:TAMK_WORK 'doctor-before.json')
+            (Join-Path $env:TAMK_WORK 'doctor-after.json')
+            (Join-Path $env:TAMK_WORK 'analyze.json')
+            (Join-Path $env:TAMK_WORK 'CiSimple\tamk.lock.json')
+            (Join-Path $env:TAMK_WORK 'CiSimple\.tamk\build-report.json')
+          )
+          foreach ($path in $candidates) {
+            if ($path -and (Test-Path $path)) {
+              Copy-Item $path ci-artifacts
+              Write-Host "collected: $path"
+            } else {
+              Write-Host "absent (skipped): $path"
+            }
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tamk-windows-proof
+          path: ci-artifacts
+          if-no-files-found: warn
+          retention-days: 7

@@ -65,6 +65,7 @@ import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -104,6 +105,13 @@ object TamkWebRuntime {
 
     private const val ENCRYPTED_ASSETS: Boolean = __ENCRYPTED__
     private const val ASSET_HOST: String = "__ASSET_HOST__"
+    private const val PROFILE_JSON: String = "__PROFILE_JSON__"
+    private const val CAPABILITIES_JSON: String = "__CAPABILITIES_JSON__"
+    private const val OTA_URL: String = "__OTA_URL__"
+    private const val OTA_KEY: String = "__OTA_KEY__"
+    private const val OTA_CHANNEL: String = "__OTA_CHANNEL__"
+    private const val OTA_RUNTIME: Int = __OTA_RUNTIME__
+    private const val DEBUG_BUILD: Boolean = __DEBUG_BUILD__
 
     // Sign-in hosts that must not load in the embedded WebView:
     // Google blocks OAuth in embedded user agents
@@ -141,6 +149,8 @@ object TamkWebRuntime {
      */
     fun wrapWithInsets(activity: Activity, webView: WebView): View {
         TamkLog.init(activity.applicationContext)
+        attachNativeBridge(activity, webView)
+        startOtaUpdate(activity, webView)
         val window = activity.window
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
@@ -323,6 +333,9 @@ object TamkWebRuntime {
      */
     fun applyPageTheme(webView: WebView) {
         val activity = webView.context as? Activity ?: return
+        webView.evaluateJavascript(
+            "window.__TAMK_PROFILE__=" + PROFILE_JSON +
+                ";window.__TAMK_CAPABILITIES__=" + CAPABILITIES_JSON + ";", null)
         val js = """
             (function() {
                 var theme = null;
@@ -681,6 +694,7 @@ object TamkWebRuntime {
     private var manifestCache: Map<String, Pair<String, String>>? = null
 
     private fun serveAsset(context: Context, path: String): Pair<ByteArray, String>? {
+        serveOtaAsset(context, path)?.let { return it }
         return try {
             if (ENCRYPTED_ASSETS) {
                 val entry = assetManifest(context)[path] ?: return null
@@ -747,6 +761,285 @@ object TamkWebRuntime {
             key[i] = (keyShareA[i] xor keyShareB[i]).toByte()
         }
         return key
+    }
+
+
+    // ----------------------------------------------------------------
+    // Native capabilities (denied by default)
+    // ----------------------------------------------------------------
+
+    /**
+     * Attaches window.TamkNative only when tamk.config declares at
+     * least one capability. Every method re-checks the page origin:
+     * the bridge exists for the app's own origin (the virtual asset
+     * origin, or the configured external origin), never for a page
+     * the app navigated to afterwards. Methods return a JSON string:
+     * {"ok":true,...} or {"ok":false,"error":"..."}.
+     */
+    private fun attachNativeBridge(activity: Activity, webView: WebView) {
+        if (CAPABILITIES_JSON == "[]") return
+        webView.addJavascriptInterface(NativeBridge(activity, webView), "TamkNative")
+    }
+
+    private class NativeBridge(
+        private val activity: Activity,
+        private val webView: WebView
+    ) {
+        @JavascriptInterface
+        fun capabilities(): String {
+            if (!originAllowed()) return denied()
+            return JSONObject().put("ok", true)
+                .put("capabilities", org.json.JSONArray(CAPABILITIES_JSON)).toString()
+        }
+
+        @JavascriptInterface
+        fun profile(): String {
+            if (!originAllowed()) return denied()
+            return JSONObject(PROFILE_JSON).put("ok", true).toString()
+        }
+__NATIVE_METHODS__
+
+        private fun originAllowed(): Boolean {
+            val current = webView.url ?: return false
+            val uri = Uri.parse(current)
+            if (!EXTERNAL) {
+                return uri.scheme == "https" &&
+                    uri.host.equals(ASSET_HOST, ignoreCase = true)
+            }
+            val configured = Uri.parse(WEB_URL)
+            return uri.scheme == configured.scheme &&
+                uri.host.equals(configured.host, ignoreCase = true) &&
+                uri.port == configured.port
+        }
+
+        private fun ok(): String = JSONObject().put("ok", true).toString()
+
+        private fun denied(): String = JSONObject().put("ok", false)
+            .put("error", "capability not available on this origin").toString()
+
+        private fun failure(e: Exception): String = JSONObject().put("ok", false)
+            .put("error", e.message ?: "native call failed").toString()
+    }
+
+    // ----------------------------------------------------------------
+    // Signed OTA updates for internal WebApp assets
+    // ----------------------------------------------------------------
+
+    @Volatile
+    private var otaDir: java.io.File? = null
+
+    @Volatile
+    private var otaLoaded: Boolean = false
+
+    /**
+     * Checks the signed OTA manifest once per process. Only local
+     * web assets update this way; native code never does. A bundle
+     * is installed only when the manifest signature verifies with
+     * the public key from tamk.config, its sequence is newer than
+     * the installed one, channel and runtime match, and every file
+     * matches its SHA-256. Any failure keeps the current assets:
+     * the packaged copy, or the previously installed bundle. A
+     * rollback is a new signed manifest with a higher sequence
+     * pointing at the older bundle.
+     */
+    private fun startOtaUpdate(activity: Activity, webView: WebView) {
+        if (EXTERNAL || OTA_URL.isEmpty() || OTA_KEY.isEmpty()) return
+        Thread {
+            try {
+                if (installOtaUpdate(activity.applicationContext)) {
+                    webView.post { webView.reload() }
+                }
+            } catch (e: Exception) {
+                TamkLog.w("ota", "update check failed; keeping current assets")
+            }
+        }.start()
+    }
+
+    private fun otaRoot(context: Context): java.io.File {
+        return java.io.File(context.filesDir, "tamk-ota")
+    }
+
+    private fun otaPointer(context: Context): JSONObject? {
+        return try {
+            val file = java.io.File(otaRoot(context), "current.json")
+            if (!file.isFile) null else JSONObject(file.readText(Charsets.UTF_8))
+        } catch (e: Exception) { null }
+    }
+
+    private fun currentOtaDir(context: Context): java.io.File? {
+        if (!otaLoaded) {
+            otaLoaded = true
+            val pointer = otaPointer(context)
+            val name = pointer?.optString("dir") ?: ""
+            if (name.isNotEmpty() && !name.contains("/") && !name.contains("..")) {
+                val dir = java.io.File(otaRoot(context), name)
+                if (dir.isDirectory) otaDir = dir
+            }
+        }
+        return otaDir
+    }
+
+    private fun serveOtaAsset(context: Context, path: String): Pair<ByteArray, String>? {
+        if (EXTERNAL || OTA_URL.isEmpty()) return null
+        val dir = currentOtaDir(context) ?: return null
+        return try {
+            val file = java.io.File(dir, path)
+            val canonicalDir = dir.canonicalPath
+            if (!file.canonicalPath.startsWith(canonicalDir + java.io.File.separator)) {
+                return null
+            }
+            if (!file.isFile) return null
+            file.readBytes() to mimeType(path)
+        } catch (e: Exception) { null }
+    }
+
+    private fun installOtaUpdate(context: Context): Boolean {
+        val envelope = JSONObject(String(fetchOta(OTA_URL, 64 * 1024), Charsets.UTF_8))
+        val payload = android.util.Base64.decode(
+            envelope.getString("payload"), android.util.Base64.DEFAULT)
+        val signature = android.util.Base64.decode(
+            envelope.getString("signature"), android.util.Base64.DEFAULT)
+        val keyBytes = android.util.Base64.decode(OTA_KEY, android.util.Base64.DEFAULT)
+        val publicKey = java.security.KeyFactory.getInstance("EC")
+            .generatePublic(java.security.spec.X509EncodedKeySpec(keyBytes))
+        val verifier = java.security.Signature.getInstance("SHA256withECDSA")
+        verifier.initVerify(publicKey)
+        verifier.update(payload)
+        if (!verifier.verify(signature)) {
+            TamkLog.w("ota", "manifest signature did not verify; refusing update")
+            return false
+        }
+        val manifest = JSONObject(String(payload, Charsets.UTF_8))
+        val sequence = manifest.getLong("sequence")
+        val installed = otaPointer(context)?.optLong("sequence", 0L) ?: 0L
+        if (sequence <= installed) return false
+        if (manifest.optString("channel", "production") != OTA_CHANNEL) return false
+        if (manifest.optInt("runtimeVersion", 1) != OTA_RUNTIME) return false
+        val bundleUrl = java.net.URL(java.net.URL(OTA_URL), manifest.getString("bundleUrl"))
+        val bundle = fetchOta(bundleUrl.toString(), 32 * 1024 * 1024)
+        if (sha256Hex(bundle) != manifest.getString("bundleSha256")) {
+            TamkLog.w("ota", "bundle checksum did not verify; refusing update")
+            return false
+        }
+        val root = otaRoot(context)
+        root.mkdirs()
+        val staging = java.io.File(root, "staging-" + sequence)
+        staging.deleteRecursively()
+        staging.mkdirs()
+        var fileManifest: JSONObject? = null
+        var total = 0L
+        var count = 0
+        java.util.zip.ZipInputStream(ByteArrayInputStream(bundle)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val name = entry.name
+                if (name.contains("..") || name.startsWith("/") || name.contains("\\")) {
+                    staging.deleteRecursively()
+                    return false
+                }
+                if (!entry.isDirectory) {
+                    val bytes = zip.readBytes()
+                    total += bytes.size
+                    count++
+                    if (total > 64 * 1024 * 1024 || count > 2000) {
+                        staging.deleteRecursively()
+                        return false
+                    }
+                    if (name == "tamk-ota.json") {
+                        fileManifest = JSONObject(String(bytes, Charsets.UTF_8))
+                    } else {
+                        val dest = java.io.File(staging, name)
+                        dest.parentFile?.mkdirs()
+                        dest.writeBytes(bytes)
+                    }
+                }
+                entry = zip.nextEntry
+            }
+        }
+        val files = fileManifest?.optJSONObject("files") ?: run {
+            staging.deleteRecursively()
+            return false
+        }
+        val keys = files.keys()
+        while (keys.hasNext()) {
+            val path = keys.next()
+            val expected = files.getJSONObject(path)
+            val file = java.io.File(staging, path)
+            if (!file.isFile || file.length() != expected.getLong("size") ||
+                sha256Hex(file.readBytes()) != expected.getString("sha256")
+            ) {
+                staging.deleteRecursively()
+                TamkLog.w("ota", "bundle file checksum did not verify; refusing update")
+                return false
+            }
+        }
+        if (!java.io.File(staging, "index.html").isFile) {
+            staging.deleteRecursively()
+            return false
+        }
+        val target = java.io.File(root, "bundle-" + sequence)
+        target.deleteRecursively()
+        if (!staging.renameTo(target)) {
+            staging.deleteRecursively()
+            return false
+        }
+        val previous = otaPointer(context)
+        val pointer = JSONObject()
+            .put("sequence", sequence)
+            .put("bundleVersion", manifest.optString("bundleVersion", ""))
+            .put("dir", target.name)
+            .put("previousDir", previous?.optString("dir") ?: "")
+            .put("previousSequence", previous?.optLong("sequence", 0L) ?: 0L)
+        val tmp = java.io.File(root, "current.json.tmp")
+        tmp.writeText(pointer.toString(), Charsets.UTF_8)
+        val current = java.io.File(root, "current.json")
+        if (!tmp.renameTo(current)) {
+            current.writeText(pointer.toString(), Charsets.UTF_8)
+            tmp.delete()
+        }
+        otaDir = target
+        otaLoaded = true
+        TamkLog.i("ota", "installed asset bundle sequence " + sequence)
+        return true
+    }
+
+    private fun fetchOta(url: String, limit: Int): ByteArray {
+        val parsed = java.net.URL(url)
+        if (parsed.protocol == "http" && !DEBUG_BUILD) {
+            throw IllegalStateException("OTA over http is only allowed in debug builds")
+        }
+        if (parsed.protocol != "https" && parsed.protocol != "http") {
+            throw IllegalStateException("unsupported OTA URL scheme")
+        }
+        val connection = parsed.openConnection() as java.net.HttpURLConnection
+        connection.connectTimeout = 10000
+        connection.readTimeout = 30000
+        connection.instanceFollowRedirects = false
+        try {
+            if (connection.responseCode != 200) {
+                throw IllegalStateException("OTA server answered " + connection.responseCode)
+            }
+            val out = ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    if (out.size() > limit) {
+                        throw IllegalStateException("OTA download exceeds size limit")
+                    }
+                }
+            }
+            return out.toByteArray()
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun mimeType(path: String): String {

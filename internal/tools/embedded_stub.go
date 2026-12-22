@@ -75,3 +75,14 @@ func (m *stubEmbeddedManager) SDKJar() (string, error) {
 func (m *stubEmbeddedManager) DownloadMissingTools(_ context.Context, _ []string) error {
 	return fmt.Errorf("embedded tools not available on %s", runtime.GOOS)
 }
+
+// Inspect on the stub still resolves JDK tools, which exist on every
+// platform; the embedded build tools are absent here by definition.
+func (m *stubEmbeddedManager) Inspect(name string) ToolInspection {
+	if IsJDKTool(name) || name == "javac" {
+		if path, err := ResolveJDKTool(name, m.cfg.ToolsDir); err == nil {
+			return ToolInspection{Name: name, Present: true, Path: path, Reference: path}
+		}
+	}
+	return ToolInspection{Name: name}
+}

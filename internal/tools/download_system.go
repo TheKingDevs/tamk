@@ -33,7 +33,10 @@ const (
 // Download URLs are vars so tests can point them at a loopback
 // fixture server instead of the network.
 var (
-	kotlinDownloadURL = "https://github.com/JetBrains/kotlin/releases/download/v" + kotlinVersion +
+	kotlinDownloadSHA256     = KotlinCompilerSHA256
+	bundletoolDownloadSHA256 = BundletoolSHA256
+	buildToolsDownloadSHA256 string // empty means the platform pin
+	kotlinDownloadURL        = "https://github.com/JetBrains/kotlin/releases/download/v" + kotlinVersion +
 		"/kotlin-compiler-" + kotlinVersion + ".zip"
 	bundletoolDownloadURL = "https://github.com/google/bundletool/releases/download/" + bundletoolVersion +
 		"/bundletool-all-" + bundletoolVersion + ".jar"
@@ -346,7 +349,11 @@ func (m *systemToolManager) downloadBuildTools(ctx context.Context, jarsOnly boo
 		files = buildToolsJarFiles
 	}
 	return progress.RunBytes(os.Stderr, label, func(report func(written, total int64)) error {
-		zipPath, err := m.fetchToTemp(ctx, url, report)
+		expected := buildToolsDownloadSHA256
+		if expected == "" && buildToolsDownloadURL == "" {
+			expected = buildToolsSHA256(runtime.GOOS)
+		}
+		zipPath, err := m.fetchToTempVerified(ctx, url, expected, report)
 		if err != nil {
 			return fmt.Errorf("download build tools: %w", err)
 		}
@@ -362,7 +369,7 @@ func (m *systemToolManager) downloadBuildTools(ctx context.Context, jarsOnly boo
 
 func (m *systemToolManager) downloadKotlinCompiler(ctx context.Context) error {
 	return progress.RunBytes(os.Stderr, "Downloading the code compiler", func(report func(written, total int64)) error {
-		zipPath, err := m.fetchToTemp(ctx, kotlinDownloadURL, report)
+		zipPath, err := m.fetchToTempVerified(ctx, kotlinDownloadURL, kotlinDownloadSHA256, report)
 		if err != nil {
 			return fmt.Errorf("download the code compiler: %w", err)
 		}
@@ -378,7 +385,7 @@ func (m *systemToolManager) downloadKotlinCompiler(ctx context.Context) error {
 func (m *systemToolManager) downloadBundletool(ctx context.Context) error {
 	dest := filepath.Join(m.toolsDir, "bundletool.jar")
 	return progress.RunBytes(os.Stderr, "Downloading app bundle support", func(report func(written, total int64)) error {
-		if err := download.ToFileWithProgress(ctx, bundletoolDownloadURL, dest, 256<<20, report); err != nil {
+		if err := download.ToFileVerifiedWithProgress(ctx, bundletoolDownloadURL, dest, 256<<20, bundletoolDownloadSHA256, report); err != nil {
 			return fmt.Errorf("download app bundle support: %w", err)
 		}
 		return nil
@@ -386,7 +393,7 @@ func (m *systemToolManager) downloadBundletool(ctx context.Context) error {
 }
 
 // fetchToTemp downloads url into a temp file inside the tools directory.
-func (m *systemToolManager) fetchToTemp(ctx context.Context, url string, report func(written, total int64)) (string, error) {
+func (m *systemToolManager) fetchToTempVerified(ctx context.Context, url, expectedSHA256 string, report func(written, total int64)) (string, error) {
 	if err := os.MkdirAll(m.toolsDir, 0o750); err != nil {
 		return "", err
 	}
@@ -402,7 +409,7 @@ func (m *systemToolManager) fetchToTemp(ctx context.Context, url string, report 
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	if err := download.ToFileWithProgress(ctx, url, tmpPath, 512<<20, report); err != nil {
+	if err := download.ToFileVerifiedWithProgress(ctx, url, tmpPath, 512<<20, expectedSHA256, report); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}

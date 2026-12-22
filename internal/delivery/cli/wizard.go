@@ -607,6 +607,9 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		return err
 	}
 	pwd := password
+	if pwd == "" {
+		pwd = os.Getenv("TAMK_KEYSTORE_PASSWORD")
+	}
 	if pwd == "" && (projType == entity.ProjectTypeWebApp || projType == entity.ProjectTypeUIAPK) {
 		// Stage: only the keystore password.
 		clearStage()
@@ -898,6 +901,9 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 	}
 
 	pwd := password
+	if pwd == "" {
+		pwd = os.Getenv("TAMK_KEYSTORE_PASSWORD")
+	}
 	if pwd == "" && (projType == entity.ProjectTypeWebApp || projType == entity.ProjectTypeUIAPK) {
 		pwd = "test123"
 		logger.Warn("No password given: keystore created with the well-known default password \"test123\". Create the project interactively (tamk create) to choose a strong password at the password prompt for anything you publish.")

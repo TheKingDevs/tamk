@@ -43,7 +43,7 @@ import (
 //
 // webRuntimeVersion is part of the build cache key: bumping it
 // forces a rebuild when the generated runtime changes.
-const webRuntimeVersion = "3"
+const webRuntimeVersion = "4"
 
 // browserVersion is the pinned androidx.browser release that provides
 // Custom Tabs for WebApp sign-in. It is resolved through the same
@@ -52,6 +52,7 @@ const webRuntimeVersion = "3"
 // offline exactly as before. The first WebApp build downloads it
 // once (like the first Compose build); later builds reuse the cache.
 const browserVersion = "1.10.0"
+const webBrowserCoordinate = "androidx.browser:browser:" + browserVersion
 
 // barColorLuminanceGap is how far apart (relative luminance) the
 // page theme-color and the real page background may be before the
@@ -188,8 +189,16 @@ func configFingerprint(project *entity.Project) string {
 		string(project.UIFramework),
 		strconv.Itoa(project.MinSDK),
 		strconv.Itoa(project.TargetSDK),
+		strconv.Itoa(project.VersionCode),
+		strings.Join(project.Dependencies, ","),
 	}
 	hasher := sha256.New()
+	for _, capability := range project.Capabilities {
+		fields = append(fields, "capability:"+string(capability))
+	}
+	if project.OTA != nil {
+		fields = append(fields, "ota:"+project.OTA.UpdateURL, "ota-key:"+project.OTA.PublicKey, "ota-channel:"+project.OTA.Channel, "ota-runtime:"+strconv.Itoa(project.OTA.RuntimeVersion))
+	}
 	for _, field := range fields {
 		fmt.Fprintf(hasher, "%d:%s\x00", len(field), field)
 	}
@@ -233,7 +242,14 @@ type stagedWebApp struct {
 // stageWebApp prepares scratch copies of the WebApp sources and
 // assets for one build. The project tree is only read.
 func stageWebApp(project *entity.Project, projectPath, scratch string, debug bool) (*stagedWebApp, error) {
+	return stageWebAppForProfile(project, projectPath, scratch, debug, entity.ResolvedBuildProfile{Name: "release"})
+}
+
+func stageWebAppForProfile(project *entity.Project, projectPath, scratch string, debug bool, profile entity.ResolvedBuildProfile) (*stagedWebApp, error) {
 	webURL, err := effectiveWebURL(project)
+	if err == nil && profile.APIURL != "" && project.WebMode == entity.WebContentExternal {
+		webURL = profile.APIURL
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +324,7 @@ func stageWebApp(project *entity.Project, projectPath, scratch string, debug boo
 		}
 	}
 
-	runtime := webRuntimeSource(project.PackageName, webURL, authReturnURL, project.WebMode == entity.WebContentExternal, encrypted, key)
+	runtime := webRuntimeSourceForProject(project, webURL, authReturnURL, encrypted, key, profile)
 	if err := os.WriteFile(filepath.Join(stagedKotlin, "TamkWebRuntime.kt"), []byte(runtime), 0o644); err != nil {
 		return nil, err
 	}

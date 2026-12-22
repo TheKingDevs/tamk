@@ -110,16 +110,27 @@ tamk version
 | `tamk install [porta] [-p projeto]` | Instala o APK: pagina QR na rede local (padrao), ou direto no aparelho conectado com `--adb`/`--device id-ou-serial-ou-host:porta`/`--method usb\|wifi\|emulator\|local` |
 | `tamk logs [-p projeto]` | Logs do app instalado: so linhas do app por padrao (`--all` alarga para processo + sistema), seguir em tempo real, filtro por nivel/tag, crash com stack (`--source file`, `--device id-ou-serial-ou-host:porta`, `--method usb\|wifi\|emulator\|local`; sem `--device`, usa o aparelho lembrado; ver documentation/APP_LOGS.md) |
 | `tamk device` | Aparelhos conhecidos e conexao, uma forma por acao: sem flag mostra o status, `--list` (ids e estados reais), `--connect` (fluxo guiado Wi-Fi com as duas portas, ou `--connect <endereco|id>`, `--connect --method usb|emulator`), `--remove <id>`, e os subcomandos `pair` (codigo so no prompt mascarado; `pair --from-connected` pede o codigo ao aparelho ja conectado, com adb novo, e cai no manual sem ele), `disconnect`, `use`, `methods` (matriz metodo x sistema); metodo nao suportado no sistema informa o recomendado (ver documentation/DEVICE_CONNECTION.md) |
+| `tamk doctor [--json] [-p projeto]` | Diagnostica a maquina sem alterar nada: ferramentas, versoes, caminhos, disco, memoria, aparelhos e o projeto; exit code honesto para CI |
+| `tamk build --profile staging` | Perfis de build no `tamk.config` (development/staging/production): API URL, sufixo de pacote/versao e chave proprios; `--locked` exige o `tamk.lock.json`, `--report-json` imprime o relatorio do build |
+| `tamk lock [--check]` | Escreve/verifica o `tamk.lock.json` com SHA-256 das dependencias e ferramentas |
+| `tamk lint [--strict] [--json]` | Checa o projeto como escrito (regras do tamk, nao o Android Lint) |
+| `tamk test [--json]` | Testes unitarios JVM (JUnit 5) de `src/test/kotlin` |
+| `tamk analyze <app.apk\|app.aab>` | Inspeciona o pacote: permissoes, componentes, libs nativas, tamanhos, assinatura |
+| `tamk launch [--device id] [--no-logs]` | Builda, instala, abre o app e segue os logs num comando so |
+| `tamk export` / `tamk import <gradle>` | Ponte com Gradle/Android Studio: exporta projeto padrao; importa projeto simples sem executar o Gradle |
+| `tamk ci generate [--play-internal]` | Gera workflow do GitHub Actions do projeto (Play interno e experimental, nao executado pelo tamk) |
+| `tamk ota keygen\|pack\|verify` | OTA assinado so para assets do WebApp interno |
+| `tamk template keygen\|pack\|install\|list` | Templates da comunidade assinados, sem registro central; cria com `tamk create --template autor/nome@versao --name MeuApp` |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
-| `tamk shell` | Shell interativo com os mesmos comandos e flags da CLI (create, build, dev, install, logs, device, libs, templates) mais `cd`, `pwd`, `history` e `help [topico]` (ex. `help device-use`) |
+| `tamk shell` | Shell interativo com os mesmos comandos e flags da CLI (create, build, dev, install, logs, device, libs, templates, doctor, lock, lint, test, analyze, launch, export, import, ci, ota, template) mais `cd`, `pwd`, `history` e `help [topico]` (ex. `help device-use`) |
 
 ### Flags Globais
 
 | Flag | Descricao |
 | :--- | :--- |
 | `-p, --project PASTA` | Pasta do projeto em `build`/`dev`/`install` (nome ou caminho) |
-| `--password SENHA` | Senha da keystore (prefira o prompt, que mostra um asterisco por caractere; a flag aparece no historico e na lista de processos) |
+| `--password SENHA` | Senha da keystore (prefira o prompt, que mostra um asterisco por caractere, ou a variavel `TAMK_KEYSTORE_PASSWORD` no CI; a flag aparece no historico e na lista de processos) |
 | `-V, --verbose` | Logs detalhados, com nomes e versoes das ferramentas (o log normal mostra so as etapas limpas do build) |
 
 ---

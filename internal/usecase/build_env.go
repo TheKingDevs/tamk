@@ -77,6 +77,27 @@ func (uc *BuildProjectUseCase) prepareBuildEnvironment(ctx context.Context, proj
 	} else if env.webapp {
 		roots, rootsLabel = webAppRoots(), "WebApp (Custom Tabs)"
 	}
+	// Per-project dependencies are additional pinned roots. The
+	// built-in roots stay first so an older project without the
+	// field builds exactly as before, and a declared duplicate of a
+	// built-in root is not resolved twice.
+	seenRoots := map[string]bool{}
+	for _, root := range roots {
+		seenRoots[root.String()] = true
+	}
+	for _, declared := range project.Dependencies {
+		coordinate, err := parseMavenCoordinate(declared)
+		if err != nil {
+			return nil, err
+		}
+		if !seenRoots[coordinate.String()] {
+			roots = append(roots, coordinate)
+			seenRoots[coordinate.String()] = true
+		}
+	}
+	if len(project.Dependencies) > 0 && rootsLabel == "" {
+		rootsLabel = "project"
+	}
 	if len(roots) > 0 {
 		artifacts, err := ensureArtifacts(ctx, uc.cfg, roots)
 		if err != nil {
@@ -201,12 +222,16 @@ func (env *buildEnvironment) classesJars() []string {
 // manifests as a node tree, ready for the hardening policy in
 // hardening.go. The caller serializes it into the scratch directory.
 func (env *buildEnvironment) mergedManifestTree(projectPath string) (*manifestNode, error) {
+	return env.mergedManifestTreeFor(projectPath, "")
+}
+
+func (env *buildEnvironment) mergedManifestTreeFor(projectPath, applicationPackage string) (*manifestNode, error) {
 	manifestPath := filepath.Join(projectPath, "AndroidManifest.xml")
 	appData, err := os.ReadFile(manifestPath)
 	if err != nil {
 		return nil, fmt.Errorf("read AndroidManifest.xml: %w", err)
 	}
-	merged, err := mergeManifestTree(appData, env.aarLibs)
+	merged, err := mergeManifestTreeForApplication(appData, env.aarLibs, applicationPackage)
 	if err != nil {
 		return nil, fmt.Errorf("merge library manifests: %w", err)
 	}
@@ -280,6 +305,10 @@ func dirHasFiles(dir string) bool {
 // Library resource zips and the app zip are overlays (-R) in
 // increasing priority order so app resources win conflicts.
 func (env *buildEnvironment) linkArgs(proto bool, sdkPath, manifestPath, outputPath, genDir, appResZip string, libResZips []string, assetsDirs []string, proguardOut, injectedResZip string, nonFinalIDs bool) []string {
+	return env.linkArgsForPackage(proto, sdkPath, manifestPath, outputPath, genDir, appResZip, libResZips, assetsDirs, proguardOut, injectedResZip, nonFinalIDs, "", "")
+}
+
+func (env *buildEnvironment) linkArgsForPackage(proto bool, sdkPath, manifestPath, outputPath, genDir, appResZip string, libResZips []string, assetsDirs []string, proguardOut, injectedResZip string, nonFinalIDs bool, applicationPackage, sourcePackage string) []string {
 	args := []string{"link"}
 	if proto {
 		args = append(args, "--proto-format")
@@ -290,6 +319,12 @@ func (env *buildEnvironment) linkArgs(proto bool, sdkPath, manifestPath, outputP
 		"-o", outputPath,
 		"--java", genDir,
 	)
+	if applicationPackage != "" && sourcePackage != "" && applicationPackage != sourcePackage {
+		// The manifest keeps the source package, so R.java and
+		// relative component names stay in the source package;
+		// only the installed application id changes.
+		args = append(args, "--rename-manifest-package", applicationPackage)
+	}
 	if nonFinalIDs {
 		// Non-final R IDs: with final constants the compiler inlines
 		// resource IDs as literals and the R8 resource shrinker cannot

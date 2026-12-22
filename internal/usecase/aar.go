@@ -417,6 +417,10 @@ func mergeManifests(appData []byte, libs []*aarLibrary) ([]byte, error) {
 }
 
 func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error) {
+	return mergeManifestTreeForApplication(appData, libs, "")
+}
+
+func mergeManifestTreeForApplication(appData []byte, libs []*aarLibrary, applicationPackage string) (*manifestNode, error) {
 	app, err := parseManifest(appData)
 	if err != nil {
 		return nil, err
@@ -425,6 +429,10 @@ func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error
 	if appPackage == "" {
 		return nil, fmt.Errorf("app AndroidManifest.xml has no package attribute")
 	}
+	if applicationPackage == "" {
+		applicationPackage = appPackage
+	}
+	expandApplicationPlaceholders(app, appPackage, applicationPackage)
 
 	// Collect app-side removals first.
 	removed := map[string]bool{}

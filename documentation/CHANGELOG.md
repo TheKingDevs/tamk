@@ -8,6 +8,44 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **Doctor, profiles, lockfile, quality commands, Gradle bridge,
+  launch, generated CI, OTA and community templates**:
+  `tamk doctor [--json]` measures the machine (tools, versions,
+  paths, disk, memory, devices, project) without changing it and
+  exits non-zero on failure. Build profiles in `tamk.config`
+  (development/staging/production written into new projects, plus
+  built-in debug/release) carry API URL, package/version suffix,
+  target and their own signing key; `version_code` and per-project
+  `dependencies` are recorded in the config. Every build writes
+  `tamk.lock.json` (SHA-256 pins for tool archives and resolved
+  dependencies; changed bytes under the same coordinate are
+  refused) and `.tamk/build-report.json` (real duration, cache
+  state, artifact sizes and delta); `tamk lock [--check]` and
+  `tamk build --locked` gate CI on it. Tool downloads are verified
+  against SHA-256 pins measured from the official archives,
+  including the Windows tool set. `tamk lint` (tamk's own rules,
+  not Android Lint), `tamk test` (JUnit 5 JVM tests) and
+  `tamk analyze` (APK/AAB permissions, components, native libs,
+  sizes, signature) check the generated app. `tamk launch` builds,
+  installs, opens the app and follows logs in one command.
+  `tamk export` writes a standard Gradle project and
+  `tamk import` reads a simple one without executing it, refusing
+  unsupported constructs by name. WebApp native capabilities
+  (share, clipboard, vibrate, device info, secure storage) are
+  denied by default and generated only when declared in
+  `tamk.config`. `tamk ota` publishes signed updates for internal
+  WebApp assets only, with sequence/channel/runtime checks and
+  rollback by forward publish. `tamk template` installs signed
+  community templates with a pinned author fingerprint (no central
+  registry). `tamk ci generate` writes a GitHub Actions workflow
+  for the project; the optional Play internal job is experimental
+  and has not been executed against Google Play. The keystore
+  password is read from `TAMK_KEYSTORE_PASSWORD` (the CI path)
+  before the prompt. See
+  documentation/DOCTOR_PROFILES_QUALITY.md.
+
+### Added
+
 - **`tamk device`**: connect the phone or emulator tamk installs
   to and logs from, by the method that fits the system it runs on:
   USB and emulator on Linux/macOS/Windows, Wi-Fi with
