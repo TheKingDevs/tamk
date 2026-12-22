@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -54,6 +55,9 @@ func TestRenderMissingToolsBlock(t *testing.T) {
 // Declining the offer installs and downloads nothing, and the error
 // is the short guidance block.
 func TestEnsureToolsResolvedDeclined(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Termux pkg offer: the fake pkg is a POSIX shell script and Windows has no Termux/pkg")
+	}
 	f := newTermuxFixture(t, "exit 0")
 	answerWizard(t, "n\n", true)
 	downloaded := false
@@ -81,6 +85,9 @@ func TestEnsureToolsResolvedDeclined(t *testing.T) {
 // aapt for zipalign, never a "zipalign" package) and downloads only
 // the jars.
 func TestEnsureToolsResolvedAccepted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Termux pkg offer: the fake pkg is a POSIX shell script and Windows has no Termux/pkg")
+	}
 	install := "/bin/mkdir -p \"$PREFIX/bin\" && " +
 		"printf '#!/bin/sh\\n' > \"$PREFIX/bin/aapt2\" && " +
 		"printf '#!/bin/sh\\n' > \"$PREFIX/bin/zipalign\" && " +

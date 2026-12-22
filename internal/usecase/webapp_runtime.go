@@ -43,7 +43,7 @@ import (
 //
 // webRuntimeVersion is part of the build cache key: bumping it
 // forces a rebuild when the generated runtime changes.
-const webRuntimeVersion = "4"
+const webRuntimeVersion = "7"
 
 // browserVersion is the pinned androidx.browser release that provides
 // Custom Tabs for WebApp sign-in. It is resolved through the same

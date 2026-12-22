@@ -77,6 +77,17 @@ func syncManifestConfigForProfile(root *manifestNode, project *entity.Project, p
 		versionCode = 1
 	}
 	root.setAttr("android:versionCode", strconv.Itoa(versionCode))
+	// Debug OTA against a local http server (emulator host) needs
+	// cleartext; release runtime refuses http OTA regardless, and
+	// hardening forces cleartext off there.
+	if profile.Debug && project.OTA != nil && strings.HasPrefix(project.OTA.UpdateURL, "http://") {
+		if app := root.child("application"); app != nil {
+			app.setAttr("android:usesCleartextTraffic", "true")
+			// A network security config overrides the cleartext
+			// flag; the template one forbids cleartext outright.
+			removeAttr(app, "android:networkSecurityConfig")
+		}
+	}
 	if project.HasCapability(entity.CapabilityVibrate) {
 		found := false
 		for _, child := range root.Children {

@@ -850,7 +850,7 @@ __NATIVE_METHODS__
                     webView.post { webView.reload() }
                 }
             } catch (e: Exception) {
-                TamkLog.w("ota", "update check failed; keeping current assets")
+                TamkLog.w("ota", "update check failed (" + e.javaClass.simpleName + ": " + (e.message ?: "no detail") + "); keeping current assets")
             }
         }.start()
     }

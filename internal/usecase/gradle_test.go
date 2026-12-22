@@ -3,6 +3,7 @@ package usecase
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -67,8 +68,12 @@ func TestGradleExportWritesProject(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(out, "gradle", "wrapper", "gradle-wrapper.jar")); err != nil || info.Size() == 0 {
 		t.Errorf("gradle-wrapper.jar missing or empty: %v", err)
 	}
-	if info, err := os.Stat(filepath.Join(out, "gradlew")); err != nil || info.Mode().Perm()&0o100 == 0 {
-		t.Errorf("gradlew missing or not executable: %v", err)
+	if info, err := os.Stat(filepath.Join(out, "gradlew")); err != nil {
+		t.Errorf("gradlew missing: %v", err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm()&0o100 == 0 {
+		// Windows has no executable bit; gradlew.bat, asserted
+		// below, is the launcher there.
+		t.Errorf("gradlew not executable")
 	}
 	if _, err := os.Stat(filepath.Join(out, "gradlew.bat")); err != nil {
 		t.Errorf("gradlew.bat missing: %v", err)

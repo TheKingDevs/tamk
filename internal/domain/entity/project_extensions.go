@@ -162,8 +162,15 @@ func (p ResolvedBuildProfile) Validate() error {
 		return fmt.Errorf("profile %q has an invalid target %q: use apk, aab or apk,aab", p.Name, p.Target)
 	}
 	if p.Keystore != "" {
+		// Reject absolute paths in either spelling on every OS: a
+		// config cloned from Linux must not smuggle /etc/... past a
+		// Windows build, nor C:\\... past a Linux one.
+		slash := strings.ReplaceAll(p.Keystore, "\\", "/")
 		clean := filepath.Clean(p.Keystore)
-		if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		if filepath.IsAbs(clean) || strings.HasPrefix(slash, "/") ||
+			(len(slash) > 2 && slash[1] == ':' && slash[2] == '/') ||
+			clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) ||
+			strings.HasPrefix(slash, "../") {
 			return fmt.Errorf("profile %q keystore must be a path inside the project, such as \"secret/staging.keystore\"", p.Name)
 		}
 	}

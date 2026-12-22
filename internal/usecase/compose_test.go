@@ -82,8 +82,15 @@ func TestComposeCompilerPluginJar(t *testing.T) {
 	if err := os.Symlink(realKotlinc, link); err != nil {
 		t.Fatal(err)
 	}
-	if got := composeCompilerPluginJar(link); got != optPlugin {
-		t.Errorf("composeCompilerPluginJar(symlink) = %q, want %q", got, optPlugin)
+	// Compare canonical paths: Windows temp dirs use 8.3 short
+	// names (RUNNER~1) while resolving the symlink returns the long
+	// form (runneradmin), so the raw strings differ for one file.
+	wantPlugin := optPlugin
+	if resolved, err := filepath.EvalSymlinks(optPlugin); err == nil {
+		wantPlugin = resolved
+	}
+	if got := composeCompilerPluginJar(link); got != wantPlugin {
+		t.Errorf("composeCompilerPluginJar(symlink) = %q, want %q", got, wantPlugin)
 	}
 
 	empty := t.TempDir()

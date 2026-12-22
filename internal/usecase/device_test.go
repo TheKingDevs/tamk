@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -364,7 +365,9 @@ func TestConnectWiFiRetriesThenSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no Unix mode bits (it reports 0666); the 0600
+	// restriction is a Unix/Termux guarantee.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("devices.json perms = %v, want 0600", info.Mode().Perm())
 	}
 	if dev.ID != "1" || !dev.Known {

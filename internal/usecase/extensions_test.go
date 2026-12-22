@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -179,7 +180,9 @@ func TestOTAKeygenPackVerifyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no Unix mode bits (it reports 0666); the 0600
+	// restriction is a Unix/Termux guarantee.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("OTA private key mode = %o, want 600", info.Mode().Perm())
 	}
 	before := readExtFile(t, keyPath)
@@ -449,7 +452,9 @@ func TestTemplateKeygenAndPack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no Unix mode bits (it reports 0666); the 0600
+	// restriction is a Unix/Termux guarantee.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("template key mode = %o, want 600", info.Mode().Perm())
 	}
 	if _, err := TemplateKeygen(keyPath); err == nil {
