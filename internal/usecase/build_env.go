@@ -218,13 +218,10 @@ func (env *buildEnvironment) classesJars() []string {
 	return jars
 }
 
-// mergedManifestTree returns the app manifest merged with library
-// manifests as a node tree, ready for the hardening policy in
-// hardening.go. The caller serializes it into the scratch directory.
-func (env *buildEnvironment) mergedManifestTree(projectPath string) (*manifestNode, error) {
-	return env.mergedManifestTreeFor(projectPath, "")
-}
-
+// mergedManifestTreeFor returns the app manifest merged with
+// library manifests as a node tree for the given application
+// package, ready for the hardening policy in hardening.go. The
+// caller serializes it into the scratch directory.
 func (env *buildEnvironment) mergedManifestTreeFor(projectPath, applicationPackage string) (*manifestNode, error) {
 	manifestPath := filepath.Join(projectPath, "AndroidManifest.xml")
 	appData, err := os.ReadFile(manifestPath)

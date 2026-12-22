@@ -108,18 +108,18 @@ func lintManifest(data []byte, project *entity.Project, add func(code, severity,
 	if pkg := root.attr("package"); pkg != "" && pkg != project.PackageName {
 		add("package-mismatch", "error", "AndroidManifest.xml", fmt.Sprintf("manifest package %s does not match tamk.config package %s", pkg, project.PackageName), "rename both together, including Kotlin source directories")
 	}
-	app := root.child("application")
+	app := root.child(componentApplication)
 	if app == nil {
 		add("application-missing", "error", "AndroidManifest.xml", "the manifest declares no application element", "restore the application element from the template")
 		return
 	}
-	if app.attr("android:debuggable") == "true" {
+	if app.attr("android:debuggable") == attrTrue {
 		add("debuggable", "warning", "AndroidManifest.xml", "android:debuggable is true; distribution builds force it off, debug builds keep it", "remove the attribute and use --debug for debuggable builds")
 	}
-	if app.attr("android:allowBackup") == "true" {
+	if app.attr("android:allowBackup") == attrTrue {
 		add("allow-backup", "warning", "AndroidManifest.xml", "android:allowBackup is true; app data can be extracted through backup", "set it to false unless backup is a deliberate feature")
 	}
-	if app.attr("android:usesCleartextTraffic") == "true" {
+	if app.attr("android:usesCleartextTraffic") == attrTrue {
 		add("cleartext", "warning", "AndroidManifest.xml", "cleartext traffic is enabled for the whole app", "prefer https, or scope the exception in a network security config")
 	}
 	for _, child := range root.Children {
@@ -133,11 +133,11 @@ func lintManifest(data []byte, project *entity.Project, add func(code, severity,
 	}
 	for _, child := range app.Children {
 		switch child.Name {
-		case "activity", "activity-alias", "service", "receiver":
+		case componentActivity, componentActivityAlias, componentService, componentReceiver:
 			if child.child("intent-filter") != nil && child.attr("android:exported") == "" {
 				add("exported-missing", "error", "AndroidManifest.xml", child.Name+" "+child.attr("android:name")+" has an intent-filter but no android:exported", "declare android:exported explicitly")
 			}
-			if child.attr("android:exported") == "true" && child.child("intent-filter") == nil && child.Name != "activity" {
+			if child.attr("android:exported") == attrTrue && child.child("intent-filter") == nil && child.Name != componentActivity {
 				add("exported-no-filter", "warning", "AndroidManifest.xml", child.Name+" "+child.attr("android:name")+" is exported without an intent-filter", "export only components other apps must reach")
 			}
 		}
@@ -147,10 +147,10 @@ func lintManifest(data []byte, project *entity.Project, add func(code, severity,
 func lintXMLFiles(projectPath string, add func(code, severity, file, message, help string)) {
 	resDir := filepath.Join(projectPath, "res")
 	_ = filepath.Walk(resDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".xml") {
+		if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !strings.HasSuffix(path, ".xml") {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- walking the project's own res directory
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- walking the project's own res directory; symlinks are skipped earlier in this walk
 		if err != nil {
 			return nil
 		}
@@ -559,9 +559,9 @@ func parseStartElement(chunk []byte, headerSize int, pool []string, report *Anal
 				value = strconv.Itoa(int(int32(dataValue))) // #nosec G115 -- manifest ints are signed 32-bit
 			case 0x12: // boolean
 				if dataValue != 0 {
-					value = "true"
+					value = attrTrue
 				} else {
-					value = "false"
+					value = attrFalse
 				}
 			}
 		}
@@ -579,12 +579,12 @@ func parseStartElement(chunk []byte, headerSize int, pool []string, report *Anal
 		if permission := attrs["name"]; permission != "" {
 			report.Permissions = append(report.Permissions, permission)
 		}
-	case "application":
+	case componentApplication:
 		if value, ok := attrs["debuggable"]; ok {
-			debuggable := value == "true"
+			debuggable := value == attrTrue
 			report.Debuggable = &debuggable
 		}
-	case "activity", "activity-alias", "service", "receiver", "provider":
+	case componentActivity, componentActivityAlias, componentService, componentReceiver, componentProvider:
 		report.Components[name]++
 	}
 }
@@ -755,10 +755,10 @@ func writeStubRSource(scratch, packageName string, sourceRoots []string) (string
 	found := map[string]map[string]bool{}
 	for _, root := range sourceRoots {
 		_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() || !strings.HasSuffix(path, ".kt") {
+			if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !strings.HasSuffix(path, ".kt") {
 				return nil
 			}
-			data, err := os.ReadFile(path) // #nosec G304 -- project sources
+			data, err := os.ReadFile(path) // #nosec G304,G122 -- project sources; symlinks are skipped earlier in this walk
 			if err != nil {
 				return nil
 			}

@@ -327,7 +327,7 @@ func TestGradleAnalyzeImportTypeDetection(t *testing.T) {
 		t.Errorf("compose project framework = %q", report.Project.UIFramework)
 	}
 
-	webBuild := strings.Replace(extGradleAppBuild, "com.acme.myapp", "com.acme.myweb", -1)
+	webBuild := strings.ReplaceAll(extGradleAppBuild, "com.acme.myapp", "com.acme.myweb")
 	webDir := writeGradleProject(t, extGradleSettings, webBuild)
 	writeExtFile(t, webDir, "app/src/main/assets/index.html", "<html/>\n")
 	writeExtFile(t, webDir, "app/src/main/AndroidManifest.xml",

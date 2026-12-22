@@ -42,7 +42,7 @@ func expandApplicationPlaceholders(root *manifestNode, sourcePackage, applicatio
 			value := strings.ReplaceAll(node.Attrs[i].Value, "${applicationId}", applicationPackage)
 			if applicationPackage != sourcePackage {
 				switch {
-				case node.Name == "provider" && node.Attrs[i].Name == "android:authorities":
+				case node.Name == componentProvider && node.Attrs[i].Name == "android:authorities":
 					authorities := strings.Split(value, ";")
 					for j, authority := range authorities {
 						if authority == sourcePackage || strings.HasPrefix(authority, sourcePackage+".") {
@@ -81,8 +81,8 @@ func syncManifestConfigForProfile(root *manifestNode, project *entity.Project, p
 	// cleartext; release runtime refuses http OTA regardless, and
 	// hardening forces cleartext off there.
 	if profile.Debug && project.OTA != nil && strings.HasPrefix(project.OTA.UpdateURL, "http://") {
-		if app := root.child("application"); app != nil {
-			app.setAttr("android:usesCleartextTraffic", "true")
+		if app := root.child(componentApplication); app != nil {
+			app.setAttr("android:usesCleartextTraffic", attrTrue)
 			// A network security config overrides the cleartext
 			// flag; the template one forbids cleartext outright.
 			removeAttr(app, "android:networkSecurityConfig")

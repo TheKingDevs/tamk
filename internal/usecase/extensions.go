@@ -355,7 +355,7 @@ func OTAPack(projectPath, outDir string, sequence int64, bundleVersion string) (
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		data, err := os.ReadFile(path) // #nosec G304 -- walking the project's own assets
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- walking the project's own assets; symlinks are refused earlier in this walk
 		if err != nil {
 			return err
 		}
@@ -599,7 +599,7 @@ func TemplatePack(dir, keyPath, outPath string) (string, error) {
 		if err := validateCommunityDest(rel); err != nil {
 			return err
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- walking the template directory
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- walking the template directory; symlinks are refused earlier in this walk
 		if err != nil {
 			return err
 		}
@@ -628,8 +628,12 @@ func TemplatePack(dir, keyPath, outPath string) (string, error) {
 		return "", err
 	}
 	signature := ed25519.Sign(key, finalManifest)
+	publicKey, ok := key.Public().(ed25519.PublicKey)
+	if !ok {
+		return "", fmt.Errorf("template signing key has no Ed25519 public key")
+	}
 	sigJSON, err := json.MarshalIndent(communitySignature{
-		PublicKey: base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)),
+		PublicKey: base64.StdEncoding.EncodeToString(publicKey),
 		Signature: base64.StdEncoding.EncodeToString(signature),
 	}, "", "  ")
 	if err != nil {
