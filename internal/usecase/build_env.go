@@ -480,6 +480,22 @@ func withJDKEnv(cmd *exec.Cmd, toolsDir string) *exec.Cmd {
 	return cmd
 }
 
+// kotlincArgv turns the resolved compiler into argv. On Windows the
+// launcher is kotlinc.bat, and cmd.exe mangles arguments carrying
+// the classpath separator, so the compiler runs through java and
+// its own jar instead — same compiler, no shell in between.
+func kotlincArgv(kotlincPath, toolsDir string) []string {
+	if !strings.HasSuffix(strings.ToLower(kotlincPath), ".bat") {
+		return []string{kotlincPath}
+	}
+	jar := filepath.Join(filepath.Dir(filepath.Dir(kotlincPath)), "lib", "kotlin-compiler.jar")
+	java, err := tools.ResolveJava(toolsDir)
+	if err != nil || !fileExists(jar) {
+		return []string{kotlincPath}
+	}
+	return []string{java, javaHeapArg(), "-cp", jar, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler"}
+}
+
 // findJavac locates javac (needed to compile generated R.java files;
 // kotlinc reads Java sources for symbols but emits no bytecode for
 // them, so library R classes would be missing from the DEX). It goes

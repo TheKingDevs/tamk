@@ -1615,7 +1615,8 @@ func (uc *BuildProjectUseCase) compileAndDex(
 			"-Xassertions=always-disable",
 		)
 	}
-	kotlinCmd := withJDKEnv(exec.CommandContext(ctx, tools.kotlinc, kotlinArgs...), uc.cfg.ToolsDir)
+	kotlinArgv := kotlincArgv(tools.kotlinc, uc.cfg.ToolsDir)
+	kotlinCmd := withJDKEnv(exec.CommandContext(ctx, kotlinArgv[0], append(kotlinArgv[1:], kotlinArgs...)...), uc.cfg.ToolsDir)
 	if out, err := uc.executeWithLoading("Compiling code", kotlinCmd); err != nil {
 		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", stageCause(out, err)))
 		return stageFailure(entity.BuildPhaseKotlinCompile, out, err)

@@ -700,7 +700,8 @@ func RunProjectTests(ctx context.Context, cfg *config.Config, manager tools.Tool
 	compileArgs := append(append([]string(nil), sources...),
 		"-cp", strings.Join(classpathParts, string(os.PathListSeparator)),
 		"-d", classes)
-	compileCmd := exec.CommandContext(ctx, kotlinc, compileArgs...) // #nosec G204 -- resolved compiler, fixed argv
+	compileArgv := kotlincArgv(kotlinc, cfg.ToolsDir)
+	compileCmd := exec.CommandContext(ctx, compileArgv[0], append(compileArgv[1:], compileArgs...)...) // #nosec G204 -- resolved compiler, fixed argv
 	if out, err := compileCmd.CombinedOutput(); err != nil {
 		result.Output = strings.TrimSpace(string(out))
 		return result, fmt.Errorf("tests did not compile:\n%s", tailLines(result.Output, 30))

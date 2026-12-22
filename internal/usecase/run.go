@@ -89,7 +89,8 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		if sdkPath != "" {
 			compileArgs = append(compileArgs, "-cp", sdkPath)
 		}
-		compileCmd = withJDKEnv(exec.CommandContext(ctx, kotlincPath, compileArgs...), uc.tools.ToolsDir())
+		runArgv := kotlincArgv(kotlincPath, uc.tools.ToolsDir())
+		compileCmd = withJDKEnv(exec.CommandContext(ctx, runArgv[0], append(runArgv[1:], compileArgs...)...), uc.tools.ToolsDir())
 	}
 	output, err := compileCmd.CombinedOutput()
 	if err != nil {
