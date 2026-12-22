@@ -39,6 +39,10 @@ func TestVersions() {
             CompareCase{a: "21.0.13", b: "21", want: 1, ok: true},
             CompareCase{a: "1.8.0", b: "21", want: -1, ok: true},
             CompareCase{a: "35.0.1", b: "35.0.0", want: 1, ok: true},
+            // Numeric per component, never lexicographic: as
+            // text "35.0.2" sorts after "35.0.10", but 10 > 2.
+            CompareCase{a: "35.0.10", b: "35.0.2", want: 1, ok: true},
+            CompareCase{a: "35.0.2", b: "35.0.10", want: -1, ok: true},
             CompareCase{a: "unknown", b: "2.5.0", want: 0, ok: false},
             CompareCase{a: "", b: "2.5.0", want: 0, ok: false},
             CompareCase{a: "2.5.0", b: "unknown", want: 0, ok: false},
