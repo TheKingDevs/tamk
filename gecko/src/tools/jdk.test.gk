@@ -185,6 +185,26 @@ func TestJDKResolver() {
           jdkExpect(err).toBeNull()
           jdkExpect(got).toBe(kt21)
         })
+      // JVM directory names order by numeric version, never as
+      // text: lexicographic order puts java-9 ahead of java-17
+      // and 21.0.2 ahead of 21.0.10, so the older JDK would
+      // shadow the newer one whenever the pinned java-21
+      // directory is absent.
+      jdkIt("orders JVM directories by numeric version", () => {
+          var prefix = "/data/data/com.termux/files/usr"
+          var kt9 = jdkTestFilepath.Join(prefix, "lib", "jvm", "java-9-openjdk", "bin", "keytool")
+          var kt17 = jdkTestFilepath.Join(prefix, "lib", "jvm", "java-17-openjdk", "bin", "keytool")
+          var byMajor = fakeResolver("android", true, prefix, "", null, null, kt9, kt17)
+          var got, err = byMajor.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(kt17)
+          var ktPatch2 = jdkTestFilepath.Join(prefix, "lib", "jvm", "java-21.0.2-openjdk", "bin", "keytool")
+          var ktPatch10 = jdkTestFilepath.Join(prefix, "lib", "jvm", "java-21.0.10-openjdk", "bin", "keytool")
+          var byPatch = fakeResolver("android", true, prefix, "", null, null, ktPatch2, ktPatch10)
+          got, err = byPatch.resolve("keytool")
+          jdkExpect(err).toBeNull()
+          jdkExpect(got).toBe(ktPatch10)
+        })
       jdkIt("names the exact install command per platform", () => {
           var cases = []GuidanceCase{
             GuidanceCase{goos: "android", termux: true, want: "pkg install -y openjdk-21"},
