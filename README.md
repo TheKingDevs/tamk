@@ -1,6 +1,6 @@
 # T.A.M.K — Termux APK Manager Kit
 
-> ## Beta experimental v2.0.0-beta (Gecko) — para testar
+> ## Beta experimental v2.0.0-beta.1 (Gecko) — para testar
 >
 > **Esta branch (`beta`) é a versão experimental do tamk migrada
 > para a linguagem Gecko, publicada como prerelease. Ela não é a
@@ -11,7 +11,7 @@
 > (ex.: `tamk-beta`).
 >
 > **Baixar pronto (recomendado):**
-> [prerelease v2.0.0-beta](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta)
+> [prerelease v2.0.0-beta.1](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.1)
 > — binários `tamk-linux-amd64`, `tamk-linux-arm64`,
 > `tamk-android-arm64` (Termux), `tamk-darwin-arm64` e
 > `tamk-windows-amd64.exe`, autossuficientes (templates e catálogo
@@ -52,7 +52,7 @@
 > `tamk update` da beta enxerga prereleases (a versão
 > estável nunca enxerga) e nunca oferece downgrade nem reinstalação.
 >
-> **O que funciona (provado):** 512 testes da suíte Gecko; no
+> **O que funciona (provado):** 611 testes da suíte Gecko; no
 > Termux de um aparelho Android real, varredura exaustiva de todos
 > os comandos e subcomandos, criação de projeto de cada família de
 > template e builds release assinados dos templates `simple`,
@@ -69,19 +69,14 @@
 > - **Windows e macOS:** binários cross-compilados, ainda não
 >   executados em Windows/macOS reais. Linux e Android/Termux são
 >   provados em sistemas reais.
-> - **Install e logs contra aparelho conectado** ainda precisam de
->   uma rodada com aparelho conectado; os caminhos de erro com
->   aparelho desconectado estão provados.
-> - **`tamk update` de ponta a ponta** contra uma beta mais nova só
->   poderá ser provado quando existir a próxima prerelease; a
->   seleção (prerelease só para build prerelease, sem downgrade)
->   está testada.
->
-> **Resíduo nomeado:** os comandos novos acima estão no código
-> desta branch experimental, espelhados da linha oficial; o
-> binário da prerelease v2.0.0-beta já publicada ainda não os
-> traz. Eles só chegam a um binário baixável numa próxima
-> prerelease, com aprovação explícita.
+> - **Play internal** é só workflow gerado, nunca executado contra
+>   a Play; **NDK/C/C++** e **câmera/arquivos/biometria** no
+>   WebApp ficaram fora; o build real do projeto Gradle exportado
+>   e macOS/Docker ainda não têm prova em sistema real.
+> - **`tamk update`** enxerga prereleases só em build prerelease e
+>   nunca oferece downgrade nem reinstalação; a seleção está
+>   testada e esta prerelease é o caminho de atualização da
+>   v2.0.0-beta.
 >
 > Detalhes, comparativo Go × Gecko medido por fatia e limites:
 > [documentation/GECKO_MIGRATION.md](documentation/GECKO_MIGRATION.md)

@@ -10,8 +10,8 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 - **Doctor, profiles, lockfile, quality commands, Gradle bridge,
   launch, generated CI, OTA and community templates** (mirrored
-  into the experimental Gecko line; not in the published
-  v2.0.0-beta prerelease binary yet): `tamk doctor [--json]`
+  into the experimental Gecko line and published in the
+  v2.0.0-beta.1 prerelease): `tamk doctor [--json]`
   measures the machine (tools, versions, paths, disk, memory,
   devices, project) without changing it and exits non-zero on
   failure. Build profiles in `tamk.config`

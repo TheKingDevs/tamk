@@ -1,10 +1,10 @@
-# tamk 2.0.0-beta — experimental Gecko migration
+# tamk 2.0.0-beta.1 — experimental Gecko migration
 
 > **Experimental. Not the official tamk release.**
 >
 > This directory is the whole tamk program migrated from Go to
 > the Gecko language, published as the experimental prerelease
-> [v2.0.0-beta](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta).
+> [v2.0.0-beta.1](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.1).
 > The official, supported version of tamk remains the Go
 > implementation on the `main` branch until the migration is
 > proven safe. Nothing built from here is a stable or official
@@ -18,7 +18,7 @@
 - `main` — official release line, in Go. Untouched by the migration.
 - `test` — where migration slices are attempted and proven.
 - `beta` — only slices that passed on `test` land here, as the base
-  of `tamk-2.0.0-beta`. Still experimental, still not official.
+  of `tamk-2.0.0-beta.1`. Still experimental, still not official.
 
 ## What is migrated
 
@@ -133,18 +133,22 @@
   version and completions for bash/zsh/fish/powershell, with the
   experimental notice on every version surface.
 
-The migration is complete (11 of 11 slices, 512 tests passing)
+The migration is complete (11 of 11 slices, 611 tests passing)
 and was proven on a real Android phone under Termux: an
 exhaustive sweep of every command and subcommand, project
 creation from every template family, and signed release builds
-for the simple, counter (Compose) and webLab templates. Known
-limits: Windows and macOS binaries are cross-built, not yet run
-on real Windows/macOS; install and log sessions still need a
-connected-device run; end-to-end self-update of this beta line
-can only be proven when the next prerelease exists.
+for the simple, counter (Compose) and webLab templates. This
+prerelease adds doctor, lockfile/checksums, build profiles and
+reports, Gradle export/import, lint/analyze/test, launch,
+WebApp capabilities, signed templates, generated CI and signed
+OTA for internal WebApp assets. Known limits: Windows and
+macOS beta binaries are cross-built, not yet run on real
+Windows/macOS; Play internal is a generated workflow never run
+against Google Play; NDK/C/C++ and WebApp camera/files/
+biometrics are not included.
 
 Ready-made binaries (no toolchain needed) are on the
-[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta);
+[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.1);
 verify downloads against its `SHA256SUMS.txt`.
 
 ## Building

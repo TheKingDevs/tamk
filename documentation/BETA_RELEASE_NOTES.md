@@ -18,12 +18,19 @@ the binary says `(experimental)`.
   verified), dev preview, install QR page, device
   list/pair/disconnect/use, libs, setup, run, shell, update
   check, completions for bash/zsh/fish/powershell.
+- New in this prerelease: `doctor` (human and `--json`),
+  pinned tool checksums, `tamk.lock.json` with
+  `build --locked`/`--report-json`, build profiles, Gradle
+  `export`/`import` for simple projects, `lint`, `analyze`,
+  `test`, `launch` without Shizuku, deny-by-default WebApp
+  capabilities, signed community templates, generated CI and
+  signed OTA for internal WebApp assets only.
 - On a real Android phone under Termux: an exhaustive sweep
   of every command and subcommand, project creation from
   every template family, and signed release builds for the
   simple, counter (Compose) and webLab templates, with clean
   logs and the keystore password shown only as asterisks.
-- The test suite: over 500 cases covering the migrated
+- The test suite: 611 cases covering the migrated
   packages, including version parsing/ordering and update
   selection.
 
@@ -32,19 +39,19 @@ the binary says `(experimental)`.
 - **Concurrency is proven behaviorally, not race-checked.**
   The Gecko toolchain has no race-detector equivalent yet.
   The owner accepted this risk explicitly on 2026-12-21 for
-  this prerelease; the official Go release remains the
-  race-checked line.
+  the experimental prerelease line; the official Go
+  release remains the race-checked line.
 - **Windows and macOS binaries are cross-built, not yet run
   on real Windows/macOS systems.** Linux and Android/Termux
   are proven on real systems.
-- **Install and log sessions against a connected device**
-  still need a connected-device run; the disconnected-device
-  error paths are proven.
-- **`tamk update` against a newer real release** is proven
-  for reachability and selection logic, but there is no newer
-  beta release to install yet, so the end-to-end self-update
-  of this beta line is unproven until the next prerelease.
-  A beta build sees prereleases; a stable build never does.
+- **Play internal** is a generated workflow only, never run
+  against Google Play. **NDK/C/C++** templates and WebApp
+  camera/files/biometrics are not included. A real Gradle
+  build of an exported project, macOS and Docker still lack
+  proof on real systems.
+- **`tamk update`** sees prereleases only from a prerelease
+  build and never offers a downgrade or reinstall; this
+  prerelease is the update path from v2.0.0-beta.
 
 ## Downloads
 
