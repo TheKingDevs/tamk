@@ -64,6 +64,7 @@ func (m *embeddedToolManager) Setup() error {
 	// duplicate platform jar setup used to download; migrating
 	// it away is part of setup, not a reason to re-provision.
 	migrateLegacyAndroidJar(m.cfg, m.toolsDir)
+	m.repairNestedKotlinc()
 	if m.IsSetup() {
 		if userSDKJarExists(m.cfg, m.toolsDir) {
 			return nil
@@ -256,7 +257,31 @@ func (m *embeddedToolManager) downloadBundletool() error {
 
 func (m *embeddedToolManager) IsSetup() bool {
 	ver := readVersion(m.toolsDir)
-	return ver == config.DisplayVersion()
+	if ver != config.DisplayVersion() {
+		return false
+	}
+	// The version marker alone once claimed readiness while the
+	// compiler sat nested one folder too deep and never resolved.
+	_, err := os.Stat(filepath.Join(m.toolsDir, toolKotlinc, "bin", "kotlinc.bat"))
+	return err == nil
+}
+
+// repairNestedKotlinc moves a compiler extracted as
+// kotlinc/kotlinc/bin/... (zip root kept) to kotlinc/bin/... .
+func (m *embeddedToolManager) repairNestedKotlinc() {
+	nested := filepath.Join(m.toolsDir, toolKotlinc, toolKotlinc)
+	if _, err := os.Stat(filepath.Join(nested, "bin", "kotlinc.bat")); err != nil {
+		return
+	}
+	target := filepath.Join(m.toolsDir, toolKotlinc)
+	entries, err := os.ReadDir(nested)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		_ = os.Rename(filepath.Join(nested, entry.Name()), filepath.Join(target, entry.Name()))
+	}
+	_ = os.Remove(nested)
 }
 
 func (m *embeddedToolManager) ToolsDir() string {
@@ -265,7 +290,7 @@ func (m *embeddedToolManager) ToolsDir() string {
 
 func (m *embeddedToolManager) extractZip(data []byte, targetDir string) error {
 	dir := filepath.Join(m.toolsDir, targetDir)
-	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+	if info, err := os.Stat(filepath.Join(dir, "bin", "kotlinc.bat")); err == nil && !info.IsDir() {
 		return nil
 	}
 
@@ -277,7 +302,11 @@ func (m *embeddedToolManager) extractZip(data []byte, targetDir string) error {
 	cleanDir := filepath.Clean(dir)
 	var total int64
 	for _, f := range zipReader.File {
-		fpath := filepath.Join(dir, f.Name)
+		// The compiler zip carries its own root folder
+		// (kotlinc/bin/...); strip it so the layout is
+		// <tools>/kotlinc/bin/..., where resolvers look.
+		name := strings.TrimPrefix(f.Name, targetDir+"/")
+		fpath := filepath.Join(dir, name)
 		// Zip-slip guard: entries must stay inside the target directory,
 		// and symlinks/special files are never materialized.
 		if fpath != cleanDir && !strings.HasPrefix(fpath, cleanDir+string(os.PathSeparator)) {
