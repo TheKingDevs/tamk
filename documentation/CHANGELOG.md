@@ -71,6 +71,17 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **JDK directory order is numeric, not lexicographic**: when
+  several JVMs sit side by side (`$PREFIX/lib/jvm` on Termux,
+  `/usr/lib/jvm`, the macOS JVM root) and the pinned
+  `java-21-openjdk` is absent, the resolver now tries the newest
+  version first by numeric component. As text, `java-9-openjdk`
+  sorted ahead of `java-17-openjdk` and `21.0.2` ahead of
+  `21.0.10`, so the older JDK shadowed the newer one. Build-tools
+  resolution never had the defect: the managed copy lives in one
+  flat pinned directory (no version subdirectories to order), and
+  tool versions already compared numerically per component
+  (`35.0.10` > `35.0.2`, now pinned by a regression case).
 - **Device input validation and output format**: an address that
   starts with a digit and contains dots is an IP address, which is
   only numbers and dots, so a letter inside it (for example
