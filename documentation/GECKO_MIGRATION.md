@@ -1703,3 +1703,37 @@ covers `launch`'s signal context or shell delegation of the
 new commands; proof stays behavioral. Device proof of the new
 commands on the owner's Termux is still owed, and the
 published prerelease binary does not contain them.
+
+## Prerelease v2.0.0-beta.1 published (2026-12-22)
+
+With the owner's explicit approval, `v2.0.0-beta.1` was
+published as a prerelease (not draft) at
+<https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.1>,
+tag pointing at beta commit `469f893`. Artifacts were built
+from a clean tree with `scripts/release-beta.sh 2.0.0-beta.1`,
+stamped version `2.0.0-beta.1`, commit `469f893`, built
+`2026-12-22T18:29:53Z`: linux-amd64 42,281,097 bytes,
+linux-arm64 40,881,118, android-arm64 42,250,820,
+darwin-arm64 41,575,826, windows-amd64.exe 150,182,400 and
+`SHA256SUMS.txt` 424. This prerelease carries doctor,
+lockfile/checksums, build profiles/reports, Gradle
+export/import, lint/analyze/test, launch, WebApp
+capabilities, signed community templates, generated CI and
+signed OTA for internal WebApp assets; the Gecko suite is
+611/611.
+
+The tag workflow then ran the official Go release job and
+overwrote the Gecko assets and notes with Go builds. The
+correct Gecko assets and notes were restored and verified by
+download and checksum, and `tags.yml` now excludes `-beta`
+tags from the Go release workflow on `main`, `test` and
+`beta`, so a future beta tag cannot repeat the overwrite.
+
+`tamk update` from the downloaded v2.0.0-beta linux binary
+failed with HTTP 403 from the GitHub API on this machine
+(rate limit), installing nothing and leaving the old binary
+intact. The real release list shows v2.0.0-beta.1 as the
+newer prerelease and the update-selection tests pin that a
+2.0.0-beta build selects it without downgrade; end-to-end
+self-update still needs a connection that is not rate-limited.
+Windows/macOS beta artifacts remain cross-built only.
