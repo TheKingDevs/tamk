@@ -39,7 +39,7 @@ const (
 	bundletoolDownloadFile  = "bundletool.jar"
 	embeddedApkSignerSHA256 = "eefdd6aed9db9fb849e4c98a50d8741e19d1b674ba6547220bcb9c3ed152123a"
 	embeddedD8SHA256        = "d43c8a94c9b1f1da1a7cc49c32b81e8cee1708b37ee8b530a81a0688222b42c0"
-	embeddedKotlinSHA256    = "0352c0a45bd22f80f6b26e485cd04da8047baa5de54865281fb9f89a4a7bcf2a"
+	embeddedKotlinSHA256    = "eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27"
 )
 
 // embeddedToolManager extracts and caches embedded tools.

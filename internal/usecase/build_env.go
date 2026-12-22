@@ -508,6 +508,7 @@ func compileRClasses(ctx context.Context, genDir, objDir, sdkPath string, run fu
 		return false, nil
 	}
 	javac := findJavac()
+	logger.Debug(fmt.Sprintf("R classes: %d source(s) under %s, javac %q", len(sources), genDir, javac))
 	if javac == "" {
 		return false, nil
 	}
