@@ -1,7 +1,7 @@
 # T.A.M.K — Termux APK Manager Kit
 
 > **Beta experimental disponível para testar:** a
-> [prerelease v2.0.0-beta](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta)
+> [prerelease v2.0.0-beta.1](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.1)
 > é o tamk inteiro migrado para a linguagem Gecko, publicado só
 > como prerelease experimental — **esta versão em Go na `main`
 > continua sendo a oficial e suportada**. Para testar sem
