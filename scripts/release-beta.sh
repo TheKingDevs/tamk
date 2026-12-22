@@ -29,6 +29,14 @@
 #                         install prefixes)
 #   OUT_DIR               artifact directory (default:
 #                         dist-beta/<version> at the repo root)
+#   TAMK_BETA_STRIP=1     build with `gecko build -strip`.
+#                         Off by default: measured on
+#                         2026-12-22 it shrinks the linux
+#                         binary by about 15% but panic
+#                         traces and debuggers lose symbol
+#                         names, and an experimental beta
+#                         needs those diagnostics more than
+#                         the bytes. Opt in explicitly only.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -68,6 +76,24 @@ find_tool() {
 }
 GECKO=$(find_tool "${GECKO_BIN:-}" gecko)
 GPM=$(find_tool "${GPM_BIN:-}" gpm)
+
+# Record which toolchain builds the artifacts, and warn (never
+# block) when it predates the features the beta is developed
+# against: trimpath by default, cached run/test links, the
+# seeded stdlib cache, structured diagnostics and `cache`.
+# The recommended toolchain is Gecko master e4c53d66e or
+# newer; see documentation/GECKO_MIGRATION.md.
+echo "release-beta: toolchain $("$GECKO" version 2>/dev/null || echo unknown) at $GECKO"
+if ! "$GECKO" cache --help >/dev/null 2>&1; then
+  echo "release-beta: warning: this Gecko has no 'cache' command;" >&2
+  echo "release-beta: it predates master e4c53d66e, the toolchain" >&2
+  echo "release-beta: the beta is tested with. Artifacts may differ." >&2
+fi
+STRIP_FLAG=""
+if [ "${TAMK_BETA_STRIP:-}" = 1 ]; then
+  STRIP_FLAG="-strip"
+  echo "release-beta: TAMK_BETA_STRIP=1, building stripped artifacts"
+fi
 
 COMMIT=$(git rev-parse --short HEAD)
 if [ -n "$(git status --porcelain)" ]; then
@@ -110,7 +136,7 @@ for target in linux/amd64 linux/arm64 android/arm64 darwin/arm64 windows/amd64; 
   [ "$os" = windows ] && suffix=".exe"
   out="$OUT_DIR/tamk-$os-$arch$suffix"
   echo "release-beta: building $target"
-  (cd gecko && "$GECKO" build -os "$os" -arch "$arch" -o "$out" .)
+  (cd gecko && "$GECKO" build $STRIP_FLAG -os "$os" -arch "$arch" -o "$out" .)
 done
 
 # Prove the stamp landed before anything is checksummed: the

@@ -154,7 +154,14 @@ verify downloads against its `SHA256SUMS.txt`.
 ## Building
 
 Requires the Gecko toolchain (`gecko` and `gpm`). No Go
-installation is needed to build or run this project.
+installation is needed to build or run this project. The beta
+is developed and tested against Gecko master `e4c53d66e` or
+newer (trimpath by default, cached run/test links, seeded
+standard-library cache, structured diagnostics with stable
+codes, `gecko cache`, opt-in `build -strip`, and a
+`gecko-lsp` with diagnostics, hover and go-to-definition).
+Older toolchains may still build it, but the release script
+warns when the toolchain predates that point.
 
 ```bash
 cd gecko
@@ -163,6 +170,18 @@ gecko test
 gecko build -o tamk-beta .
 ./tamk-beta version
 ```
+
+Useful while developing here: `gecko build -json` prints
+diagnostics as JSON lines with stable codes for scripts and
+CI, `gecko cache info` reports the build-cache areas and
+`gecko cache clean` empties them safely (package modules are
+gpm's and are never touched), and `gecko-lsp` from the same
+distribution gives editor diagnostics, hover and definition
+over `src/`. Release artifacts are built unstripped on
+purpose: `-strip` measured about 15% smaller on linux/amd64
+but costs symbol names in panic traces, which an experimental
+beta needs; `TAMK_BETA_STRIP=1 scripts/release-beta.sh` opts
+in explicitly.
 
 The migration plan, inventory and slice status live in
 `../documentation/GECKO_MIGRATION.md`.
