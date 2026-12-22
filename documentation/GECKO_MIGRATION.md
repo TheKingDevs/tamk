@@ -1737,3 +1737,70 @@ newer prerelease and the update-selection tests pin that a
 2.0.0-beta build selects it without downgrade; end-to-end
 self-update still needs a connection that is not rate-limited.
 Windows/macOS beta artifacts remain cross-built only.
+
+## Toolchain upgrade to Gecko master e4c53d66e (2026-12-22)
+
+The v2.0.0-beta.1 artifacts recorded no toolchain identity.
+Rebuilding the distribution from Gecko master `e4c53d66e`
+(bootstrap go1.28rc1) and re-proving the beta against it
+closed that gap; `scripts/release-beta.sh` now prints the
+toolchain version and path, warns when the toolchain predates
+`e4c53d66e` (probed through the `cache` command, never
+blocking), and the recommended toolchain is recorded in
+`gecko/README.md`.
+
+What the newer toolchain brings, evaluated one by one:
+
+- **Runtime mutex spin fix** (`660a03cef`): automatic. A
+  contended low-latency mutex no longer active-spins forever.
+  The full beta suite passes on it (611/611, 1m59s wall on
+  this machine, one sample).
+- **Trimpath by default** (`936f9814f`): warm builds reuse
+  compile and link results. Measured here, linux/amd64, one
+  sample each: cold build 42.3s before, 44.2s after (noise);
+  warm build 12.3s before, 9.6s after. Binary 42,282,124 →
+  42,280,633 bytes. Absolute source paths still appear in
+  the binary through the staged `//line` directives (113
+  occurrences before and after): panic traces name the
+  original files on purpose, so trimpath is a cache and
+  determinism win here, not a path-hiding one. Two builds of
+  the same tree differed in 250 bytes (build ID) only.
+- **Cached run/test links and seeded stdlib cache**
+  (`936f9814f`): the distribution seed measured 146.4 MiB
+  and active. `gecko cache info` on this machine reported
+  13.1 GiB total (build 4.9 GiB, direct 7.1 GiB, bootstrap
+  1.1 GiB, seed 146.4 MiB), which is exactly why
+  `gecko cache clean` belongs in the contributor docs: it
+  empties build and direct caches, leaves bootstrap and gpm
+  modules alone, and the seed reseeds on the next build. A
+  stale cache also produced one spurious `make build`
+  failure in the Gecko checkout itself (an undefined-method
+  error for a method that exists), cured by a fresh cache;
+  that is a cache-invalidation residue in the toolchain,
+  named here instead of worked around silently in tamk.
+- **Structured diagnostics** (`727b3addc`): `gecko build
+  -json` proven against a deliberate error, one JSON line
+  with `schemaVersion: 1` and stable code `GK1008`. Useful
+  for scripts/CI; documented in `gecko/README.md`, no second
+  source of truth created in tamk.
+- **LSP diagnostics, hover, definition** (`43b0cd64b`,
+  `4914f8f69`): the toolchain's own `lsp-check.sh` protocol
+  gate passes against the rebuilt `bin/`; documented for
+  contributors in `gecko/README.md`.
+- **`cache info/clean` and `build -strip`** (`e4c53d66e`):
+  strip measured on the beta linux/amd64 binary:
+  42,280,633 → 35,877,024 bytes (−15.1%), version and
+  doctor unchanged, startup 20ms → 6ms in one sample each
+  (noise-level). It does not remove the embedded source
+  paths. Decision: release artifacts stay unstripped,
+  because an experimental beta needs symbol names in panic
+  traces more than 6.4 MB; `TAMK_BETA_STRIP=1` opts in
+  explicitly in `scripts/release-beta.sh`.
+
+Journey proof on the rebuilt toolchain: the beta binary
+created a `simple` project and built its signed release APK
+(169,907 bytes, same size as the beta.1-era proof), and
+android/arm64 cross-builds (42,251,233 bytes, aarch64 ELF).
+No `.gk` source changed: nothing in the new toolchain
+required a code change, and no syntax or stdlib novelty
+offered a proven gain worth rewriting working code for.
