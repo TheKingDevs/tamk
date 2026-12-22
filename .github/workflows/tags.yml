@@ -102,11 +102,15 @@ jobs:
   release:
     name: Trigger Release
     needs: [validate-tag, create-tag]
+    # Gecko beta prereleases (v2.0.0-beta*) are built locally by
+    # scripts/release-beta.sh and uploaded explicitly; the Go
+    # release workflow must never overwrite their assets.
     if: >-
       always() &&
       needs.validate-tag.result == 'success' &&
       (needs.create-tag.result == 'success' || needs.create-tag.result == 'skipped') &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry-run == false))
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry-run == false)) &&
+      !contains(inputs.tag || github.ref_name, '-beta')
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ inputs.tag || github.ref_name }}
