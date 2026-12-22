@@ -156,12 +156,16 @@ jobs:
         shell: pwsh
         working-directory: ${{ runner.temp }}/tamk-isolated/work
         run: |
+          # Doctor exits non-zero while tools are missing; that is
+          # the expected honest answer here, not a step failure.
+          $PSNativeCommandUseErrorActionPreference = $false
           & $env:TAMK_EXE doctor --json > doctor-before.json
           $code = $LASTEXITCODE
           Get-Content doctor-before.json
           $report = Get-Content doctor-before.json -Raw | ConvertFrom-Json
           if ($null -eq $report.ok) { throw 'doctor --json has no ok field' }
           Write-Host "doctor before setup: exit=$code ok=$($report.ok)"
+          exit 0
 
       # The keystore password travels only via the environment,
       # never argv. The value is a disposable CI-only password for
