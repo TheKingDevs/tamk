@@ -149,6 +149,29 @@ func TestJDKResolverTermuxJVMVariants(t *testing.T) {
 	}
 }
 
+// JVM directory names order by numeric version, never as text:
+// lexicographic order puts java-9 ahead of java-17 and 21.0.2
+// ahead of 21.0.10, so the older JDK would shadow the newer one
+// whenever the pinned java-21 directory is absent.
+func TestJDKResolverNumericVersionOrder(t *testing.T) {
+	prefix := "/data/data/com.termux/files/usr"
+	jvm := func(name string) string {
+		return filepath.Join(prefix, "lib", "jvm", name, "bin", "keytool")
+	}
+
+	r := fakeResolver(t, "android", true, prefix, "", nil, nil,
+		jvm("java-9-openjdk"), jvm("java-17-openjdk"))
+	if got, err := r.resolve("keytool"); err != nil || got != jvm("java-17-openjdk") {
+		t.Errorf("17 over 9: got %q, %v; want %q", got, err, jvm("java-17-openjdk"))
+	}
+
+	r = fakeResolver(t, "android", true, prefix, "", nil, nil,
+		jvm("java-21.0.2-openjdk"), jvm("java-21.0.10-openjdk"))
+	if got, err := r.resolve("keytool"); err != nil || got != jvm("java-21.0.10-openjdk") {
+		t.Errorf("21.0.10 over 21.0.2: got %q, %v; want %q", got, err, jvm("java-21.0.10-openjdk"))
+	}
+}
+
 func TestJDKResolverMissingGuidance(t *testing.T) {
 	cases := []struct {
 		goos   string
