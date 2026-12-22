@@ -1,0 +1,357 @@
+package usecase
+
+import lockReportTestSha256 from "crypto/sha256"
+import lockReportTestHex from "encoding/hex"
+import lockReportTestJson from "encoding/json"
+import lockReportTestOs from "os"
+import lockReportTestFilepath from "path/filepath"
+import lockReportTestStrings from "strings"
+import lockReportTestTime from "time"
+import lockReportTestConfig from "tamk/config"
+import lockReportTestEntity from "tamk/entity"
+
+func extLock(deps: ...LockedDependency): *ProjectLock {
+  return &ProjectLock{SchemaVersion: 1, TamkVersion: "test", Dependencies: deps}
+}
+
+func extDep(coordinate: string, file: string, sha: string, source: string): LockedDependency {
+  return LockedDependency{Coordinate: coordinate, File: file, SHA256: sha, Source: source}
+}
+
+func readExtLock(t: *TestT, dir: string): ProjectLock {
+  t.Helper()
+  var data, err = lockReportTestOs.ReadFile(lockReportTestFilepath.Join(dir, LockFileName))
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var lock: ProjectLock
+  {
+    var err = lockReportTestJson.Unmarshal(data, &lock)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  return lock
+}
+
+func TestLockFirstWriteAndIdempotentRewrite() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var lock = extLock(
+    extDep("androidx.core:core-ktx:1.13.1", "core-ktx-1.13.1.aar", lockReportTestStrings.Repeat("a", 64), "maven"),
+    extDep("local.jar", "local.jar", lockReportTestStrings.Repeat("b", 64), "installed"),
+  )
+  {
+    var err = verifyAndWriteLock(dir, lock)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var got = readExtLock(t, dir)
+  if (got.SchemaVersion != 1 || len(got.Dependencies) != 2) {
+    t.Fatalf("lock on disk = %+v", got)
+  }
+  if (got.Dependencies[0].Coordinate != "androidx.core:core-ktx:1.13.1" || got.Dependencies[0].SHA256 != lockReportTestStrings.Repeat("a", 64)) {
+    t.Errorf("first dependency = %+v", got.Dependencies[0])
+  }
+  // Rewriting the identical lock is fine.
+  {
+    var err = verifyAndWriteLock(dir, lock)
+    if (err != null) {
+      t.Errorf("identical rewrite refused: %v", err)
+    }
+  }
+  {
+    var _, err = lockReportTestOs.Stat(lockReportTestFilepath.Join(dir, LockFileName+".tmp"))
+    if (!lockReportTestOs.IsNotExist(err)) {
+      t.Errorf("temporary lock file left behind")
+    }
+  }
+}
+
+func TestLockRefusesSilentRepin() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var original = extLock(extDep("com.google.code.gson:gson:2.11.0", "gson-2.11.0.jar", lockReportTestStrings.Repeat("a", 64), "maven"))
+  {
+    var err = verifyAndWriteLock(dir, original)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var before = readExtFile(t, lockReportTestFilepath.Join(dir, LockFileName))
+  var changed = extLock(extDep("com.google.code.gson:gson:2.11.0", "gson-2.11.0.jar", lockReportTestStrings.Repeat("c", 64), "maven"))
+  var err = verifyAndWriteLock(dir, changed)
+  if (err == null) {
+    t.Fatalf("changed bytes under the same coordinate were silently re-pinned")
+  }
+  for (var want of []string{"com.google.code.gson:gson:2.11.0", "changed bytes under the same coordinate", lockReportTestStrings.Repeat("a", 64), lockReportTestStrings.Repeat("c", 64), "investigate"}) {
+    if (!lockReportTestStrings.Contains(err.Error(), want)) {
+      t.Errorf("re-pin error missing %q: %v", want, err)
+    }
+  }
+  {
+    var after = readExtFile(t, lockReportTestFilepath.Join(dir, LockFileName))
+    if (after != before) {
+      t.Errorf("lockfile changed after a refused re-pin:\n%s", after)
+    }
+  }
+}
+
+func TestLockAllowsNewAndUpgradedCoordinates() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  {
+    var err = verifyAndWriteLock(dir, extLock( extDep("com.google.code.gson:gson:2.11.0", "gson-2.11.0.jar", lockReportTestStrings.Repeat("a", 64), "maven"), ))
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  // A version upgrade is a new coordinate, and a brand-new
+  // dependency joins the lock: both update it.
+  var upgraded = extLock(
+    extDep("com.google.code.gson:gson:2.12.0", "gson-2.12.0.jar", lockReportTestStrings.Repeat("c", 64), "maven"),
+    extDep("androidx.core:core-ktx:1.13.1", "core-ktx-1.13.1.aar", lockReportTestStrings.Repeat("d", 64), "maven"),
+  )
+  {
+    var err = verifyAndWriteLock(dir, upgraded)
+    if (err != null) {
+      t.Fatalf("upgrade refused: %v", err)
+    }
+  }
+  var got = readExtLock(t, dir)
+  if (len(got.Dependencies) != 2) {
+    t.Errorf("lock after upgrade = %+v", got.Dependencies)
+  }
+}
+
+func TestLockInvalidExistingJSON() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  writeExtFile(t, dir, LockFileName, "{not json")
+  var err = verifyAndWriteLock(dir, extLock())
+  if (err == null || !lockReportTestStrings.Contains(err.Error(), "not valid JSON")) {
+    t.Errorf("invalid existing lock error = %v", err)
+  }
+  {
+    var got = readExtFile(t, lockReportTestFilepath.Join(dir, LockFileName))
+    if (got != "{not json") {
+      t.Errorf("invalid lock was overwritten: %q", got)
+    }
+  }
+}
+
+func TestLockBuildFromEnvironment() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = &lockReportTestConfig.Config{TAMKHome: t.TempDir()}
+  var artifact = ResolvedArtifact{
+    Coordinate: MavenCoordinate{Group: "androidx.core", Artifact: "core-ktx", Version: "1.13.1"},
+    File:       "core-ktx-1.13.1.aar",
+    URL:        "https://dl.google.com/android/repository/core-ktx-1.13.1.aar",
+  }
+  var cachedPath = artifactCachePath(cfg, artifact)
+  writeExtFile(t, lockReportTestFilepath.Dir(cachedPath), lockReportTestFilepath.Base(cachedPath), "aar-bytes")
+  var installedPath = writeExtFile(t, t.TempDir(), "local.jar", "jar-bytes")
+  var env = &BuildEnvironment{
+    artifacts: []ResolvedArtifact{artifact},
+    // The cached artifact also appears in allFiles; it must be
+    // locked once, as maven, not again as installed.
+    allFiles: []string{cachedPath, installedPath},
+  }
+  var lock, err = buildProjectLock(cfg, env)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (lock.SchemaVersion != 1 || lock.TamkVersion == "") {
+    t.Errorf("lock identity = %+v", lock)
+  }
+  if (len(lock.Tools) == 0) {
+    t.Errorf("lock pins no tool downloads")
+  }
+  if (len(lock.Dependencies) != 2) {
+    t.Fatalf("dependencies = %+v, want maven + installed without duplicates", lock.Dependencies)
+  }
+  var byCoordinate = map[string]LockedDependency{}
+  for (var dependency of lock.Dependencies) {
+    byCoordinate[dependency.Coordinate] = dependency
+  }
+  var mavenDep, ok = byCoordinate["androidx.core:core-ktx:1.13.1"]
+  if (!ok || mavenDep.Source != "maven" || mavenDep.URL != artifact.URL) {
+    t.Errorf("maven dependency = %+v", mavenDep)
+  }
+  var aarSum = lockReportTestSha256.Sum256([]byte("aar-bytes"))
+  if (mavenDep.SHA256 != lockReportTestHex.EncodeToString(aarSum[:])) {
+    t.Errorf("maven sha = %s, want %s", mavenDep.SHA256, lockReportTestHex.EncodeToString(aarSum[:]))
+  }
+  var installedDep, okNext1 = byCoordinate["local.jar"]
+  ok = okNext1
+  if (!ok || installedDep.Source != "installed") {
+    t.Errorf("installed dependency = %+v", installedDep)
+  }
+  // Dependencies are sorted by coordinate for a stable lockfile.
+  if (lock.Dependencies[0].Coordinate > lock.Dependencies[1].Coordinate) {
+    t.Errorf("dependencies not sorted: %+v", lock.Dependencies)
+  }
+}
+
+func TestLockBuildRefusesChecksumMismatch() {
+  var t = newTestT()
+  defer t.finish()
+  var cfg = &lockReportTestConfig.Config{TAMKHome: t.TempDir()}
+  var artifact = ResolvedArtifact{
+    Coordinate: MavenCoordinate{Group: "com.google.code.gson", Artifact: "gson", Version: "2.11.0"},
+    File:       "gson-2.11.0.jar",
+    SHA256:     lockReportTestStrings.Repeat("0", 64),
+  }
+  var cachedPath = artifactCachePath(cfg, artifact)
+  writeExtFile(t, lockReportTestFilepath.Dir(cachedPath), lockReportTestFilepath.Base(cachedPath), "tampered-bytes")
+  var env = &BuildEnvironment{artifacts: []ResolvedArtifact{artifact}}
+  {
+    var _, err = buildProjectLock(cfg, env)
+    if (err == null || !lockReportTestStrings.Contains(err.Error(), "does not match its published checksum")) {
+      t.Errorf("checksum mismatch error = %v", err)
+    }
+  }
+  var missing = &BuildEnvironment{allFiles: []string{lockReportTestFilepath.Join(t.TempDir(), "missing.jar")}}
+  {
+    var _, err = buildProjectLock(cfg, missing)
+    if (err == null) {
+      t.Errorf("lock built over a missing dependency file")
+    }
+  }
+}
+
+func TestLockBuildReportDelta() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var project = &lockReportTestEntity.Project{Name: "MyApp", Version: "1.2.3", VersionCode: 7, PackageName: "com.acme.myapp"}
+  var uc = &BuildProjectUseCase{cfg: &lockReportTestConfig.Config{TAMKHome: t.TempDir()}}
+  var env = &BuildEnvironment{}
+  var input = BuildInput{
+    ProjectPath: dir,
+    resolved: lockReportTestEntity.ResolvedBuildProfile{
+      Name: "staging", PackageSuffix: ".staging", VersionNameSuffix: "-staging",
+    },
+    startedAt: lockReportTestTime.Now().Add(-1500 * lockReportTestTime.Millisecond),
+  }
+  var apkPath = writeExtFile(t, dir, "MyApp-staging.apk", lockReportTestStrings.Repeat("x", 1000))
+  var result = &lockReportTestEntity.BuildResult{APKPath: apkPath}
+  uc.writeBuildArtifacts(project, input, env, result)
+  if (result.Profile != "staging" || result.ApplicationID != "com.acme.myapp.staging") {
+    t.Errorf("result identity = %+v", result)
+  }
+  if (result.ReportPath != lockReportTestFilepath.Join(dir, ".tamk", "build-report.json")) {
+    t.Errorf("report path = %q", result.ReportPath)
+  }
+  {
+    var _, err = lockReportTestOs.Stat(lockReportTestFilepath.Join(dir, LockFileName))
+    if (err != null) {
+      t.Errorf("lockfile not written beside the report: %v", err)
+    }
+  }
+  var first = readBuildReport(dir)
+  if (first == null) {
+    t.Fatal("build report not readable after write")
+  }
+  var firstReport: BuildReport
+  if (first != null) {
+    firstReport = *first
+  }
+  if (firstReport.Project != "MyApp" || firstReport.Profile != "staging" || firstReport.ApplicationID != "com.acme.myapp.staging" || firstReport.VersionName != "1.2.3-staging" || firstReport.VersionCode != 7 || firstReport.LockFile != LockFileName) {
+    t.Errorf("first report = %+v", first)
+  }
+  if (len(firstReport.Artifacts) != 1 || firstReport.Artifacts[0].Size != 1000 || firstReport.Artifacts[0].SizeDelta != 0) {
+    t.Errorf("first artifacts = %+v, want size 1000 delta 0", firstReport.Artifacts)
+  }
+  var apkSum = lockReportTestSha256.Sum256([]byte(lockReportTestStrings.Repeat("x", 1000)))
+  if (firstReport.Artifacts[0].SHA256 != lockReportTestHex.EncodeToString(apkSum[:])) {
+    t.Errorf("artifact sha = %s", firstReport.Artifacts[0].SHA256)
+  }
+  if (firstReport.DurationMS < 1000) {
+    t.Errorf("duration = %dms, want the real measured duration", firstReport.DurationMS)
+  }
+  // A second build 250 bytes larger reports the delta.
+  {
+    var err = lockReportTestOs.WriteFile(apkPath, []byte(lockReportTestStrings.Repeat("y", 1250)), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var secondResult = &lockReportTestEntity.BuildResult{APKPath: apkPath}
+  uc.writeBuildArtifacts(project, input, env, secondResult)
+  var second = readBuildReport(dir)
+  if (second == null) {
+    t.Fatalf("second report = %+v", second)
+  }
+  var secondReport: BuildReport
+  if (second != null) {
+    secondReport = *second
+  }
+  if (len(secondReport.Artifacts) != 1) {
+    t.Fatalf("second report = %+v", second)
+  }
+  if (secondReport.Artifacts[0].Size != 1250 || secondReport.Artifacts[0].SizeDelta != 250) {
+    t.Errorf("second artifact = %+v, want size 1250 delta +250", secondReport.Artifacts[0])
+  }
+}
+
+func TestLockReportSurvivesLockRefusal() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  // Pre-pin an installed dependency; the build then presents the
+  // same file name with different bytes. The lock must refuse the
+  // re-pin, but the build report is still written.
+  {
+    var err = verifyAndWriteLock(dir, extLock( extDep("local.jar", "local.jar", lockReportTestStrings.Repeat("a", 64), "installed"), ))
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var lockBefore = readExtFile(t, lockReportTestFilepath.Join(dir, LockFileName))
+  var installedPath = writeExtFile(t, t.TempDir(), "local.jar", "different-bytes")
+  var project = &lockReportTestEntity.Project{Name: "MyApp", Version: "1.0.0", VersionCode: 1, PackageName: "com.acme.myapp"}
+  var uc = &BuildProjectUseCase{cfg: &lockReportTestConfig.Config{TAMKHome: t.TempDir()}}
+  var input = BuildInput{
+    ProjectPath: dir,
+    resolved:    lockReportTestEntity.ResolvedBuildProfile{Name: "production"},
+    startedAt:   lockReportTestTime.Now(),
+  }
+  var apkPath = writeExtFile(t, dir, "MyApp.apk", "apk")
+  var result = &lockReportTestEntity.BuildResult{APKPath: apkPath}
+  uc.writeBuildArtifacts(project, input, &BuildEnvironment{allFiles: []string{installedPath}}, result)
+  {
+    var after = readExtFile(t, lockReportTestFilepath.Join(dir, LockFileName))
+    if (after != lockBefore) {
+      t.Errorf("lock re-pinned despite changed bytes:\n%s", after)
+    }
+  }
+  if (result.ReportPath == "" || readBuildReport(dir) == null) {
+    t.Errorf("build report missing after lock refusal")
+  }
+}
+
+func TestLockReadBuildReportMissingOrCorrupt() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  {
+    var report = readBuildReport(dir)
+    if (report != null) {
+      t.Errorf("missing report read as %+v", report)
+    }
+  }
+  writeExtFile(t, dir, ".tamk/build-report.json", "{broken")
+  {
+    var report = readBuildReport(dir)
+    if (report != null) {
+      t.Errorf("corrupt report read as %+v", report)
+    }
+  }
+}

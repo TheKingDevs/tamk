@@ -25,8 +25,16 @@ const kotlinVersion = PinnedKotlinVersion
 
 const bundletoolVersion = PinnedBundletoolVersion
 
-// Download URLs are vars so tests can point them at a loopback
-// fixture server instead of the network.
+// Download URLs and their pins are vars so tests can point
+// them at a loopback fixture server instead of the network;
+// clearing a pin is the test-only way to serve fixture bytes.
+var kotlinDownloadSHA256 = KotlinCompilerSHA256
+
+var bundletoolDownloadSHA256 = BundletoolSHA256
+
+// buildToolsDownloadSHA256 empty means the platform pin.
+var buildToolsDownloadSHA256 = ""
+
 var kotlinDownloadURL = "https://github.com/JetBrains/kotlin/releases/download/v" + kotlinVersion +
 "/kotlin-compiler-" + kotlinVersion + ".zip"
 
@@ -360,7 +368,11 @@ func (m: *SystemState) downloadBuildTools(ctx: downloadContext.Context, jarsOnly
     files = buildToolsJarFiles
   }
   return downloadProgress.RunBytes(downloadOs.Stderr, "Downloading build tools", (report: func(written: int64, total: int64)): error => {
-      var zipPath, fetchErr = m.fetchToTemp(ctx, url, report)
+      var expected = buildToolsDownloadSHA256
+      if (expected == "" && buildToolsDownloadURL == "") {
+        expected = buildToolsSHA256(downloadRuntime.GOOS)
+      }
+      var zipPath, fetchErr = m.fetchToTempVerified(ctx, url, expected, report)
       if (fetchErr != null) {
         return error("download build tools", fetchErr)
       }
@@ -376,7 +388,7 @@ func (m: *SystemState) downloadBuildTools(ctx: downloadContext.Context, jarsOnly
 
 func (m: *SystemState) downloadKotlinCompiler(ctx: downloadContext.Context): error {
   return downloadProgress.RunBytes(downloadOs.Stderr, "Downloading the code compiler", (report: func(written: int64, total: int64)): error => {
-      var zipPath, fetchErr = m.fetchToTemp(ctx, kotlinDownloadURL, report)
+      var zipPath, fetchErr = m.fetchToTempVerified(ctx, kotlinDownloadURL, kotlinDownloadSHA256, report)
       if (fetchErr != null) {
         return error("download the code compiler", fetchErr)
       }
@@ -392,7 +404,7 @@ func (m: *SystemState) downloadKotlinCompiler(ctx: downloadContext.Context): err
 func (m: *SystemState) downloadBundletool(ctx: downloadContext.Context): error {
   var dest = downloadFilepath.Join(m.toolsDir, "bundletool.jar")
   return downloadProgress.RunBytes(downloadOs.Stderr, "Downloading app bundle support", (report: func(written: int64, total: int64)): error => {
-      var err = downloadPath.ToFileWithProgress(ctx, bundletoolDownloadURL, dest, 256 << 20, report)
+      var err = downloadPath.ToFileVerifiedWithProgress(ctx, bundletoolDownloadURL, dest, 256 << 20, bundletoolDownloadSHA256, report)
       if (err != null) {
         return error("download app bundle support", err)
       }
@@ -400,9 +412,10 @@ func (m: *SystemState) downloadBundletool(ctx: downloadContext.Context): error {
     })
 }
 
-// fetchToTemp downloads url into a temp file inside the tools
-// directory.
-func (m: *SystemState) fetchToTemp(ctx: downloadContext.Context, url: string, report: func(written: int64, total: int64)): (string, error) {
+// fetchToTempVerified downloads url into a temp file inside
+// the tools directory, refusing bytes whose digest differs
+// from the pin before anything extracts them.
+func (m: *SystemState) fetchToTempVerified(ctx: downloadContext.Context, url: string, expectedSHA256: string, report: func(written: int64, total: int64)): (string, error) {
   var mkdirErr = downloadOs.MkdirAll(m.toolsDir, 0o750)
   if (mkdirErr != null) {
     return "", mkdirErr
@@ -420,7 +433,7 @@ func (m: *SystemState) fetchToTemp(ctx: downloadContext.Context, url: string, re
   downloadOs.Remove(tmpPath)
   var fetchCtx, cancel = downloadContext.WithTimeout(ctx, 10 * downloadTime.Minute)
   defer cancel()
-  var fetchErr = downloadPath.ToFileWithProgress(fetchCtx, url, tmpPath, 512 << 20, report)
+  var fetchErr = downloadPath.ToFileVerifiedWithProgress(fetchCtx, url, tmpPath, 512 << 20, expectedSHA256, report)
   if (fetchErr != null) {
     downloadOs.Remove(tmpPath)
     return "", fetchErr

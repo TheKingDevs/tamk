@@ -99,6 +99,37 @@ func TestInvalidInvocations() {
             []string{"setup", "extra"},
             []string{"update", "extra"},
             []string{"dev", "extra"},
+            []string{"doctor", "extra"},
+            []string{"doctor", "--bogus"},
+            []string{"doctor", "-p"},
+            []string{"lock", "extra"},
+            []string{"lock", "--check", "extra"},
+            []string{"lint", "--bogus"},
+            []string{"lint", "--strict=maybe"},
+            []string{"test", "extra"},
+            []string{"analyze"},
+            []string{"analyze", "a.apk", "b.apk"},
+            []string{"launch", "extra"},
+            []string{"launch", "--bogus"},
+            []string{"export", "extra"},
+            []string{"export", "--format", "bogus"},
+            []string{"import"},
+            []string{"import", "a", "b"},
+            []string{"import", "--format", "bogus", "../MyApp"},
+            []string{"ci", "bogus"},
+            []string{"ci", "generate", "extra"},
+            []string{"ci", "generate", "--bogus"},
+            []string{"ota", "bogus"},
+            []string{"ota", "verify"},
+            []string{"ota", "pack", "--sequence", "x"},
+            []string{"template", "bogus"},
+            []string{"template", "pack"},
+            []string{"template", "install", "a.tamktmpl", "b.tamktmpl"},
+            []string{"create", "--template", "author/name@1.0.0"},
+            []string{"create", "--template", "author/name@1.0.0", "--name", "MyApp", "--type", "ui_apk"},
+            []string{"build", "--profile"},
+            []string{"help", "doctor-bogus"},
+            []string{"help", "ota-bogus"},
           }
           for (args of cases) {
             var out, err = runCLI(args)
@@ -171,7 +202,7 @@ func TestValidInvocations() {
           expect(flagOut).toContain("(experimental)")
         })
       it("resolve help topics with hyphen or space for every subcommand", () => {
-          var topics = []string{"create", "build", "dev", "setup", "run", "install", "logs", "device", "device-pair", "device-disconnect", "device-use", "device-methods", "update", "version", "shell", "templates", "libs", "libs-list", "libs-install", "libs-remove", "libs-classpath", "libs-installed", "completion", "completion-bash", "completion-zsh", "completion-fish", "completion-powershell"}
+          var topics = []string{"create", "build", "dev", "setup", "run", "install", "logs", "device", "device-pair", "device-disconnect", "device-use", "device-methods", "update", "version", "shell", "templates", "libs", "libs-list", "libs-install", "libs-remove", "libs-classpath", "libs-installed", "doctor", "lock", "lint", "test", "analyze", "launch", "export", "import", "ci", "ci-generate", "ota", "ota-keygen", "ota-pack", "ota-verify", "template", "template-keygen", "template-pack", "template-install", "template-list", "completion", "completion-bash", "completion-zsh", "completion-fish", "completion-powershell"}
           for (topic of topics) {
             var out, err = runCLI([]string{"help", topic})
             expect(err).toBeNull()
@@ -408,6 +439,150 @@ func TestWizardClosedStdin() {
           stdinReader = saved
           expect(err).not.toBeNull()
           expect(err.Error()).toContain("wizard canceled")
+        })
+    })
+}
+
+func TestNewCommandSurface() {
+  describe("doctor/lock/lint/test/analyze/launch/export/import/ci/ota/template surface", () => {
+      it("lists the new commands in root help, experimental notice kept", () => {
+          var out, err = runCLI([]string{"--help"})
+          expect(err).toBeNull()
+          expect(containsAll(out, []string{"experimental", "doctor", "lock", "lint", "test", "analyze", "launch", "export", "import", "ci", "ota", "template"})).toBe(true)
+        })
+      it("shows build profile/locked/report-json and community create in help", () => {
+          var out, err = runCLI([]string{"help", "build"})
+          expect(err).toBeNull()
+          expect(containsAll(out, []string{"--profile", "--locked", "--report-json", "TAMK_KEYSTORE_PASSWORD", "tamk.lock.json"})).toBe(true)
+          var createOut, createErr = runCLI([]string{"help", "create"})
+          expect(createErr).toBeNull()
+          expect(createOut).toContain("author/name@1.0.0")
+          var doctorOut, doctorErr = runCLI([]string{"help", "doctor"})
+          expect(doctorErr).toBeNull()
+          expect(containsAll(doctorOut, []string{"--json", "--no-probe", "schemaVersion 1"})).toBe(true)
+        })
+      it("keeps doctor --json at schemaVersion 1 with an honest exit", () => {
+          var out, err = runCLI([]string{"doctor", "--json", "--no-probe"})
+          expect(out).toContain("\"schemaVersion\": 1")
+          expect(out).toContain("\"checks\"")
+          // A failing check must fail the command; a clean
+          // machine must not. Either way the report and the
+          // exit agree, which is what CI gates on.
+          if (err != null) {
+            expect(err.Error()).toContain("doctor found")
+            expect(out).toContain("\"ok\": false")
+          } else {
+            expect(out).toContain("\"ok\": true")
+          }
+        })
+      it("names the fix for a wrong export/import format", () => {
+          var _, err = runCLI([]string{"export", "--format", "bogus"})
+          expect(err).not.toBeNull()
+          expect(err.Error()).toContain("use --format gradle")
+          var _, importErr = runCLI([]string{"import", "--format", "bogus", "../MyApp"})
+          expect(importErr).not.toBeNull()
+          expect(importErr.Error()).toContain("use --format gradle")
+        })
+      it("refuses a community template without a name or with a type flag", () => {
+          var _, err = runCLI([]string{"create", "--template", "author/name@1.0.0"})
+          expect(err).not.toBeNull()
+          expect(err.Error()).toContain("--name MyApp")
+          var _, conflictErr = runCLI([]string{"create", "--template", "author/name@1.0.0", "--name", "MyApp", "--type", "ui_apk"})
+          expect(conflictErr).not.toBeNull()
+          expect(conflictErr.Error()).toContain("does not apply to a community template")
+        })
+      it("lists no community templates in a fresh home", () => {
+          var out, err = runCLI([]string{"template", "list"})
+          expect(err).toBeNull()
+          expect(out).toContain("No community templates installed")
+        })
+      it("resolves the keystore password flag, then env, before any prompt", () => {
+          var savedPassword = password
+          var savedEnv, hadEnv = testOs.LookupEnv("TAMK_KEYSTORE_PASSWORD")
+          testOs.Setenv("TAMK_KEYSTORE_PASSWORD", "env-secret-1")
+          password = "flag-secret-1"
+          var fromFlag, flagErr = keystorePassword(false)
+          expect(flagErr).toBeNull()
+          expect(fromFlag).toBe("flag-secret-1")
+          password = ""
+          var fromEnv, envErr = keystorePassword(false)
+          expect(envErr).toBeNull()
+          expect(fromEnv).toBe("env-secret-1")
+          password = savedPassword
+          if (hadEnv) {
+            testOs.Setenv("TAMK_KEYSTORE_PASSWORD", savedEnv)
+          } else {
+            testOs.Unsetenv("TAMK_KEYSTORE_PASSWORD")
+          }
+        })
+      it("renders doctor, lint and analyze inside 44 columns", () => {
+          var report = testUsecase.DoctorReport{
+            SchemaVersion: 1,
+            OK:            false,
+            Platform:      "linux/amd64",
+            Environment:   "debian",
+            Summary:       testUsecase.DoctorSummary{OK: 3, Warn: 1, Fail: 1, Info: 1},
+            Checks: []testUsecase.DoctorCheck{
+              testUsecase.DoctorCheck{ID: "tamk", Name: "tamk", Status: "ok", Detail: "2.0.0-beta (experimental)"},
+              testUsecase.DoctorCheck{ID: "tool-kotlinc", Name: "kotlinc", Status: "fail", Detail: "not found in the tools directory or on PATH", Path: "/home/user/.tamk/tools/linux/kotlinc", Fix: "run 'tamk setup' to download the pinned build tools"},
+              testUsecase.DoctorCheck{ID: "disk", Name: "disk", Status: "warn", Detail: "1.2 GB free where the tools directory lives"},
+            },
+          }
+          var doctorOut: testBytes.Buffer
+          renderDoctorWidth(&doctorOut, report, 44)
+          expect(maxLineRunes(doctorOut.String()) <= 44).toBe(true)
+          expect(doctorOut.String()).toContain("fix:")
+          expect(doctorOut.String()).toContain("1 failing")
+          var lintOut: testBytes.Buffer
+          renderLintFindings(&lintOut, testUsecase.LintReport{
+              SchemaVersion: 1,
+              Project:       "MyApp",
+              OK:            false,
+              Findings: []testUsecase.Finding{
+                testUsecase.Finding{Code: "exported-missing", Severity: "error", File: "AndroidManifest.xml", Message: "activity .MainActivity has an intent-filter but no android:exported", Help: "declare android:exported explicitly"},
+              },
+            }, 44)
+          expect(maxLineRunes(lintOut.String()) <= 44).toBe(true)
+          expect(lintOut.String()).toContain("exported-missing")
+          var debuggable = true
+          var analyzeOut: testBytes.Buffer
+          renderAnalyze(&analyzeOut, testUsecase.AnalyzeReport{
+              SchemaVersion: 1,
+              File:          "MyApp-release.apk",
+              Kind:          "apk",
+              Size:          15728640,
+              Package:       "com.developer.myapp",
+              VersionName:   "1.0.0",
+              VersionCode:   1,
+              MinSDK:        24,
+              TargetSDK:     36,
+              Debuggable:    &debuggable,
+              Permissions:   []string{"android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"},
+              Components:    map[string]int{"activity": 2, "service": 1},
+              NativeLibs:    []string{"lib/arm64-v8a/libapp.so"},
+              Categories:    map[string]int64{"dex": 8388608, "resources": 4194304, "assets": 1048576},
+              DexCount:      2,
+              Warnings:      []string{"signing summary unavailable without apksigner"},
+              Partial:       true,
+            }, 44)
+          expect(maxLineRunes(analyzeOut.String()) <= 44).toBe(true)
+          expect(analyzeOut.String()).toContain("com.developer.myapp")
+          expect(analyzeOut.String()).toContain("partial report")
+        })
+      it("formats sizes for humans", () => {
+          expect(humanSize(512)).toBe("512 B")
+          expect(humanSize(2048)).toBe("2.0 KB")
+          expect(humanSize(15728640)).toBe("15.0 MB")
+        })
+      it("delegates the new commands in the shell and suggests on typos", () => {
+          var s = &ShellState{cwd: getCwd()}
+          expect(s.exec("help doctor")).toBeNull()
+          expect(s.exec("help ci-generate")).toBeNull()
+          expect(s.exec("help ota verify")).toBeNull()
+          expect(s.exec("help template-list")).toBeNull()
+          var typo = s.exec("doctr")
+          expect(typo).not.toBeNull()
+          expect(typo.Error()).toContain("Did you mean 'doctor'?")
         })
     })
 }

@@ -54,12 +54,18 @@ func toolFixtureServer(buildToolsZip: []byte, kotlinZip: []byte): (string, func(
   var oldKotlin = kotlinDownloadURL
   var oldBundle = bundletoolDownloadURL
   buildToolsDownloadURL = server.URL + "/build-tools.zip"
+  buildToolsDownloadSHA256 = ""
+  kotlinDownloadSHA256 = ""
+  bundletoolDownloadSHA256 = ""
   kotlinDownloadURL = server.URL + "/kotlin.zip"
   bundletoolDownloadURL = server.URL + "/bundletool.jar"
   return server.URL, () => {
     buildToolsDownloadURL = oldBuild
     kotlinDownloadURL = oldKotlin
     bundletoolDownloadURL = oldBundle
+    buildToolsDownloadSHA256 = ""
+    kotlinDownloadSHA256 = KotlinCompilerSHA256
+    bundletoolDownloadSHA256 = BundletoolSHA256
     server.Close()
   }
 }

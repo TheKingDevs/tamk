@@ -3,7 +3,6 @@ package cli
 import rootBufio from "bufio"
 import rootContext from "context"
 import rootIo from "io"
-import rootErrors from "errors"
 import rootOs from "os"
 import rootSignal from "os/signal"
 import rootStrconv from "strconv"
@@ -26,7 +25,6 @@ import rootUsecase from "tamk/usecase"
 // release. The version itself lives in the config package,
 // stamped at build time by the release script; this package
 // only renders it.
-
 var verbose = false
 
 var password = ""
@@ -70,7 +68,7 @@ This is an experimental Gecko build, not the official tamk release.`,
   // No -p shorthand for the password: -p means --project on the
   // commands that operate on a project. The password prompt is
   // the normal way in; --password stays for scripts.
-  cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the password prompt; a flag value is visible in shell history and process lists)")
+  cmd.PersistentFlags().StringVar(&password, "password", "", "Keystore password (prefer the prompt or TAMK_KEYSTORE_PASSWORD; a flag value is visible in shell history and process lists)")
   cmd.SetFlagErrorFunc(humanFlagError)
   // Build-only flags (--guardian/--optimize/--parallel/--debug)
   // live on the build command itself, not here: as persistent
@@ -83,7 +81,7 @@ This is an experimental Gecko build, not the official tamk release.`,
   // and prints help with exit 0; ours validates like every other
   // command group.
   cmd.CompletionOptions.DisableDefaultCmd = true
-  cmd.AddCommand(newCreateCmd(createUC))
+  cmd.AddCommand(newCreateCmd(createUC, cfg))
   cmd.AddCommand(newTemplatesCmd())
   cmd.AddCommand(newBuildCmd(buildUC, projRepo))
   cmd.AddCommand(newDevCmd(devUC, projRepo, cfg))
@@ -96,11 +94,22 @@ This is an experimental Gecko build, not the official tamk release.`,
   cmd.AddCommand(newVersionCmd())
   cmd.AddCommand(newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, toolMgr, projRepo))
   cmd.AddCommand(newLibsCmd(cfg))
+  cmd.AddCommand(newDoctorCmd(cfg, toolMgr))
+  cmd.AddCommand(newLockCmd(buildUC))
+  cmd.AddCommand(newLintCmd())
+  cmd.AddCommand(newTestCmd(cfg, toolMgr))
+  cmd.AddCommand(newAnalyzeCmd(cfg, toolMgr))
+  cmd.AddCommand(newLaunchCmd(cfg, buildUC, projRepo))
+  cmd.AddCommand(newExportCmd())
+  cmd.AddCommand(newImportCmd(cfg, createUC))
+  cmd.AddCommand(newCICmd())
+  cmd.AddCommand(newOTACmd())
+  cmd.AddCommand(newTemplateCmd(cfg, createUC))
   cmd.AddCommand(newCompletionCmd())
   return cmd
 }
 
-func newCreateCmd(uc: *rootUsecase.CreateProjectUseCase): *rootCobra.Command {
+func newCreateCmd(uc: *rootUsecase.CreateProjectUseCase, cfg: *rootConfig.Config): *rootCobra.Command {
   var name = ""
   var template = ""
   var listTemplates = false
@@ -128,6 +137,8 @@ wizard, pass --template for a named template, or pass --name and
   tamk create --template webLab            WebLab app (WebApp, internal)
   tamk create --template webLab --web-mode external --url https://example.com
   tamk create --name MyApp --type ui_apk   plain starter by type
+  tamk create --template author/name@1.0.0 --name MyApp
+                                          installed community template
 
 A template implies its type and framework and supplies a default
 app name when --name is omitted (an informed name always wins).
@@ -148,6 +159,9 @@ for the full list.`,
         }
         print(cmd.OutOrStdout(), renderTemplateList(termWidth()))
         return null
+      }
+      if (rootStrings.Contains(template, "@")) {
+        return createFromCommunityTemplate(cmd, cfg, uc, template, name, company, changed)
       }
       if (template != "" || (name != "" && projType != "")) {
         return createProjectFromFlags(cmd.Context(), uc, CreateOptions{
@@ -199,18 +213,31 @@ for the full list.`,
 func newBuildCmd(uc: *rootUsecase.BuildProjectUseCase, projRepo: *rootRepository.ProjectRepository): *rootCobra.Command {
   var buildTarget = ""
   var projectDir = ""
+  var profile = ""
   var guardian = false
   var optimize = false
   var parallel = false
   var debug = false
+  var locked = false
+  var reportJSON = false
   var cmd = &rootCobra.Command{
     Use:   "build",
     Short: "Build APK or AAB (hardened distribution build by default; --debug for a debuggable build)",
     Long: `Build the project in the current folder, or the one -p/--project
 points at from anywhere: tamk build -p MyApp. The keystore password
 is asked at a password prompt that shows one asterisk per character
-(or passed with --password). The build log shows only the clean
-stages; add -V/--verbose for tool names, versions and other detail.`,
+(or read from TAMK_KEYSTORE_PASSWORD, the CI path, or --password).
+The build log shows only the clean stages; add -V/--verbose for
+tool names, versions and other detail.
+
+--profile selects a build profile from tamk.config (development,
+staging and production are written into new projects; debug and
+release are built in). A profile can carry its own API URL,
+package suffix, version suffix, target and signing key.
+--locked stops unless dependencies match tamk.lock.json exactly.
+Every successful build writes tamk.lock.json and
+.tamk/build-report.json (real duration, cache state, artifact
+sizes and delta); --report-json prints the report.`,
     Args: noArgs("To build another project folder, use -p/--project: 'tamk build -p MyApp'."),
     RunE: func(cmd: *rootCobra.Command, args: []string): error {
       var cwd, _ = rootOs.Getwd()
@@ -239,16 +266,12 @@ stages; add -V/--verbose for tool names, versions and other detail.`,
       if (toolsErr != null) {
         return toolsErr
       }
-      var pwd = password
-      if (pwd == "") {
-        var askErr: error
-        pwd, askErr = askSecret("Keystore password:")
-        if (askErr != null) {
-          if (rootErrors.Is(askErr, errPromptCanceled)) {
-            return error("build canceled")
-          }
-          return error("keystore password required: enter it at the prompt, or pass --password")
+      var pwd, pwdErr = keystorePassword(false)
+      if (pwdErr != null) {
+        if (pwdErr.Error() == "canceled") {
+          return error("build canceled")
         }
+        return pwdErr
       }
       var result, err = uc.FullBuild(ctx, rootUsecase.BuildInput{
           ProjectPath: projPath,
@@ -258,6 +281,8 @@ stages; add -V/--verbose for tool names, versions and other detail.`,
           Optimize:    optimize,
           Debug:       debug,
           Parallel:    parallel,
+          Profile:     profile,
+          Locked:      locked,
         })
       if (err != null) {
         return err
@@ -267,6 +292,14 @@ stages; add -V/--verbose for tool names, versions and other detail.`,
       }
       // FullBuild already confirms each artifact once, with a
       // path relative to here; repeating it was duplicate noise.
+      if (reportJSON && result.ReportPath != "") {
+        var data, readErr = rootOs.ReadFile(result.ReportPath)
+        if (readErr != null) {
+          return readErr
+        }
+        print(cmd.OutOrStdout(), string(data))
+        return null
+      }
       return null
     },
   }
@@ -276,6 +309,9 @@ stages; add -V/--verbose for tool names, versions and other detail.`,
   cmd.Flags().BoolVar(&optimize, "optimize", false, "Deprecated: distribution builds are always optimized and protected")
   cmd.Flags().BoolVar(&parallel, "parallel", false, "Build immediately even when another build is running (default: builds queue so the device stays responsive)")
   cmd.Flags().BoolVar(&debug, "debug", false, "Debug build: debuggable and unobfuscated, for your own device only (never distribute)")
+  cmd.Flags().StringVar(&profile, "profile", "", "Build profile from tamk.config: development, staging, production, debug, release or custom")
+  cmd.Flags().BoolVar(&locked, "locked", false, "Refuse unless dependencies match tamk.lock.json exactly (CI mode)")
+  cmd.Flags().BoolVar(&reportJSON, "report-json", false, "Print .tamk/build-report.json after the build")
   return cmd
 }
 
@@ -335,7 +371,11 @@ func newDevCmd(uc: *rootUsecase.DevModeUseCase, projRepo: *rootRepository.Projec
       } else {
         uc.SetPasswordPrompt(null)
       }
-      var startErr = uc.Start(ctx, projPath, password)
+      var devPassword = password
+      if (devPassword == "") {
+        devPassword = rootOs.Getenv("TAMK_KEYSTORE_PASSWORD")
+      }
+      var startErr = uc.Start(ctx, projPath, devPassword)
       if (startErr != null) {
         return startErr
       }

@@ -860,6 +860,16 @@ func (uc *DeviceUseCase) InstallAPK(ctx context.Context, apkPath, target string,
 	if err != nil {
 		return "", err
 	}
+	return uc.InstallAPKToSerial(ctx, apkPath, serial, out)
+}
+
+// InstallAPKToSerial installs to an already-resolved serial, so a
+// caller that resolved the device once (launch) installs to exactly
+// that device instead of resolving again.
+func (uc *DeviceUseCase) InstallAPKToSerial(ctx context.Context, apkPath, serial string, out io.Writer) (string, error) {
+	if out == nil {
+		out = io.Discard
+	}
 	adb, err := uc.requireADB()
 	if err != nil {
 		return "", err
@@ -960,4 +970,126 @@ func (uc *DeviceUseCase) Status(ctx context.Context) DeviceStatus {
 	}
 	status.Devices = uc.mergeKnown(devices)
 	return status
+}
+
+// shellOn runs one fixed adb shell command on a resolved serial.
+func (uc *DeviceUseCase) shellOn(ctx context.Context, serial string, args ...string) (string, error) {
+	adb, err := uc.requireADB()
+	if err != nil {
+		return "", err
+	}
+	full := append([]string{"-s", serial, "shell"}, args...)
+	return uc.adbOutput(ctx, adb, "", full...)
+}
+
+// ClearLogcat clears every log buffer on the device, so a launch
+// shows only the new run's lines.
+func (uc *DeviceUseCase) ClearLogcat(ctx context.Context, serial string) error {
+	adb, err := uc.requireADB()
+	if err != nil {
+		return err
+	}
+	_, err = uc.adbOutput(ctx, adb, "", "-s", serial, "logcat", "-b", "all", "-c")
+	return err
+}
+
+// ForceStop stops the app so the next start is a cold start.
+func (uc *DeviceUseCase) ForceStop(ctx context.Context, serial, packageName string) error {
+	if !logPackageRe.MatchString(packageName) {
+		return fmt.Errorf("invalid package name %q", packageName)
+	}
+	_, err := uc.shellOn(ctx, serial, "am", "force-stop", packageName)
+	return err
+}
+
+// LauncherComponent asks the device which activity launches the
+// app. The answer comes from the installed package, so it stays
+// correct when a distribution build renames components to
+// illegible names: the source manifest name would be wrong there.
+func (uc *DeviceUseCase) LauncherComponent(ctx context.Context, serial, packageName string) (string, error) {
+	if !logPackageRe.MatchString(packageName) {
+		return "", fmt.Errorf("invalid package name %q", packageName)
+	}
+	out, err := uc.shellOn(ctx, serial,
+		"cmd", "package", "resolve-activity", "--brief",
+		"-a", "android.intent.action.MAIN",
+		"-c", "android.intent.category.LAUNCHER",
+		packageName)
+	if err == nil {
+		if component := parseLauncherComponent(out, packageName); component != "" {
+			return component, nil
+		}
+	}
+	// Older Android versions answer through dumpsys instead.
+	out, dumpErr := uc.shellOn(ctx, serial, "dumpsys", "package", packageName)
+	if dumpErr == nil {
+		if component := parseLauncherComponent(out, packageName); component != "" {
+			return component, nil
+		}
+	}
+	return "", fmt.Errorf("could not find the launcher activity of %s on %s; open the app by hand, then read its logs with 'tamk logs --package %s'", packageName, serial, packageName)
+}
+
+// parseLauncherComponent extracts "package/activity" from
+// resolve-activity --brief output (the component is the last
+// slash-bearing line) or from a dumpsys package dump.
+func parseLauncherComponent(out, packageName string) string {
+	component := ""
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		// dumpsys lines look like "com.example.app/.MainActivity"
+		// possibly followed by filter details.
+		for _, field := range strings.Fields(line) {
+			field = strings.Trim(field, "{}")
+			if strings.HasPrefix(field, packageName+"/") && len(field) > len(packageName)+1 {
+				component = field
+			}
+		}
+	}
+	return component
+}
+
+// StartActivity starts one component and waits for the start to
+// complete, returning the device's own report.
+func (uc *DeviceUseCase) StartActivity(ctx context.Context, serial, component string) (string, error) {
+	packageName, _, found := strings.Cut(component, "/")
+	if !found || !logPackageRe.MatchString(packageName) {
+		return "", fmt.Errorf("invalid launcher component %q", component)
+	}
+	out, err := uc.shellOn(ctx, serial, "am", "start", "-W", "-n", component)
+	if err != nil && strings.TrimSpace(out) == "" {
+		return "", fmt.Errorf("starting %s on %s failed: %w", component, serial, err)
+	}
+	if strings.Contains(out, "Error:") || strings.Contains(out, "Exception") {
+		return out, fmt.Errorf("starting %s on %s failed: %s", component, serial, firstLine(out))
+	}
+	return out, nil
+}
+
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	return strings.TrimSpace(line)
+}
+
+// AppPID returns the running process id of the app, or 0.
+func (uc *DeviceUseCase) AppPID(ctx context.Context, serial, packageName string) int {
+	if !logPackageRe.MatchString(packageName) {
+		return 0
+	}
+	out, err := uc.shellOn(ctx, serial, "pidof", packageName)
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(strings.TrimSpace(out))
+	if len(fields) == 0 {
+		return 0
+	}
+	pid := 0
+	for _, r := range fields[0] {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		pid = pid*10 + int(r-'0')
+	}
+	return pid
 }

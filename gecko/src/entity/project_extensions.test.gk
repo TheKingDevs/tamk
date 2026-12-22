@@ -1,0 +1,353 @@
+package entity
+
+import extTestBase64 from "encoding/base64"
+import extTestJson from "encoding/json"
+import extTestStrings from "strings"
+import { describe as extDescribe, expect as extExpect, it as extIt } from "gecko/test"
+
+// boolPtr is the address of one bool literal, for the profile
+// fields that must tell "unset" from an explicit false.
+func boolPtr(v: bool): *bool {
+  return &v
+}
+
+// resolveErr resolves one profile and returns the refusal text,
+// or "" when it resolved.
+func resolveErr(project: *Project, name: string, debugFlag: bool): string {
+  var _, err = project.ResolveBuildProfile(name, debugFlag)
+  if (err == null) {
+    return ""
+  }
+  return `${err}`
+}
+
+func TestBuildProfiles() {
+  extDescribe("build profiles", () => {
+      extIt("resolves the default profiles", () => {
+          var project = &Project{Profiles: DefaultBuildProfiles()}
+          var development, devErr = project.ResolveBuildProfile("development", false)
+          extExpect(devErr).toBeNull()
+          extExpect(development.Debug).toBe(true)
+          extExpect(development.PackageSuffix).toBe(".dev")
+          extExpect(development.VersionNameSuffix).toBe("-dev")
+          var staging, stagingErr = project.ResolveBuildProfile("staging", false)
+          extExpect(stagingErr).toBeNull()
+          extExpect(staging.Debug).toBe(false)
+          extExpect(staging.PackageSuffix).toBe(".staging")
+          extExpect(staging.VersionNameSuffix).toBe("-staging")
+          var production, prodErr = project.ResolveBuildProfile("production", false)
+          extExpect(prodErr).toBeNull()
+          extExpect(production.Debug).toBe(false)
+          extExpect(production.PackageSuffix).toBe("")
+          extExpect(production.VersionNameSuffix).toBe("")
+          extExpect(production.Target).toBe("apk")
+        })
+      extIt("resolves built-ins and the empty name", () => {
+          var project = &Project{}
+          var cases = [][]string{
+            []string{"", "release"},
+            []string{"debug", "debug"},
+            []string{"release", "release"},
+            []string{"  DEBUG  ", "debug"},
+            []string{"Release", "release"},
+          }
+          for (tc of cases) {
+            var got, err = project.ResolveBuildProfile(tc[0], tc[1] == "debug")
+            extExpect(err).toBeNull()
+            extExpect(got.Name).toBe(tc[1])
+            extExpect(got.Debug).toBe(tc[1] == "debug")
+            extExpect(got.Target).toBe("apk")
+          }
+          var emptyDebug, err = project.ResolveBuildProfile("", true)
+          extExpect(err).toBeNull()
+          extExpect(emptyDebug.Name).toBe("debug")
+          extExpect(emptyDebug.Debug).toBe(true)
+        })
+      extIt("inherits unset fields and lets explicit values win", () => {
+          var project = &Project{Profiles: map[string]BuildProfile{
+              "base": BuildProfile{
+                Extends: "release",
+                APIURL: "https://api.example.com",
+                PackageSuffix: ".base",
+                VersionNameSuffix: "-base",
+                Keystore: "secret/base.keystore",
+                Target: "aab",
+                Guardian: boolPtr(true),
+              },
+              "child": BuildProfile{
+                Extends: "base",
+                APIURL: "https://staging.example.com",
+                PackageSuffix: ".child",
+                Guardian: boolPtr(false),
+              },
+            }}
+          var got, err = project.ResolveBuildProfile("child", false)
+          extExpect(err).toBeNull()
+          extExpect(got.APIURL).toBe("https://staging.example.com")
+          extExpect(got.PackageSuffix).toBe(".child")
+          extExpect(got.VersionNameSuffix).toBe("-base")
+          extExpect(got.Keystore).toBe("secret/base.keystore")
+          extExpect(got.Target).toBe("aab")
+          extExpect(got.Guardian).toBe(false)
+          extExpect(got.Debug).toBe(false)
+        })
+      extIt("lets debuggable override the parent in both directions", () => {
+          var project = &Project{Profiles: map[string]BuildProfile{
+              "local": BuildProfile{Extends: "release", Debuggable: boolPtr(true), APIURL: "http://localhost:8080"},
+              "hard":  BuildProfile{Extends: "debug", Debuggable: boolPtr(false), APIURL: "http://localhost:8080"},
+            }}
+          var local, err = project.ResolveBuildProfile("local", true)
+          extExpect(err).toBeNull()
+          extExpect(local.Debug).toBe(true)
+          extExpect(extTestStrings.Contains(resolveErr(project, "hard", false), "http api_url in a release build")).toBe(true)
+        })
+      extIt("refuses cycles, unknown and malformed names", () => {
+          var project = &Project{Profiles: map[string]BuildProfile{
+              "loop-a": BuildProfile{Extends: "loop-b"},
+              "loop-b": BuildProfile{Extends: "loop-a"},
+              "self":   BuildProfile{Extends: "self"},
+              "orphan": BuildProfile{Extends: "missing"},
+            }}
+          var cases = [][]string{
+            []string{"loop-a", "cycle"},
+            []string{"self", "cycle"},
+            []string{"orphan", `unknown build profile "missing"`},
+            []string{"nope", `unknown build profile "nope"`},
+            []string{"1bad", "invalid build profile"},
+            []string{"bad name", "invalid build profile"},
+            []string{"bad.name", "invalid build profile"},
+            []string{extTestStrings.Repeat("a", 33), "invalid build profile"},
+          }
+          for (tc of cases) {
+            extExpect(extTestStrings.Contains(resolveErr(project, tc[0], false), tc[1])).toBe(true)
+          }
+        })
+      extIt("refuses --debug against a release profile", () => {
+          var project = &Project{Profiles: DefaultBuildProfiles()}
+          for (name of []string{"release", "staging", "production"}) {
+            extExpect(extTestStrings.Contains(resolveErr(project, name, true), "--debug conflicts")).toBe(true)
+          }
+          extExpect(resolveErr(project, "development", true)).toBe("")
+        })
+      extIt("validates the effective profile values", () => {
+          var cases = []ProfileCase{
+            ProfileCase{name: "https release", profile: BuildProfile{Extends: "release", APIURL: "https://api.example.com"}, wantSub: ""},
+            ProfileCase{name: "http debug", profile: BuildProfile{Extends: "debug", APIURL: "http://192.168.0.10:3000"}, wantSub: ""},
+            ProfileCase{name: "http release", profile: BuildProfile{Extends: "release", APIURL: "http://api.example.com"}, wantSub: "http api_url in a release build"},
+            ProfileCase{name: "api credentials", profile: BuildProfile{Extends: "release", APIURL: "https://user:pass@api.example.com"}, wantSub: "invalid api_url"},
+            ProfileCase{name: "api scheme", profile: BuildProfile{Extends: "release", APIURL: "ftp://api.example.com"}, wantSub: "invalid api_url"},
+            ProfileCase{name: "api no host", profile: BuildProfile{Extends: "release", APIURL: "https:///path"}, wantSub: "invalid api_url"},
+            ProfileCase{name: "suffix ok", profile: BuildProfile{Extends: "release", PackageSuffix: ".staging.beta"}, wantSub: ""},
+            ProfileCase{name: "suffix no dot", profile: BuildProfile{Extends: "release", PackageSuffix: "staging"}, wantSub: "invalid package_suffix"},
+            ProfileCase{name: "suffix uppercase", profile: BuildProfile{Extends: "release", PackageSuffix: ".Staging"}, wantSub: "invalid package_suffix"},
+            ProfileCase{name: "suffix trailing dot", profile: BuildProfile{Extends: "release", PackageSuffix: ".staging."}, wantSub: "invalid package_suffix"},
+            ProfileCase{name: "version suffix ok", profile: BuildProfile{Extends: "release", VersionNameSuffix: "-rc.1"}, wantSub: ""},
+            ProfileCase{name: "version suffix space", profile: BuildProfile{Extends: "release", VersionNameSuffix: "-rc 1"}, wantSub: "invalid version_name_suffix"},
+            ProfileCase{name: "version suffix long", profile: BuildProfile{Extends: "release", VersionNameSuffix: extTestStrings.Repeat("x", 33)}, wantSub: "invalid version_name_suffix"},
+            ProfileCase{name: "target both", profile: BuildProfile{Extends: "release", Target: "apk,aab"}, wantSub: ""},
+            ProfileCase{name: "target bad", profile: BuildProfile{Extends: "release", Target: "ipa"}, wantSub: "invalid target"},
+            ProfileCase{name: "keystore inside", profile: BuildProfile{Extends: "release", Keystore: "secret/staging.keystore"}, wantSub: ""},
+            ProfileCase{name: "keystore absolute", profile: BuildProfile{Extends: "release", Keystore: "/tmp/staging.keystore"}, wantSub: "inside the project"},
+            ProfileCase{name: "keystore parent", profile: BuildProfile{Extends: "release", Keystore: "../staging.keystore"}, wantSub: "inside the project"},
+            ProfileCase{name: "keystore nested escape", profile: BuildProfile{Extends: "release", Keystore: "secret/../../staging.keystore"}, wantSub: "inside the project"},
+            ProfileCase{name: "keystore windows absolute", profile: BuildProfile{Extends: "release", Keystore: "C:\\keys\\staging.keystore"}, wantSub: "inside the project"},
+            ProfileCase{name: "keystore windows slash absolute", profile: BuildProfile{Extends: "release", Keystore: "C:/keys/staging.keystore"}, wantSub: "inside the project"},
+            ProfileCase{name: "keystore windows parent", profile: BuildProfile{Extends: "release", Keystore: "..\\staging.keystore"}, wantSub: "inside the project"},
+          }
+          for (tc of cases) {
+            var project = &Project{Profiles: map[string]BuildProfile{"candidate": tc.profile}}
+            var got = resolveErr(project, "candidate", false)
+            if (tc.wantSub == "") {
+              extExpect(got).toBe("")
+            } else {
+              extExpect(extTestStrings.Contains(got, tc.wantSub)).toBe(true)
+            }
+          }
+        })
+      extIt("refuses unknown JSON fields in profile, ota and origin", () => {
+          var profile: BuildProfile
+          extExpect(extTestJson.Unmarshal([]byte(`{"extends":"release","password":"hunter2"}`), &profile)).not.toBeNull()
+          var ota: OTAConfig
+          extExpect(extTestJson.Unmarshal([]byte(`{"update_url":"https://example.com","public_key":"x","private_key":"y"}`), &ota)).not.toBeNull()
+          var origin: TemplateOrigin
+          extExpect(extTestJson.Unmarshal([]byte(`{"name":"a/b","version":"1","fingerprint":"f","extra":true}`), &origin)).not.toBeNull()
+          var known: BuildProfile
+          extExpect(extTestJson.Unmarshal([]byte(`{"extends":"release","guardian":true}`), &known)).toBeNull()
+          extExpect(known.Extends).toBe("release")
+          extExpect(known.Guardian != null && *known.Guardian).toBe(true)
+        })
+      extIt("sorts profile names", () => {
+          var project = &Project{Profiles: map[string]BuildProfile{
+              "staging": BuildProfile{}, "development": BuildProfile{}, "production": BuildProfile{},
+            }}
+          var got = project.SortedProfileNames()
+          extExpect(len(got)).toBe(3)
+          extExpect(got[0]).toBe("development")
+          extExpect(got[1]).toBe("production")
+          extExpect(got[2]).toBe("staging")
+          extExpect(len((&Project{}).SortedProfileNames())).toBe(0)
+        })
+    })
+}
+
+// ProfileCase is one validation row: a profile and the refusal
+// substring it must produce (empty means valid).
+interface ProfileCase {
+  name: string
+  profile: BuildProfile
+  wantSub: string
+}
+
+func TestWebCapabilities() {
+  extDescribe("web capabilities", () => {
+      extIt("lists the known capabilities in order", () => {
+          var known = KnownWebCapabilities()
+          var want = []WebCapability{CapabilityShare, CapabilityClipboard, CapabilityVibrate, CapabilityDeviceInfo, CapabilitySecureStorage}
+          extExpect(len(known)).toBe(len(want))
+          for (i, capability of want) {
+            extExpect(known[i]).toBe(capability)
+          }
+          extExpect(ValidateCapabilities(null)).toBeNull()
+          extExpect(ValidateCapabilities(want)).toBeNull()
+        })
+      extIt("refuses unknown and duplicate capabilities", () => {
+          var unknown = ValidateCapabilities([]WebCapability{"camera"})
+          extExpect(unknown).not.toBeNull()
+          extExpect(extTestStrings.Contains(`${unknown}`, "unknown WebApp capability")).toBe(true)
+          var duplicate = ValidateCapabilities([]WebCapability{CapabilityShare, CapabilityShare})
+          extExpect(duplicate).not.toBeNull()
+          extExpect(extTestStrings.Contains(`${duplicate}`, "duplicate WebApp capability")).toBe(true)
+        })
+      extIt("reports granted capabilities only", () => {
+          var project = &Project{Capabilities: []WebCapability{CapabilityShare, CapabilitySecureStorage}}
+          extExpect(project.HasCapability(CapabilityShare)).toBe(true)
+          extExpect(project.HasCapability(CapabilitySecureStorage)).toBe(true)
+          extExpect(project.HasCapability(CapabilityVibrate)).toBe(false)
+        })
+      extIt("keeps sensitive capabilities internal-only", () => {
+          var external = &Project{
+            Type: ProjectTypeWebApp,
+            WebMode: WebContentExternal,
+            Capabilities: []WebCapability{CapabilityShare, CapabilityClipboard},
+          }
+          var err = external.ValidateCapabilityScope()
+          extExpect(err).not.toBeNull()
+          extExpect(extTestStrings.Contains(`${err}`, "only available to internal WebApps")).toBe(true)
+          var internal = &Project{
+            Type: ProjectTypeWebApp,
+            WebMode: WebContentInternal,
+            Capabilities: []WebCapability{CapabilityClipboard, CapabilitySecureStorage},
+          }
+          extExpect(internal.ValidateCapabilityScope()).toBeNull()
+          var ui = &Project{Type: ProjectTypeUIAPK, Capabilities: []WebCapability{CapabilityClipboard}}
+          extExpect(ui.ValidateCapabilityScope()).toBeNull()
+        })
+    })
+}
+
+func TestOTAConfig() {
+  extDescribe("ota config", () => {
+      extIt("accepts a missing and a valid config", () => {
+          var missing: *OTAConfig
+          extExpect(missing.Validate()).toBeNull()
+          var key = extTestBase64.StdEncoding.EncodeToString(make([]byte, 91))
+          var valid = &OTAConfig{UpdateURL: "https://updates.example.com/manifest.json", PublicKey: key, Channel: "staging", RuntimeVersion: 2}
+          extExpect(valid.Validate()).toBeNull()
+        })
+      extIt("refuses bad endpoint, key, channel and runtime", () => {
+          var key = extTestBase64.StdEncoding.EncodeToString(make([]byte, 91))
+          var cases = []OTACase{
+            OTACase{config: OTAConfig{UpdateURL: "ftp://example.com", PublicKey: key}, wantSub: "invalid ota.update_url"},
+            OTACase{config: OTAConfig{UpdateURL: "https://user:pass@example.com", PublicKey: key}, wantSub: "invalid ota.update_url"},
+            OTACase{config: OTAConfig{UpdateURL: "https:///manifest.json", PublicKey: key}, wantSub: "invalid ota.update_url"},
+            OTACase{config: OTAConfig{UpdateURL: "https://example.com", PublicKey: "!!!"}, wantSub: "invalid ota.public_key"},
+            OTACase{config: OTAConfig{UpdateURL: "https://example.com", PublicKey: extTestBase64.StdEncoding.EncodeToString(make([]byte, 10))}, wantSub: "invalid ota.public_key"},
+            OTACase{config: OTAConfig{UpdateURL: "https://example.com", PublicKey: key, Channel: "Bad Channel"}, wantSub: "invalid ota.channel"},
+            OTACase{config: OTAConfig{UpdateURL: "https://example.com", PublicKey: key, RuntimeVersion: -1}, wantSub: "invalid ota.runtime_version"},
+          }
+          for (tc of cases) {
+            var config = tc.config
+            var err = config.Validate()
+            extExpect(err).not.toBeNull()
+            extExpect(extTestStrings.Contains(`${err}`, tc.wantSub)).toBe(true)
+          }
+        })
+    })
+}
+
+// OTACase is one OTA validation row.
+interface OTACase {
+  config: OTAConfig
+  wantSub: string
+}
+
+func TestValidateDependencies() {
+  extDescribe("dependencies", () => {
+      extIt("accepts pinned coordinates and none", () => {
+          var valid = []string{
+            "androidx.core:core-ktx:1.13.1",
+            "com.google.code.gson:gson:2.11.0",
+            "org.jetbrains.kotlin:kotlin-stdlib:2.0.21",
+          }
+          extExpect(ValidateDependencies(valid)).toBeNull()
+          extExpect(ValidateDependencies(null)).toBeNull()
+        })
+      extIt("refuses unpinned and malformed coordinates", () => {
+          var invalid = []string{
+            "gson",
+            "com.google.code.gson:gson",
+            "com.google.code.gson:gson:2.11.0:extra",
+            "com.google.code.gson:gson:+",
+            "com.google.code.gson:gson:[2.0,3.0)",
+            "com..google:gson:2.11.0",
+            ":gson:2.11.0",
+            "com.google.code.gson::2.11.0",
+            "com.google.code.gson:gson:",
+            "com.google.code.gson:gson:2.11.0 ",
+          }
+          for (dependency of invalid) {
+            extExpect(ValidateDependencies([]string{dependency})).not.toBeNull()
+          }
+        })
+      extIt("refuses duplicates", () => {
+          var err = ValidateDependencies([]string{"a.b:c:1.0", "a.b:c:1.0"})
+          extExpect(err).not.toBeNull()
+          extExpect(extTestStrings.Contains(`${err}`, "duplicate dependency")).toBe(true)
+        })
+    })
+}
+
+func TestNormalizeExtensionFields() {
+  extDescribe("NormalizeTypeFields extension fields", () => {
+      extIt("defaults version_code and drops foreign ota/capabilities", () => {
+          var console = &Project{
+            Type: ProjectTypeConsole,
+            Capabilities: []WebCapability{CapabilityShare},
+            OTA: &OTAConfig{UpdateURL: "https://example.com"},
+          }
+          console.NormalizeTypeFields()
+          extExpect(console.VersionCode).toBe(1)
+          extExpect(console.Capabilities == null).toBe(true)
+          extExpect(console.OTA == null).toBe(true)
+          var external = &Project{
+            Type: ProjectTypeWebApp,
+            WebMode: WebContentExternal,
+            WebURL: "https://example.com",
+            VersionCode: 7,
+            Capabilities: []WebCapability{CapabilityShare},
+            OTA: &OTAConfig{UpdateURL: "https://example.com"},
+          }
+          external.NormalizeTypeFields()
+          extExpect(external.VersionCode).toBe(7)
+          extExpect(len(external.Capabilities)).toBe(1)
+          extExpect(external.OTA == null).toBe(true)
+          var internal = &Project{
+            Type: ProjectTypeWebApp,
+            WebMode: WebContentInternal,
+            OTA: &OTAConfig{UpdateURL: "https://example.com"},
+          }
+          internal.NormalizeTypeFields()
+          extExpect(internal.OTA != null).toBe(true)
+        })
+    })
+}

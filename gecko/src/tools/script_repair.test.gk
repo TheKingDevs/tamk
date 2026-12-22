@@ -300,6 +300,9 @@ func serveKotlinFixture(script: string): func(): int {
         repairTestHttp.NotFound(w, r)
       }))
   buildToolsDownloadURL = kotlinFixtureServer.URL + "/build-tools.zip"
+  buildToolsDownloadSHA256 = ""
+  kotlinDownloadSHA256 = ""
+  bundletoolDownloadSHA256 = ""
   kotlinDownloadURL = kotlinFixtureServer.URL + "/kotlin.zip"
   bundletoolDownloadURL = kotlinFixtureServer.URL + "/bundletool.jar"
   return (): int => {

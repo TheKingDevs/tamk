@@ -32,6 +32,11 @@ export interface BuildResult {
   AABPath: string
   Phase: BuildPhase
   ErrorMsg: string
+  Profile: string
+  ApplicationID: string
+  CacheHit: bool
+  DurationMS: int64
+  ReportPath: string
 }
 
 export interface BuildCache {

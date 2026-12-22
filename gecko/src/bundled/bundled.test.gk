@@ -144,6 +144,12 @@ func TestBundledEmbedded() {
             expect(err).not.toBeNull()
           }
         })
+      it("embeds the pinned gradle wrapper jar", () => {
+          var data = GradleWrapperJar()
+          expect(len(data)).toBe(43504)
+          // A jar is a zip: local file header magic.
+          expect(data[0] == 0x50 && data[1] == 0x4b).toBe(true)
+        })
       it("embeds the library catalog", () => {
           var data = LibrariesJSON()
           expect(len(data) > 0).toBe(true)
@@ -262,7 +268,7 @@ func TestBundledEmbedded() {
             })
           expect(diskErr).toBeNull()
           expect(embeddedCount).toBe(diskCount)
-          expect(embeddedCount).toBe(100)
+          expect(embeddedCount).toBe(101)
         })
     })
 }

@@ -17,7 +17,7 @@ func fakeResolver(t *testing.T, goos string, termux bool, prefix, toolsDir strin
 	for _, f := range files {
 		fileSet[f] = true
 		// Register every ancestor so readDir can list JVM roots.
-		for dir := filepath.Dir(f); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		for dir := filepath.Dir(f); dir != "." && dir != string(filepath.Separator) && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
 			parent := filepath.Dir(dir)
 			found := false
 			for _, e := range dirs[parent] {
@@ -146,6 +146,29 @@ func TestJDKResolverTermuxJVMVariants(t *testing.T) {
 		map[string]string{"PREFIX": prefix}, nil, kt21)
 	if got, err := r.resolve("keytool"); err != nil || got != kt21 {
 		t.Errorf("PREFIX env: got %q, %v; want %q", got, err, kt21)
+	}
+}
+
+// JVM directory names order by numeric version, never as text:
+// lexicographic order puts java-9 ahead of java-17 and 21.0.2
+// ahead of 21.0.10, so the older JDK would shadow the newer one
+// whenever the pinned java-21 directory is absent.
+func TestJDKResolverNumericVersionOrder(t *testing.T) {
+	prefix := "/data/data/com.termux/files/usr"
+	jvm := func(name string) string {
+		return filepath.Join(prefix, "lib", "jvm", name, "bin", "keytool")
+	}
+
+	r := fakeResolver(t, "android", true, prefix, "", nil, nil,
+		jvm("java-9-openjdk"), jvm("java-17-openjdk"))
+	if got, err := r.resolve("keytool"); err != nil || got != jvm("java-17-openjdk") {
+		t.Errorf("17 over 9: got %q, %v; want %q", got, err, jvm("java-17-openjdk"))
+	}
+
+	r = fakeResolver(t, "android", true, prefix, "", nil, nil,
+		jvm("java-21.0.2-openjdk"), jvm("java-21.0.10-openjdk"))
+	if got, err := r.resolve("keytool"); err != nil || got != jvm("java-21.0.10-openjdk") {
+		t.Errorf("21.0.10 over 21.0.2: got %q, %v; want %q", got, err, jvm("java-21.0.10-openjdk"))
 	}
 }
 

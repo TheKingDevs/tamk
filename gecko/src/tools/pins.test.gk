@@ -1,0 +1,90 @@
+package tools
+
+import pinsTestOs from "os"
+import pinsTestFilepath from "path/filepath"
+import pinsTestStrings from "strings"
+import { describe as pinsDescribe, expect as pinsExpect, it as pinsIt } from "gecko/test"
+
+func TestDownloadPins() {
+  pinsDescribe("DownloadPins", () => {
+      pinsIt("pins every downloadable archive per platform family", () => {
+          var cases = map[string]string{
+            "linux":   BuildToolsLinuxSHA256,
+            "android": BuildToolsLinuxSHA256,
+            "darwin":  BuildToolsMacOSSHA256,
+            "windows": BuildToolsWindowsSHA256,
+          }
+          for (goos, buildToolsSHA of cases) {
+            var pins = DownloadPins(goos)
+            pinsExpect(len(pins)).toBe(3)
+            pinsExpect(pins[0].Name).toBe("build-tools")
+            pinsExpect(pins[0].Version).toBe(PinnedBuildToolsVersion)
+            pinsExpect(pins[0].SHA256).toBe(buildToolsSHA)
+            pinsExpect(pins[1].Name).toBe("kotlin-compiler")
+            pinsExpect(pins[1].Version).toBe(PinnedKotlinVersion)
+            pinsExpect(pins[1].SHA256).toBe(KotlinCompilerSHA256)
+            pinsExpect(pinsTestStrings.Contains(pins[1].URL, "/v" + PinnedKotlinVersion + "/")).toBe(true)
+            pinsExpect(pins[2].Name).toBe("bundletool")
+            pinsExpect(pins[2].Version).toBe(PinnedBundletoolVersion)
+            pinsExpect(pins[2].SHA256).toBe(BundletoolSHA256)
+            for (pin of pins) {
+              pinsExpect(len(pin.SHA256)).toBe(64)
+              pinsExpect(pinsTestStrings.HasPrefix(pin.URL, "https://")).toBe(true)
+            }
+          }
+          pinsExpect(pinsTestStrings.Contains(DownloadPins("windows")[0].URL, "build-tools_r37_windows.zip")).toBe(true)
+          pinsExpect(pinsTestStrings.Contains(DownloadPins("darwin")[0].URL, "build-tools_r37_macosx.zip")).toBe(true)
+          pinsExpect(buildToolsSHA256("linux")).toBe(BuildToolsLinuxSHA256)
+        })
+    })
+}
+
+func TestInspectIsPure() {
+  pinsDescribe("Inspect", () => {
+      pinsIt("reports absent tools without creating anything", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var root = toolsTempDir()
+          defer pinsTestOs.RemoveAll(root)
+          var toolsDir = pinsTestFilepath.Join(root, "tools")
+          var manager = New(Config{ToolsDir: toolsDir})
+          for (name of []string{"aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}) {
+            var inspection = manager.Inspect(name)
+            pinsExpect(inspection.Name).toBe(name)
+            pinsExpect(inspection.Present).toBe(false)
+            pinsExpect(inspection.Path).toBe("")
+            pinsExpect(inspection.Reference).toBe("")
+            pinsExpect(inspection.Managed).toBe(false)
+          }
+          var _, statErr = pinsTestOs.Stat(toolsDir)
+          pinsExpect(pinsTestOs.IsNotExist(statErr)).toBe(true)
+        })
+      pinsIt("reports managed jars and never repairs a managed script", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var root = toolsTempDir()
+          defer pinsTestOs.RemoveAll(root)
+          var toolsDir = pinsTestFilepath.Join(root, "tools")
+          writeToolsFile(pinsTestFilepath.Join(toolsDir, "bundletool.jar"), "jar", 0o644)
+          var script = "#!/nonexistent/interpreter\necho kotlinc\n"
+          var kotlinc = pinsTestFilepath.Join(toolsDir, "kotlinc", "bin", "kotlinc")
+          writeToolsFile(kotlinc, script, 0o755)
+          var manager = New(Config{ToolsDir: toolsDir})
+          var bundle = manager.Inspect("bundletool")
+          pinsExpect(bundle.Present).toBe(true)
+          pinsExpect(bundle.Path).toBe(pinsTestFilepath.Join(toolsDir, "bundletool.jar"))
+          pinsExpect(bundle.Managed).toBe(true)
+          pinsExpect(pinsTestStrings.HasSuffix(bundle.Reference, "bundletool.jar")).toBe(true)
+          var kotlin = manager.Inspect("kotlinc")
+          pinsExpect(kotlin.Present).toBe(true)
+          pinsExpect(kotlin.Path).toBe(kotlinc)
+          pinsExpect(kotlin.Managed).toBe(true)
+          var data, readErr = pinsTestOs.ReadFile(kotlinc)
+          pinsExpect(readErr).toBeNull()
+          pinsExpect(string(data)).toBe(script)
+          var entries, readDirErr = pinsTestOs.ReadDir(toolsDir)
+          pinsExpect(readDirErr).toBeNull()
+          pinsExpect(len(entries)).toBe(2)
+        })
+    })
+}

@@ -31,10 +31,16 @@ type Project struct {
 	// tamk.config so the origin is visible. Empty for projects
 	// created by --type or before named templates existed; the
 	// build never depends on it.
-	Template    string
-	Version     string
-	Company     string
-	PackageName string
+	Template       string
+	Version        string
+	VersionCode    int
+	Company        string
+	PackageName    string
+	Dependencies   []string
+	Profiles       map[string]BuildProfile
+	Capabilities   []WebCapability
+	OTA            *OTAConfig
+	TemplateOrigin *TemplateOrigin
 
 	WebURL  string
 	WebMode WebContentMode
@@ -116,6 +122,19 @@ func (p *Project) NormalizeTypeFields() {
 		p.UIFramework = ""
 		p.MinSDK = 0
 		p.TargetSDK = 0
+	}
+	if p.Type == ProjectTypeConsole {
+		p.Capabilities = nil
+		p.OTA = nil
+	}
+	if p.Type != ProjectTypeWebApp || p.WebMode != WebContentInternal {
+		p.OTA = nil
+	}
+	if p.Type != ProjectTypeWebApp {
+		p.Capabilities = nil
+	}
+	if p.VersionCode < 1 {
+		p.VersionCode = 1
 	}
 	// A recorded template only survives when it still matches the
 	// type (and framework) it implies, in canonical spelling: a

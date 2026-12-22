@@ -35,8 +35,14 @@ export interface Project {
   // templates existed; the build never depends on it.
   Template: string
   Version: string
+  VersionCode: int
   Company: string
   PackageName: string
+  Dependencies: []string
+  Profiles: map[string]BuildProfile
+  Capabilities: []WebCapability
+  OTA: *OTAConfig
+  TemplateOrigin: *TemplateOrigin
   WebURL: string
   WebMode: WebContentMode
   // AuthReturnURL is the deep link (custom scheme) or verified https
@@ -121,6 +127,19 @@ export func (p: *Project) NormalizeTypeFields() {
     }
     default {
     }
+  }
+  if (p.Type == ProjectTypeConsole) {
+    p.Capabilities = null
+    p.OTA = null
+  }
+  if (p.Type != ProjectTypeWebApp || p.WebMode != WebContentInternal) {
+    p.OTA = null
+  }
+  if (p.Type != ProjectTypeWebApp) {
+    p.Capabilities = null
+  }
+  if (p.VersionCode < 1) {
+    p.VersionCode = 1
   }
   // A recorded template only survives when it still matches the type
   // (and framework) it implies, in canonical spelling: a hand-edited

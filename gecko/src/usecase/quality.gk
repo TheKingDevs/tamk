@@ -1,0 +1,892 @@
+package usecase
+
+import qualityZip from "archive/zip"
+import qualityContext from "context"
+import qualityBinary from "encoding/binary"
+import qualityIo from "io"
+import qualityOs from "os"
+import qualityExec from "os/exec"
+import qualityFilepath from "path/filepath"
+import qualityRegexp from "regexp"
+import qualitySort from "sort"
+import qualityStrconv from "strconv"
+import qualityStrings from "strings"
+import qualityTime from "time"
+import qualityUtf16 from "unicode/utf16"
+import qualityConfig from "tamk/config"
+import qualityEntity from "tamk/entity"
+import qualityFilesystem from "tamk/filesystem"
+import qualityTools from "tamk/tools"
+import qualityDownload from "tamk/download"
+
+// Finding is one lint result. Severity is error, warning or info.
+interface Finding {
+  Code: string `json:"code"`
+  Severity: string `json:"severity"`
+  File: string `json:"file,omitempty"`
+  Line: int `json:"line,omitempty"`
+  Message: string `json:"message"`
+  Help: string `json:"help,omitempty"`
+}
+
+interface LintReport {
+  SchemaVersion: int `json:"schemaVersion"`
+  Project: string `json:"project"`
+  OK: bool `json:"ok"`
+  Findings: []Finding `json:"findings"`
+}
+
+// LintProject checks the project as written, without executing any
+// of its code. It is tamk's own rule set, not Android Lint, and the
+// output says so: claiming the official tool's coverage would be a
+// false promise.
+func LintProject(projectPath: string, strict: bool): (LintReport, error) {
+  var repo = qualityFilesystem.ProjectRepositoryAsContract()
+  var project, err = repo.Load(qualityContext.Background(), projectPath)
+  if (err != null) {
+    return LintReport{}, err
+  }
+  var report = LintReport{SchemaVersion: 1, Project: project.Name, OK: true, Findings: []Finding{}}
+  var add = func(code: string, severity: string, file: string, message: string, help: string) {
+    report.Findings = append(report.Findings, Finding{Code: code, Severity: severity, File: file, Message: message, Help: help})
+  }
+  if (project.Type != qualityEntity.ProjectTypeConsole) {
+    if (project.MinSDK > project.TargetSDK && project.TargetSDK > 0) {
+      add("sdk-order", "error", "tamk.config", `min_sdk ${project.MinSDK:d} is above target_sdk ${project.TargetSDK:d}`, "lower min_sdk or raise target_sdk")
+    }
+    if (project.TargetSDK > 0 && project.TargetSDK < 35) {
+      add("target-sdk", "warning", "tamk.config", `target_sdk ${project.TargetSDK:d} is below current store requirements`, "raise target_sdk and retest edge-to-edge behavior")
+    }
+    var manifestPath = qualityFilepath.Join(projectPath, "AndroidManifest.xml")
+    var data, err = qualityOs.ReadFile(manifestPath)
+    if (err != null) {
+      add("manifest-missing", "error", "AndroidManifest.xml", "AndroidManifest.xml is missing", "restore it from the template or recreate the project")
+    } else {
+      lintManifest(data, project, add)
+    }
+    lintXMLFiles(projectPath, add)
+  }
+  if (project.Type == qualityEntity.ProjectTypeWebApp && project.WebMode == qualityEntity.WebContentExternal) {
+    if (qualityStrings.HasPrefix(project.WebURL, "http://")) {
+      add("web-cleartext", "warning", "tamk.config", "web_url uses http; the site and its cookies travel unencrypted", "use the https URL")
+    }
+  }
+  if (project.OTA != null && qualityStrings.HasPrefix(project.OTA.UpdateURL, "http://")) {
+    add("ota-cleartext", "warning", "tamk.config", "ota.update_url uses http; release builds refuse OTA over http", "serve the manifest and bundle over https")
+  }
+  for (var name of project.SortedProfileNames()) {
+    var profile, err = project.ResolveBuildProfile(name, false)
+    if (err != null) {
+      add("profile-invalid", "error", "tamk.config", err.Error(), "fix the profile definition")
+      continue
+    }
+    if (profile.Keystore != "") {
+      var _, statErr = qualityOs.Stat(qualityFilepath.Join(projectPath, qualityFilepath.FromSlash(profile.Keystore)))
+      if (statErr != null) {
+        add("profile-keystore", "warning", "tamk.config", `profile ${quote(name)} keystore ${profile.Keystore} does not exist yet`, "create it before building that profile")
+      }
+    }
+  }
+  lintSecrets(projectPath, add)
+  for (var finding of report.Findings) {
+    if (finding.Severity == "error" || (strict && finding.Severity == "warning")) {
+      report.OK = false
+    }
+  }
+  return report, null
+}
+
+func lintManifest(data: []byte, project: *qualityEntity.Project, add: func(code: string, severity: string, file: string, message: string, help: string)) {
+  var root, err = parseManifest(data)
+  if (err != null) {
+    add("manifest-xml", "error", "AndroidManifest.xml", "AndroidManifest.xml is not well-formed XML: "+err.Error(), "fix the XML syntax")
+    return
+  }
+  {
+    var pkg = root.attr("package")
+    if (pkg != "" && pkg != project.PackageName) {
+      add("package-mismatch", "error", "AndroidManifest.xml", `manifest package ${pkg} does not match tamk.config package ${project.PackageName}`, "rename both together, including Kotlin source directories")
+    }
+  }
+  var app = root.child("application")
+  if (app == null) {
+    add("application-missing", "error", "AndroidManifest.xml", "the manifest declares no application element", "restore the application element from the template")
+    return
+  }
+  if (app.attr("android:debuggable") == "true") {
+    add("debuggable", "warning", "AndroidManifest.xml", "android:debuggable is true; distribution builds force it off, debug builds keep it", "remove the attribute and use --debug for debuggable builds")
+  }
+  if (app.attr("android:allowBackup") == "true") {
+    add("allow-backup", "warning", "AndroidManifest.xml", "android:allowBackup is true; app data can be extracted through backup", "set it to false unless backup is a deliberate feature")
+  }
+  if (app.attr("android:usesCleartextTraffic") == "true") {
+    add("cleartext", "warning", "AndroidManifest.xml", "cleartext traffic is enabled for the whole app", "prefer https, or scope the exception in a network security config")
+  }
+  for (var child of root.Children) {
+    if (child.Name == "uses-permission") {
+      var name = child.attr("android:name")
+      if (name == "android.permission.READ_SMS" || name == "android.permission.SEND_SMS" || name == "android.permission.READ_CALL_LOG" || name == "android.permission.ACCESS_BACKGROUND_LOCATION") {
+        add("sensitive-permission", "warning", "AndroidManifest.xml", "sensitive permission declared: "+name, "stores review these closely; keep only what the app truly needs")
+      }
+    }
+  }
+  for (var child of app.Children) {
+    switch (child.Name) {
+      case "activity", "activity-alias", "service", "receiver": {
+        if (child.child("intent-filter") != null && child.attr("android:exported") == "") {
+          add("exported-missing", "error", "AndroidManifest.xml", child.Name+" "+child.attr("android:name")+" has an intent-filter but no android:exported", "declare android:exported explicitly")
+        }
+        if (child.attr("android:exported") == "true" && child.child("intent-filter") == null && child.Name != "activity") {
+          add("exported-no-filter", "warning", "AndroidManifest.xml", child.Name+" "+child.attr("android:name")+" is exported without an intent-filter", "export only components other apps must reach")
+        }
+      }
+    }
+  }
+}
+
+func lintXMLFiles(projectPath: string, add: func(code: string, severity: string, file: string, message: string, help: string)) {
+  var resDir = qualityFilepath.Join(projectPath, "res")
+  _ = qualityFilepath.Walk(resDir, func(path: string, info: qualityOs.FileInfo, err: error): error {
+      if (err != null || info.IsDir() || !qualityStrings.HasSuffix(path, ".xml")) {
+        return null
+      }
+      var data, errNext1 = qualityOs.ReadFile(path) // #nosec G304 -- walking the project's own res directory
+      err = errNext1
+      if (err != null) {
+        return null
+      }
+      {
+        var _, err = parseManifest(data)
+        if (err != null) {
+          var rel, _ = qualityFilepath.Rel(projectPath, path)
+          add("xml-malformed", "error", qualityFilepath.ToSlash(rel), "not well-formed XML: "+err.Error(), "fix the XML syntax")
+        }
+      }
+      return null
+    })
+}
+
+func lintSecrets(projectPath: string, add: func(code: string, severity: string, file: string, message: string, help: string)) {
+  var gitignore, _ = qualityOs.ReadFile(qualityFilepath.Join(projectPath, ".gitignore"))
+  var ignored = string(gitignore)
+  for (var required of []string{"secret/", "*.keystore"}) {
+    if (!qualityStrings.Contains(ignored, required)) {
+      add("gitignore-secret", "warning", ".gitignore", ".gitignore does not cover "+required, "add secret/ and *.keystore so signing keys are never committed")
+      break
+    }
+  }
+  var configData, err = qualityOs.ReadFile(qualityFilepath.Join(projectPath, "tamk.config"))
+  if (err == null) {
+    var text = qualityStrings.ToLower(string(configData))
+    for (var marker of []string{"password", "api_key", "apikey", "secret_key", "private_key"}) {
+      if (qualityStrings.Contains(text, marker)) {
+        add("config-secret", "error", "tamk.config", "tamk.config appears to contain a secret field ("+marker+")", "secrets belong on the server or in the environment, never in the project config")
+        break
+      }
+    }
+  }
+}
+
+// AnalyzeReport describes one APK or AAB without installing it.
+interface AnalyzeReport {
+  SchemaVersion: int `json:"schemaVersion"`
+  File: string `json:"file"`
+  Kind: string `json:"kind"`
+  Size: int64 `json:"size"`
+  Partial: bool `json:"partial"`
+  Package: string `json:"package,omitempty"`
+  VersionName: string `json:"versionName,omitempty"`
+  VersionCode: int `json:"versionCode,omitempty"`
+  MinSDK: int `json:"minSdk,omitempty"`
+  TargetSDK: int `json:"targetSdk,omitempty"`
+  Debuggable: *bool `json:"debuggable,omitempty"`
+  Permissions: []string `json:"permissions,omitempty"`
+  Components: map[string]int `json:"components,omitempty"`
+  NativeLibs: []string `json:"nativeLibs,omitempty"`
+  Categories: map[string]int64 `json:"categories"`
+  DexCount: int `json:"dexCount"`
+  Signature: string `json:"signature,omitempty"`
+  Warnings: []string `json:"warnings,omitempty"`
+}
+
+// AnalyzePackage streams the archive: entries are counted and sized
+// without extracting anything to disk, with caps on entry count and
+// uncompressed size because the input is untrusted.
+func AnalyzePackage(ctx: qualityContext.Context, cfg: *qualityConfig.Config, manager: *qualityTools.ToolManager, path: string): (AnalyzeReport, error) {
+  var info, err = qualityOs.Stat(path)
+  if (err != null) {
+    return AnalyzeReport{}, err
+  }
+  var kind = qualityStrings.ToLower(qualityStrings.TrimPrefix(qualityFilepath.Ext(path), "."))
+  if (kind != "apk" && kind != "aab") {
+    return AnalyzeReport{}, error(`analyze expects an .apk or .aab file, got ${qualityFilepath.Base(path)}`)
+  }
+  var reader, errNext2 = qualityZip.OpenReader(path)
+  err = errNext2
+  if (err != null) {
+    return AnalyzeReport{}, error(`${qualityFilepath.Base(path)} is not a readable package`, err)
+  }
+  defer reader.Close()
+  if (len(reader.File) > 20000) {
+    return AnalyzeReport{}, error(`package has ${len(reader.File):d} entries, above the analysis limit`)
+  }
+  var report = AnalyzeReport{
+    SchemaVersion: 1,
+    File:          qualityFilepath.Base(path),
+    Kind:          kind,
+    Size:          info.Size(),
+    Categories:    map[string]int64{},
+    Components:    map[string]int{},
+  }
+  var totalUncompressed: int64
+  var manifestData: []byte
+  for (var entry of reader.File) {
+    if (entry.UncompressedSize64 > 512<<20) {
+      report.Warnings = append(report.Warnings, "entry "+entry.Name+" is unusually large uncompressed")
+    }
+    totalUncompressed += int64(entry.UncompressedSize64) // #nosec G115 -- capped by the total check below
+    if (totalUncompressed > 2<<30) {
+      return AnalyzeReport{}, error("package expands beyond the analysis limit")
+    }
+    var category = analyzeCategory(entry.Name)
+    report.Categories[category] += int64(entry.CompressedSize64) // #nosec G115 -- sizes fit int64
+    if (qualityStrings.HasSuffix(entry.Name, ".dex") && (qualityStrings.HasPrefix(entry.Name, "classes") || qualityStrings.Contains(entry.Name, "/dex/"))) {
+      report.DexCount++
+    }
+    if (qualityStrings.HasPrefix(entry.Name, "lib/") || qualityStrings.Contains(entry.Name, "/lib/")) {
+      if (qualityStrings.HasSuffix(entry.Name, ".so")) {
+        report.NativeLibs = append(report.NativeLibs, entry.Name)
+      }
+    }
+    if (entry.Name == "AndroidManifest.xml" && kind == "apk") {
+      manifestData = readZipEntry(entry, 8<<20)
+    }
+    if (qualityStrings.HasSuffix(entry.Name, "mapping.txt")) {
+      report.Warnings = append(report.Warnings, "a R8 mapping file is inside the package; never publish it")
+    }
+  }
+  qualitySort.Strings(report.NativeLibs)
+  if (kind == "apk" && manifestData != null) {
+    var err = parseBinaryManifest(manifestData, &report)
+    if (err != null) {
+      report.Partial = true
+      report.Warnings = append(report.Warnings, "manifest could not be parsed: "+err.Error())
+    }
+  }
+  if (kind == "aab") {
+    report.Partial = true
+    report.Warnings = append(report.Warnings, "bundle manifest details need the bundle tool; sizes and categories are exact")
+    if (manager != null) {
+      var bundletool, bundleErr = manager.Bundletool(ctx)
+      if (bundleErr == null) {
+        var dump = runAnalyzeTool(ctx, toolArgv(bundletool), "dump", "manifest", "--bundle", path)
+        if (dump != "") {
+          parseBundleManifestDump(dump, &report)
+          report.Partial = false
+          report.Warnings = null
+        }
+      }
+    }
+  }
+  if (manager != null && kind == "apk") {
+    var signer, signerErr = manager.ApkSigner(ctx)
+    if (signerErr == null) {
+      var out = runAnalyzeTool(ctx, toolArgv(signer), "verify", "--verbose", "--print-certs", path)
+      report.Signature = summarizeSignature(out)
+    }
+    if (report.Signature == "") {
+      report.Partial = true
+      report.Warnings = append(report.Warnings, "signature could not be verified here; run 'tamk setup' for the signing tool")
+    }
+  }
+  return report, null
+}
+
+func analyzeCategory(name: string): string {
+  switch () {
+    case qualityStrings.HasSuffix(name, ".dex"): {
+      return "dex"
+    }
+    case qualityStrings.HasPrefix(name, "res/") || qualityStrings.Contains(name, "/res/") || name == "resources.arsc" || qualityStrings.HasSuffix(name, "resources.pb"): {
+      return "resources"
+    }
+    case qualityStrings.HasPrefix(name, "assets/") || qualityStrings.Contains(name, "/assets/"): {
+      return "assets"
+    }
+    case qualityStrings.HasPrefix(name, "lib/") || qualityStrings.Contains(name, "/lib/"): {
+      return "native"
+    }
+    case qualityStrings.HasSuffix(name, "AndroidManifest.xml"): {
+      return "manifest"
+    }
+    case qualityStrings.HasPrefix(name, "META-INF/"): {
+      return "signature"
+    }
+    default {
+      return "other"
+    }
+  }
+}
+
+func readZipEntry(entry: *qualityZip.File, limit: int64): []byte {
+  var rc, err = entry.Open()
+  if (err != null) {
+    return null
+  }
+  defer rc.Close()
+  var data, _ = qualityIo.ReadAll(qualityIo.LimitReader(rc, limit))
+  return data
+}
+
+func runAnalyzeTool(ctx: qualityContext.Context, argv: []string, args: ...string): string {
+  var ctxNext1, cancel = qualityContext.WithTimeout(ctx, 60*qualityTime.Second)
+  ctx = ctxNext1
+  defer cancel()
+  var full = append(append([]string(null), argv...), args...)
+  var cmd = qualityExec.CommandContext(ctx, full[0], full[1:]...) // #nosec G204 -- resolved build tool, fixed argv
+  var out, err = cmd.CombinedOutput()
+  if (err != null && len(out) == 0) {
+    return ""
+  }
+  return string(out)
+}
+
+func summarizeSignature(out: string): string {
+  if (out == "") {
+    return ""
+  }
+  var schemes: []string
+  for (var line of qualityStrings.Split(out, "\n")) {
+    line = qualityStrings.TrimSpace(line)
+    if (qualityStrings.Contains(line, "Verified using v") && qualityStrings.Contains(line, "scheme") && qualityStrings.HasSuffix(line, "true")) {
+      schemes = append(schemes, qualityStrings.TrimSuffix(qualityStrings.TrimPrefix(line, "Verified using "), ": true"))
+    }
+    if (qualityStrings.Contains(line, "SHA-256 digest:")) {
+      schemes = append(schemes, "cert "+qualityStrings.TrimSpace(qualityStrings.SplitN(line, ":", 2)[1]))
+    }
+  }
+  if (len(schemes) == 0) {
+    if (qualityStrings.Contains(out, "DOES NOT VERIFY")) {
+      return "does not verify"
+    }
+    return ""
+  }
+  return qualityStrings.Join(schemes, "; ")
+}
+
+func parseBundleManifestDump(dump: string, report: *AnalyzeReport) {
+  // bundletool prints the proto manifest as XML-ish text; values
+  // are quoted attributes, possibly last on the line before ">".
+  var attr = func(line: string, key: string): string {
+    var idx = qualityStrings.Index(line, key)
+    if (idx < 0) {
+      return ""
+    }
+    var rest = line[idx+len(key):]
+    if (qualityStrings.HasPrefix(rest, "\"")) {
+      rest = rest[1:]
+      var end = qualityStrings.Index(rest, "\"")
+      if (end >= 0) {
+        return rest[:end]
+      }
+      return rest
+    }
+    var fields = qualityStrings.FieldsFunc(rest, func(r: rune): bool {
+        return r == ' ' || r == '\t' || r == '>' || r == '/'
+      })
+    if (len(fields) == 0) {
+      return ""
+    }
+    return fields[0]
+  }
+  for (var line of qualityStrings.Split(dump, "\n")) {
+    line = qualityStrings.TrimSpace(line)
+    {
+      var value = attr(line, "package=")
+      if (value != "" && report.Package == "") {
+        report.Package = value
+      }
+    }
+    {
+      var value = attr(line, "versionName=")
+      if (value != "") {
+        report.VersionName = value
+      }
+    }
+    {
+      var value = attr(line, "versionCode=")
+      if (value != "") {
+        report.VersionCode, _ = qualityStrconv.Atoi(value)
+      }
+    }
+    {
+      var value = attr(line, "minSdkVersion=")
+      if (value != "") {
+        report.MinSDK, _ = qualityStrconv.Atoi(value)
+      }
+    }
+    {
+      var value = attr(line, "targetSdkVersion=")
+      if (value != "") {
+        report.TargetSDK, _ = qualityStrconv.Atoi(value)
+      }
+    }
+    if (qualityStrings.Contains(line, "uses-permission")) {
+      var value = attr(line, "name=")
+      if (value != "") {
+        report.Permissions = append(report.Permissions, value)
+      }
+    }
+  }
+}
+
+// parseBinaryManifest reads the Android binary XML format far enough
+// for package identity, SDK levels, permissions and component
+// counts. It is a reader for untrusted input: every offset is
+// bounds-checked and malformed input is an error, never a panic.
+func parseBinaryManifest(data: []byte, report: *AnalyzeReport): error {
+  if (len(data) < 8 || qualityBinary.LittleEndian.Uint16(data[0:2]) != 0x0003) {
+    return error("not a binary AndroidManifest.xml")
+  }
+  var stringsPool: []string
+  var offset = 8
+  for (offset+8 <= len(data)) {
+    var chunkType = qualityBinary.LittleEndian.Uint16(data[offset : offset+2])
+    var headerSize = int(qualityBinary.LittleEndian.Uint16(data[offset+2 : offset+4]))
+    var chunkSize = int(qualityBinary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+    if (chunkSize < 8 || offset+chunkSize > len(data)) {
+      return error(`corrupt chunk at offset ${offset:d}`)
+    }
+    var chunk = data[offset : offset+chunkSize]
+    switch (chunkType) {
+      case 0x0001: {
+        var pool, err = parseStringPool(chunk, headerSize)
+        if (err != null) {
+          return err
+        }
+        stringsPool = pool
+      }
+      case 0x0102: {
+        parseStartElement(chunk, headerSize, stringsPool, report)
+      }
+    }
+    offset += chunkSize
+  }
+  return null
+}
+
+func parseStringPool(chunk: []byte, headerSize: int): ([]string, error) {
+  if (len(chunk) < 28) {
+    return null, error("short string pool")
+  }
+  var count = int(qualityBinary.LittleEndian.Uint32(chunk[8:12]))
+  var flags = qualityBinary.LittleEndian.Uint32(chunk[16:20])
+  var stringsStart = int(qualityBinary.LittleEndian.Uint32(chunk[20:24]))
+  var utf8Pool = flags&(1<<8) != 0
+  var offsetsAt = headerSize
+  if (offsetsAt+count*4 > len(chunk) || stringsStart > len(chunk)) {
+    return null, error("string pool offsets out of range")
+  }
+  var pool = make([]string, count)
+  for (var i = 0; i < count; i++) {
+    var rel = int(qualityBinary.LittleEndian.Uint32(chunk[offsetsAt+i*4 : offsetsAt+i*4+4]))
+    var at = stringsStart + rel
+    if (at < 0 || at >= len(chunk)) {
+      pool[i] = ""
+      continue
+    }
+    if (utf8Pool) {
+      pool[i] = readUTF8PoolString(chunk[at:])
+    } else {
+      pool[i] = readUTF16PoolString(chunk[at:])
+    }
+  }
+  return pool, null
+}
+
+func readUTF8PoolString(data: []byte): string {
+  if (len(data) < 2) {
+    return ""
+  }
+  var pos = 0
+  var readLen = func(): int {
+    if (pos >= len(data)) {
+      return 0
+    }
+    var value = int(data[pos])
+    pos++
+    if (value&0x80 != 0 && pos < len(data)) {
+      value = ((value & 0x7f) << 8) | int(data[pos])
+      pos++
+    }
+    return value
+  }
+  _ = readLen() // character count
+  var byteLen = readLen()
+  if (pos+byteLen > len(data)) {
+    byteLen = len(data) - pos
+  }
+  if (byteLen < 0) {
+    return ""
+  }
+  return string(data[pos : pos+byteLen])
+}
+
+func readUTF16PoolString(data: []byte): string {
+  if (len(data) < 2) {
+    return ""
+  }
+  var length = int(qualityBinary.LittleEndian.Uint16(data[0:2]))
+  var pos = 2
+  if (length&0x8000 != 0) {
+    if (len(data) < 4) {
+      return ""
+    }
+    length = ((length & 0x7fff) << 16) | int(qualityBinary.LittleEndian.Uint16(data[2:4]))
+    pos = 4
+  }
+  if (pos+length*2 > len(data)) {
+    length = (len(data) - pos) / 2
+  }
+  var units = make([]uint16, length)
+  for (var i = 0; i < length; i++) {
+    units[i] = qualityBinary.LittleEndian.Uint16(data[pos+i*2 : pos+i*2+2])
+  }
+  return string(qualityUtf16.Decode(units))
+}
+
+func poolString(pool: []string, index: uint32): string {
+  if (index == 0xffffffff || int(index) >= len(pool)) {
+    return ""
+  }
+  return pool[index]
+}
+
+func parseStartElement(chunk: []byte, headerSize: int, pool: []string, report: *AnalyzeReport) {
+  // ResXMLTree_node (16 bytes) + ResXMLTree_attrExt (20 bytes).
+  if (len(chunk) < headerSize+20) {
+    return
+  }
+  var ext = chunk[headerSize:]
+  if (len(ext) < 20) {
+    return
+  }
+  var name = poolString(pool, qualityBinary.LittleEndian.Uint32(ext[4:8]))
+  var attributeStart = int(qualityBinary.LittleEndian.Uint16(ext[8:10]))
+  var attributeSize = int(qualityBinary.LittleEndian.Uint16(ext[10:12]))
+  var attributeCount = int(qualityBinary.LittleEndian.Uint16(ext[12:14]))
+  var attrs = map[string]string{}
+  for (var i = 0; i < attributeCount; i++) {
+    var at = headerSize + attributeStart + i*attributeSize
+    if (attributeSize < 20 || at+20 > len(chunk)) {
+      break
+    }
+    var attr = chunk[at : at+20]
+    var attrName = poolString(pool, qualityBinary.LittleEndian.Uint32(attr[4:8]))
+    var rawValue = poolString(pool, qualityBinary.LittleEndian.Uint32(attr[8:12]))
+    var dataType = attr[15]
+    var dataValue = qualityBinary.LittleEndian.Uint32(attr[16:20])
+    var value = rawValue
+    if (value == "") {
+      switch (dataType) {
+        case 0x03: {
+          value = poolString(pool, dataValue)
+        }
+        case 0x10, 0x11: {
+          value = qualityStrconv.Itoa(int(int32(dataValue))) // #nosec G115 -- manifest ints are signed 32-bit
+        }
+        case 0x12: {
+          if (dataValue != 0) {
+            value = "true"
+          } else {
+            value = "false"
+          }
+        }
+      }
+    }
+    attrs[attrName] = value
+  }
+  switch (name) {
+    case "manifest": {
+      report.Package = attrs["package"]
+      report.VersionName = attrs["versionName"]
+      report.VersionCode, _ = qualityStrconv.Atoi(attrs["versionCode"])
+    }
+    case "uses-sdk": {
+      report.MinSDK, _ = qualityStrconv.Atoi(attrs["minSdkVersion"])
+      report.TargetSDK, _ = qualityStrconv.Atoi(attrs["targetSdkVersion"])
+    }
+    case "uses-permission", "uses-permission-sdk-23": {
+      {
+        var permission = attrs["name"]
+        if (permission != "") {
+          report.Permissions = append(report.Permissions, permission)
+        }
+      }
+    }
+    case "application": {
+      {
+        var value, ok = attrs["debuggable"]
+        if (ok) {
+          var debuggable = value == "true"
+          report.Debuggable = &debuggable
+        }
+      }
+    }
+    case "activity", "activity-alias", "service", "receiver", "provider": {
+      report.Components[name]++
+    }
+  }
+}
+
+// JUnit console runner pin. The digest is computed from the artifact
+// served by Maven Central; bumping the version requires recomputing.
+const (
+  junitConsoleVersion = "1.11.4"
+  junitConsoleURL     = "https://repo1.maven.org/maven2/org/junit/platform/junit-platform-console-standalone/" + junitConsoleVersion + "/junit-platform-console-standalone-" + junitConsoleVersion + ".jar"
+  junitConsoleSHA256  = "b016ef6b1c3454d6d7c2c88ce081dabf289699686af6622d6e4e2e1b54b4a2fc"
+)
+
+interface ProjectTestResult {
+  SchemaVersion: int `json:"schemaVersion"`
+  Project: string `json:"project"`
+  OK: bool `json:"ok"`
+  Output: string `json:"output"`
+}
+
+// RunProjectTests compiles src/main/kotlin and src/test/kotlin with
+// the project classpath and runs JUnit 5 tests on the JVM. Tests
+// execute project code, the same trust level as building it. Code
+// that calls Android APIs at runtime hits the platform stubs and
+// fails; instrumented tests need a device and are not faked here.
+func RunProjectTests(ctx: qualityContext.Context, cfg: *qualityConfig.Config, manager: *qualityTools.ToolManager, projectPath: string): (ProjectTestResult, error) {
+  var repo = qualityFilesystem.ProjectRepositoryAsContract()
+  var project, err = repo.Load(ctx, projectPath)
+  if (err != null) {
+    return ProjectTestResult{}, err
+  }
+  var result = ProjectTestResult{SchemaVersion: 1, Project: project.Name}
+  var testDir = qualityFilepath.Join(projectPath, "src", "test", "kotlin")
+  if (!dirHasFiles(testDir)) {
+    return result, error(`no tests found in src/test/kotlin: add JUnit 5 tests there, for example src/test/kotlin/${qualityStrings.ReplaceAll(project.PackageName, ".", "/")}/AppTest.kt`)
+  }
+  var kotlinc, errNext3 = manager.KotlinCompiler(ctx)
+  err = errNext3
+  if (err != null) {
+    return result, error("the code compiler is missing: run 'tamk setup'")
+  }
+  var java, errNext4 = manager.Java(ctx)
+  err = errNext4
+  if (err != null) {
+    return result, error(`a JDK 21 is required to run tests: ${qualityTools.JDKInstallGuidance()}`)
+  }
+  var junitJar, errNext5 = ensureJUnitConsole(ctx, cfg)
+  err = errNext5
+  if (err != null) {
+    return result, err
+  }
+  var tempDir, errNext6 = qualityConfig.TempDir()
+  err = errNext6
+  if (err != null) {
+    return result, err
+  }
+  var scratch, errNext7 = qualityOs.MkdirTemp(tempDir, "tamk-test-*")
+  err = errNext7
+  if (err != null) {
+    return result, err
+  }
+  defer qualityOs.RemoveAll(scratch)
+  var classes = qualityFilepath.Join(scratch, "classes")
+  {
+    var err = qualityOs.MkdirAll(classes, 0o755)
+    if (err != null) {
+      return result, err
+    }
+  }
+  var classpathParts = []string{junitJar}
+  {
+    var stdlib = kotlinStdlibJar(kotlinc)
+    if (stdlib != "") {
+      classpathParts = append(classpathParts, stdlib)
+    }
+  }
+  var sources = []string{testDir}
+  var mainDir = qualityFilepath.Join(projectPath, "src", "main", "kotlin")
+  if (dirHasFiles(mainDir)) {
+    sources = append([]string{mainDir}, sources...)
+  }
+  if (project.Type == qualityEntity.ProjectTypeConsole) {
+    if (dirHasFiles(qualityFilepath.Join(projectPath, "src"))) {
+      sources = []string{qualityFilepath.Join(projectPath, "src"), testDir}
+    }
+  } else {
+    // Compile main sources the way the build does: the same
+    // dependency graph and compile-SDK android.jar (the embedded
+    // base jar is older than targetSdk APIs), plus the sources
+    // tamk generates on every build (TamkLog, TamkBuildProfile)
+    // and a stub R carrying every referenced resource id. Without
+    // these, any real project fails to compile under test.
+    var buildUC = &BuildProjectUseCase{cfg: cfg, projRepo: repo}
+    var env, err = buildUC.prepareBuildEnvironment(ctx, project, projectPath)
+    if (err != null) {
+      return result, err
+    }
+    var sdkPath = cfg.SDKPath
+    if (env.sdk.after(CompileSDK{Major: 30})) {
+      sdkPath, err = ensurePlatformJar(ctx, cfg, env.sdk)
+      if (err != null) {
+        return result, err
+      }
+    }
+    if (fileExists(sdkPath)) {
+      classpathParts = append(classpathParts, sdkPath)
+    }
+    classpathParts = append(classpathParts, env.classesJars()...)
+    var logSrc, logErr = writeAppLogSource(scratch, project.PackageName)
+    if (logErr == null) {
+      sources = append(sources, logSrc)
+    }
+    var profile, errNext8 = project.ResolveBuildProfile("debug", true)
+    err = errNext8
+    if (err != null) {
+      return result, err
+    }
+    var profileSrc, profileErr = writeBuildProfileSource(scratch, project, profile)
+    if (profileErr == null) {
+      sources = append(sources, profileSrc)
+    }
+    var rSrc, rErr = writeStubRSource(scratch, project.PackageName, sources)
+    if (rErr == null && rSrc != "") {
+      sources = append(sources, rSrc)
+    }
+    // Library R classes referenced by app code (androidx.*.R)
+    // come from the AAR classes jars already on the classpath.
+  }
+  var compileArgs = append(append([]string(null), sources...),
+    "-cp", qualityStrings.Join(classpathParts, string(qualityOs.PathListSeparator)),
+    "-d", classes)
+  var compileArgv = kotlincArgv(kotlinc, cfg.ToolsDir)
+  var compileCmd = qualityExec.CommandContext(ctx, compileArgv[0], append(compileArgv[1:], compileArgs...)...) // #nosec G204 -- resolved compiler, fixed argv
+  {
+    var out, err = compileCmd.CombinedOutput()
+    if (err != null) {
+      result.Output = qualityStrings.TrimSpace(string(out))
+      return result, error(`tests did not compile:
+  ${tailLines(result.Output, 30)}`)
+    }
+  }
+  var runClasspath = append([]string{classes}, classpathParts...)
+  var runArgs = []string{"-jar", junitJar, "execute",
+    "--class-path", qualityStrings.Join(runClasspath, string(qualityOs.PathListSeparator)),
+    "--scan-class-path", classes,
+    "--details", "summary",
+    "--fail-if-no-tests",
+  }
+  var runCmd = qualityExec.CommandContext(ctx, java, runArgs...) // #nosec G204 -- resolved JDK, fixed argv
+  var out, runErr = runCmd.CombinedOutput()
+  result.Output = qualityStrings.TrimSpace(string(out))
+  result.OK = runErr == null
+  if (runErr != null) {
+    return result, error(`tests failed:
+${tailLines(result.Output, 40)}`)
+  }
+  return result, null
+}
+
+func ensureJUnitConsole(ctx: qualityContext.Context, cfg: *qualityConfig.Config): (string, error) {
+  var dest = qualityFilepath.Join(cfg.TAMKHome, "cache", "test", "junit-platform-console-standalone-"+junitConsoleVersion+".jar")
+  if (fileExists(dest)) {
+    var sum, err = fileSHA256(dest)
+    if (err == null && sum == junitConsoleSHA256) {
+      return dest, null
+    }
+    _ = qualityOs.Remove(dest)
+  }
+  {
+    var err = qualityDownload.ToFileVerifiedWithProgress(ctx, junitConsoleURL, dest, 64<<20, junitConsoleSHA256, null)
+    if (err != null) {
+      return "", error("download the test runner (first test run needs network once)", err)
+    }
+  }
+  return dest, null
+}
+
+func tailLines(text: string, count: int): string {
+  var lines = qualityStrings.Split(text, "\n")
+  if (len(lines) > count) {
+    lines = lines[len(lines)-count:]
+  }
+  return qualityStrings.Join(lines, "\n")
+}
+
+var rReferencePattern = qualityRegexp.MustCompile(`\bR\.([a-z_]+)\.([A-Za-z_][A-Za-z0-9_]*)`)
+
+// writeStubRSource generates a stub R class with one int constant
+// per R.<type>.<name> the sources reference, so JVM tests compile
+// without running resource linking. Values are arbitrary distinct
+// ids; tests must not assert on them.
+func writeStubRSource(scratch: string, packageName: string, sourceRoots: []string): (string, error) {
+  var found = map[string]map[string]bool{}
+  for (var root of sourceRoots) {
+    _ = qualityFilepath.Walk(root, func(path: string, info: qualityOs.FileInfo, err: error): error {
+        if (err != null || info.IsDir() || !qualityStrings.HasSuffix(path, ".kt")) {
+          return null
+        }
+        var data, errNext9 = qualityOs.ReadFile(path) // #nosec G304 -- project sources
+        err = errNext9
+        if (err != null) {
+          return null
+        }
+        for (var match of rReferencePattern.FindAllStringSubmatch(string(data), -1)) {
+          if (found[match[1]] == null) {
+            found[match[1]] = map[string]bool{}
+          }
+          found[match[1]][match[2]] = true
+        }
+        return null
+      })
+  }
+  if (len(found) == 0) {
+    return "", null
+  }
+  var types = make([]string, 0, len(found))
+  for (var name in found) {
+    types = append(types, name)
+  }
+  qualitySort.Strings(types)
+  var b: qualityStrings.Builder
+  b.WriteString("package " + packageName + "\n\n")
+  b.WriteString("/** Stub R generated by 'tamk test'; ids are arbitrary. */\n")
+  b.WriteString("object R {\n")
+  var next = 0x7f000001
+  for (var typeName of types) {
+    var names = make([]string, 0, len(found[typeName]))
+    for (var name in found[typeName]) {
+      names = append(names, name)
+    }
+    qualitySort.Strings(names)
+    b.WriteString("    object " + typeName + " {\n")
+    for (var name of names) {
+      println(&b, `        const val ${name}: Int = ${next:d}`)
+      next++
+    }
+    b.WriteString("    }\n")
+  }
+  b.WriteString("}\n")
+  var dir = qualityFilepath.Join(scratch, "r-src", qualityFilepath.FromSlash(qualityStrings.ReplaceAll(packageName, ".", "/")))
+  {
+    var err = qualityOs.MkdirAll(dir, 0o750)
+    if (err != null) {
+      return "", err
+    }
+  }
+  {
+    var err = qualityOs.WriteFile(qualityFilepath.Join(dir, "R.kt"), []byte(b.String()), 0o600)
+    if (err != null) {
+      return "", err
+    }
+  }
+  return qualityFilepath.Join(scratch, "r-src"), null
+}
+
+export { Finding, LintReport, LintProject, AnalyzeReport, AnalyzePackage, ProjectTestResult, RunProjectTests }

@@ -86,37 +86,37 @@ func probeR8(ctx context.Context, r8Tool, probePath string) (version string, met
 // whether R8 can emit build metadata.
 func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved buildTools, debug bool, probePath string) bool {
 	entries := []toolVersionEntry{
-		{"kotlinc", resolved.kotlinc, func() string {
+		{toolKotlinc, resolved.kotlinc, func() string {
 			return probeToolVersion(ctx, []string{resolved.kotlinc, "-version"})
 		}},
-		{"aapt2", resolved.aapt2, func() string {
+		{toolAAPT2, resolved.aapt2, func() string {
 			return probeToolVersion(ctx, []string{resolved.aapt2, "version"})
 		}},
 	}
 	r8Metadata := false
 	if debug {
-		entries = append(entries, toolVersionEntry{"d8", resolved.d8, func() string {
+		entries = append(entries, toolVersionEntry{toolD8, resolved.d8, func() string {
 			return probeToolVersion(ctx, append(toolArgv(resolved.d8), "--version"))
 		}})
 	} else {
-		entries = append(entries, toolVersionEntry{"r8", resolved.r8, func() string {
+		entries = append(entries, toolVersionEntry{toolR8, resolved.r8, func() string {
 			version, supported := probeR8(ctx, resolved.r8, probePath)
 			r8Metadata = supported
 			return version
 		}})
 	}
 	entries = append(entries,
-		toolVersionEntry{"apksigner", resolved.apksigner, func() string {
+		toolVersionEntry{toolApkSigner, resolved.apksigner, func() string {
 			return probeToolVersion(ctx, append(apksignerArgv(resolved.apksigner), "version"))
 		}},
 	)
 	if resolved.zipalign != "" {
-		entries = append(entries, toolVersionEntry{"zipalign", resolved.zipalign, func() string {
+		entries = append(entries, toolVersionEntry{toolZipalign, resolved.zipalign, func() string {
 			return tools.ZipalignVersion(resolved.zipalign)
 		}})
 	}
 	if javaPath, err := tools.ResolveJava(uc.cfg.ToolsDir); err == nil {
-		entries = append(entries, toolVersionEntry{"java", javaPath, func() string {
+		entries = append(entries, toolVersionEntry{toolJava, javaPath, func() string {
 			return probeToolVersion(ctx, []string{javaPath, "-version"})
 		}})
 	}
@@ -142,7 +142,7 @@ func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved bui
 	origins := make([]string, len(entries))
 	for i, e := range entries {
 		origin := toolOrigin(e.tool, uc.cfg.ToolsDir, uc.cfg.TAMKHome)
-		if e.label == "java" && os.Getenv("JAVA_HOME") != "" &&
+		if e.label == toolJava && os.Getenv("JAVA_HOME") != "" &&
 			strings.HasPrefix(e.tool, os.Getenv("JAVA_HOME")) {
 			origin = "JAVA_HOME"
 		}
@@ -171,11 +171,11 @@ func apksignerArgv(tool string) []string {
 
 func displayToolLabel(name string) string {
 	switch name {
-	case "d8":
+	case toolD8:
 		return "D8"
-	case "r8":
+	case toolR8:
 		return "R8"
-	case "java":
+	case toolJava:
 		return "JDK"
 	default:
 		return name

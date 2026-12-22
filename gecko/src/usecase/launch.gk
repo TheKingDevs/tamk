@@ -1,0 +1,261 @@
+package usecase
+
+import launchContext from "context"
+import launchIo from "io"
+import launchTime from "time"
+import launchConfig from "tamk/config"
+import launchEntity from "tamk/entity"
+import launchFilesystem from "tamk/filesystem"
+import launchLogger from "tamk/logger"
+
+// LaunchOptions is one `tamk launch` invocation: build the APK,
+// install it on a connected device, open the app, and follow its
+// logs, in one command. No extra app or privilege bridge is
+// involved; the device side is plain adb (USB, emulator or Wi-Fi
+// wireless debugging), reusing the same resolver as install/logs.
+interface LaunchOptions {
+  ProjectPath: string
+  Password: string
+  // Profile names a build profile; empty with Debug builds the
+  // development profile, empty without builds production.
+  Profile: string
+  Debug: bool
+  // Device is a known-device id, serial or Wi-Fi host:port.
+  Device: string
+  Method: string
+  // Serial, when set by PreflightDevice, is the already-resolved
+  // device; Run installs to exactly it.
+  Serial: string
+  NoLogs: bool
+  KeepLogs: bool
+  AllLogs: bool
+  Out: launchIo.Writer
+  Color: bool
+}
+
+interface LaunchResult {
+  Serial: string
+  ApplicationID: string
+  APKPath: string
+  Component: string
+  PID: int
+  Profile: string
+}
+
+interface LaunchUseCase {
+  cfg: *launchConfig.Config
+  build: *BuildProjectUseCase
+  deviceUC: *DeviceUseCase
+  logs: *LogsUseCase
+  // Seams for tests; production values come from the constructor.
+  buildAPK: func(ctx: launchContext.Context, input: BuildInput): (*launchEntity.BuildResult, error)
+  followLogs: func(ctx: launchContext.Context, opts: LogsOptions): error
+  sleep: func(ctx: launchContext.Context, d: launchTime.Duration): error
+}
+
+func NewLaunchUseCase(cfg: *launchConfig.Config, build: *BuildProjectUseCase): *LaunchUseCase {
+  var uc = &LaunchUseCase{
+    cfg:     cfg,
+    build:   build,
+    deviceUC: NewDeviceUseCase(cfg),
+    logs:    NewLogsUseCase(cfg),
+  }
+  uc.buildAPK = build.FullBuild
+  uc.followLogs = uc.logs.Run
+  uc.sleep = func(ctx: launchContext.Context, d: launchTime.Duration): error {
+    var timer = launchTime.NewTimer(d)
+    defer timer.Stop()
+    select {
+      case <-ctx.Done(): {
+        return ctx.Err()
+      }
+      case <-timer.C: {
+        return null
+      }
+    }
+  }
+  return uc
+}
+
+// PreflightDevice resolves the target device before any password
+// prompt or build work, so a missing device fails in seconds with
+// the guided-connection wording instead of after a full build.
+func (uc: *LaunchUseCase) PreflightDevice(ctx: launchContext.Context, target: string, methodName: string, out: launchIo.Writer): (string, error) {
+  var method, err = parseLaunchMethod(methodName)
+  if (err != null) {
+    return "", err
+  }
+  {
+    var err = uc.deviceUC.CheckMethod(method, PurposeInstall)
+    if (err != null) {
+      return "", err
+    }
+  }
+  {
+    var err = uc.deviceUC.CheckMethod(method, PurposeLogs)
+    if (err != null) {
+      return "", err
+    }
+  }
+  return uc.deviceUC.Resolve(ctx, target, method, PurposeInstall, out)
+}
+
+// parseLaunchMethod refuses the methods that cannot open an app on
+// a device: lan serves a download page, local is the same phone's
+// log file. Both get the working alternative named.
+func parseLaunchMethod(methodName: string): (DeviceMethod, error) {
+  var method, err = ParseDeviceMethod(methodName)
+  if (err != null) {
+    return "", err
+  }
+  switch (method) {
+    case MethodLAN: {
+      return "", error("--method lan serves the install page and cannot open the app; launch needs a connected device (usb, wifi or emulator), or use 'tamk install' for the QR page")
+    }
+    case MethodLocal: {
+      return "", error("--method local reads the log file on this same phone and cannot install or open the app; connect wireless debugging to this phone ('tamk device pair <host:port>', then 'tamk device --connect <host:port>') and launch over wifi")
+    }
+  }
+  return method, null
+}
+
+func (uc: *LaunchUseCase) Run(ctx: launchContext.Context, opts: LaunchOptions): (*LaunchResult, error) {
+  var out = opts.Out
+  if (out == null) {
+    out = launchIo.Discard
+  }
+  var method, err = parseLaunchMethod(opts.Method)
+  if (err != null) {
+    return null, err
+  }
+  var repo = launchFilesystem.ProjectRepositoryAsContract()
+  var project, errNext1 = repo.Load(ctx, opts.ProjectPath)
+  err = errNext1
+  if (err != null) {
+    return null, err
+  }
+  if (project.Type == launchEntity.ProjectTypeConsole) {
+    return null, error("console projects have no app to launch: run it with 'tamk run'")
+  }
+  var profileName = opts.Profile
+  if (profileName == "") {
+    if (opts.Debug) {
+      profileName = "development"
+    } else {
+      profileName = "production"
+    }
+  }
+  var profile, errNext2 = project.ResolveBuildProfile(profileName, opts.Debug)
+  err = errNext2
+  if (err != null) {
+    // A project created before profiles existed has no
+    // development/production entries; fall back to the
+    // built-ins instead of failing the launch.
+    if (opts.Profile == "") {
+      profile, err = project.ResolveBuildProfile("", opts.Debug)
+    }
+    if (err != null) {
+      return null, err
+    }
+    profileName = profile.Name
+  }
+  var applicationID = project.PackageName + profile.PackageSuffix
+  var serial = opts.Serial
+  if (serial == "") {
+    serial, err = uc.PreflightDevice(ctx, opts.Device, opts.Method, out)
+    if (err != null) {
+      return null, err
+    }
+  }
+  var result, errNext3 = uc.buildAPK(ctx, BuildInput{
+      ProjectPath: opts.ProjectPath,
+      Password:    opts.Password,
+      Targets:     []launchEntity.BuildTarget{launchEntity.BuildTargetAPK},
+      Profile:     profileName,
+      Debug:       opts.Debug,
+    })
+  err = errNext3
+  if (err != null) {
+    return null, err
+  }
+  if (!result.Success) {
+    return null, error(`${result.ErrorMsg}`)
+  }
+  if (result.APKPath == "") {
+    return null, error("the build produced no APK to launch")
+  }
+  {
+    var _, err = uc.deviceUC.InstallAPKToSerial(ctx, result.APKPath, serial, out)
+    if (err != null) {
+      return null, err
+    }
+  }
+  if (!opts.KeepLogs) {
+    var clearErr = uc.deviceUC.ClearLogcat(ctx, serial)
+    if (clearErr != null) {
+      launchLogger.Warn("The log buffer could not be cleared; older lines may appear first")
+    }
+  }
+  {
+    var err = uc.deviceUC.ForceStop(ctx, serial, applicationID)
+    if (err != null) {
+      launchLogger.Debug(`Force-stop before launch failed: ${err}`)
+    }
+  }
+  var component, errNext4 = uc.deviceUC.LauncherComponent(ctx, serial, applicationID)
+  err = errNext4
+  if (err != null) {
+    return null, err
+  }
+  {
+    var _, err = uc.deviceUC.StartActivity(ctx, serial, component)
+    if (err != null) {
+      return null, err
+    }
+  }
+  var pid = 0
+  for (var attempt = 0; attempt < 10 && pid == 0; attempt++) {
+    pid = uc.deviceUC.AppPID(ctx, serial, applicationID)
+    if (pid == 0) {
+      var sleepErr = uc.sleep(ctx, 300*launchTime.Millisecond)
+      if (sleepErr != null) {
+        break
+      }
+    }
+  }
+  var launch = &LaunchResult{
+    Serial:        serial,
+    ApplicationID: applicationID,
+    APKPath:       result.APKPath,
+    Component:     component,
+    PID:           pid,
+    Profile:       profileName,
+  }
+  if (pid == 0) {
+    println(out, `Opened ${applicationID} on ${serial}, but no running process was seen yet; following its logs.`)
+  } else {
+    println(out, `Opened ${applicationID} on ${serial} (pid ${pid:d}).`)
+  }
+  if (opts.NoLogs) {
+    return launch, null
+  }
+  err = uc.followLogs(ctx, LogsOptions{
+      Package:  applicationID,
+      Device:   serial,
+      Method:   string(method),
+      Source:   "logcat",
+      MinLevel: LogInfo,
+      All:      opts.AllLogs,
+      Lines:    0,
+      Follow:   true,
+      Clear:    false,
+      Out:      out,
+      Color:    opts.Color,
+    })
+  if (err != null) {
+    return launch, err
+  }
+  return launch, null
+}
+
+export { LaunchOptions, LaunchResult, LaunchUseCase, NewLaunchUseCase, PreflightDevice, Run }

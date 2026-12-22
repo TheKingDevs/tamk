@@ -255,6 +255,13 @@ func addFileToZip(zipPath: string, filePath: string): error {
       return err
     }
   }
+  // Windows refuses to replace a file that is still open.
+  {
+    var err = reader.Close()
+    if (err != null) {
+      return err
+    }
+  }
   return zipOs.Rename(tmpName, zipPath)
 }
 
@@ -332,6 +339,13 @@ func addEntriesToZip(zipPath: string, entries: map[string]string): error {
   }
   {
     var err = tmp.Close()
+    if (err != null) {
+      return err
+    }
+  }
+  // Windows refuses to replace a file that is still open.
+  {
+    var err = reader.Close()
     if (err != null) {
       return err
     }

@@ -1,0 +1,544 @@
+package usecase
+
+import gradleTestOs from "os"
+import gradleTestFilepath from "path/filepath"
+import gradleTestStrings from "strings"
+
+// AnonShape876dc7 is a record shape transcribed from an anonymous
+// struct type in the Go original.
+interface AnonShape876dc7 {
+  name: string
+  settings: string
+  appBuild: string
+  extra: func(t: *TestT, dir: string)
+  wantSub: string
+}
+
+const extManifestXML = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.acme.myapp"
+    android:versionCode="7"
+    android:versionName="1.2.3">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
+    <application android:label="MyApp">
+        <activity android:name=".MainActivity" android:exported="true" />
+    </application>
+</manifest>
+`
+
+// writeExportableProject builds a ui_apk project with the files the
+// Gradle export reads, including a keystore that must never be copied.
+func writeExportableProject(t: *TestT, configJSON: string): string {
+  t.Helper()
+  var dir = writeExtProject(t, configJSON)
+  writeExtFile(t, dir, "AndroidManifest.xml", extManifestXML)
+  writeExtFile(t, dir, "res/values/strings.xml", "<resources><string name=\"app_name\">MyApp</string></resources>\n")
+  writeExtFile(t, dir, "src/main/kotlin/com/acme/myapp/MainActivity.kt", "package com.acme.myapp\n")
+  writeExtFile(t, dir, "secret/project.keystore", "KEYSTORE-MARKER-DO-NOT-COPY")
+  return dir
+}
+
+func TestGradleExportWritesProject() {
+  var t = newTestT()
+  defer t.finish()
+  var configJSON = gradleTestStrings.Replace(extUIConfig, `"target_sdk": 36`,
+    `"target_sdk": 36, "dependencies": ["com.google.code.gson:gson:2.11.0", "androidx.core:core-ktx:1.13.1"]`, 1)
+  var dir = writeExportableProject(t, configJSON)
+  var out = gradleTestFilepath.Join(t.TempDir(), "exported")
+  var got, err = ExportGradle(dir, out, false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (got != out) {
+    t.Errorf("ExportGradle returned %q, want %q", got, out)
+  }
+  var settings = readExtFile(t, gradleTestFilepath.Join(out, "settings.gradle.kts"))
+  for (var want of []string{`rootProject.name = "MyApp"`, `include(":app")`, "google()", "mavenCentral()"}) {
+    if (!gradleTestStrings.Contains(settings, want)) {
+      t.Errorf("settings.gradle.kts missing %q:\n%s", want, settings)
+    }
+  }
+  var rootBuild = readExtFile(t, gradleTestFilepath.Join(out, "build.gradle.kts"))
+  for (var want of []string{ `id("com.android.application") version "` + agpVersion + `"`, `id("org.jetbrains.kotlin.android") version "` + kotlinGradleVer + `"`, }) {
+    if (!gradleTestStrings.Contains(rootBuild, want)) {
+      t.Errorf("build.gradle.kts missing %q:\n%s", want, rootBuild)
+    }
+  }
+  var wrapperProps = readExtFile(t, gradleTestFilepath.Join(out, "gradle", "wrapper", "gradle-wrapper.properties"))
+  if (!gradleTestStrings.Contains(wrapperProps, "gradle-"+gradleVersion+"-bin.zip") || !gradleTestStrings.Contains(wrapperProps, "distributionSha256Sum="+gradleDistSHA256)) {
+    t.Errorf("wrapper properties not pinned:\n%s", wrapperProps)
+  }
+  {
+    var info, err = gradleTestOs.Stat(gradleTestFilepath.Join(out, "gradle", "wrapper", "gradle-wrapper.jar"))
+    if (err != null || info.Size() == 0) {
+      t.Errorf("gradle-wrapper.jar missing or empty: %v", err)
+    }
+  }
+  {
+    var info, err = gradleTestOs.Stat(gradleTestFilepath.Join(out, "gradlew"))
+    if (err != null || info.Mode().Perm()&0o100 == 0) {
+      t.Errorf("gradlew missing or not executable: %v", err)
+    }
+  }
+  {
+    var _, err = gradleTestOs.Stat(gradleTestFilepath.Join(out, "gradlew.bat"))
+    if (err != null) {
+      t.Errorf("gradlew.bat missing: %v", err)
+    }
+  }
+  var appBuild = readExtFile(t, gradleTestFilepath.Join(out, "app", "build.gradle.kts"))
+  for (var want of []string{ `namespace = "com.acme.myapp"`, `applicationId = "com.acme.myapp"`, "minSdk = 24", "targetSdk = 36", "compileSdk = 36", "versionCode = 7", `versionName = "1.2.3"`, `implementation("androidx.core:core-ktx:1.13.1")`, `implementation("com.google.code.gson:gson:2.11.0")`, }) {
+    if (!gradleTestStrings.Contains(appBuild, want)) {
+      t.Errorf("app/build.gradle.kts missing %q:\n%s", want, appBuild)
+    }
+  }
+  if (gradleTestStrings.Index(appBuild, "androidx.core") > gradleTestStrings.Index(appBuild, "com.google.code.gson")) {
+    t.Errorf("dependencies not sorted:\n%s", appBuild)
+  }
+  var manifest = readExtFile(t, gradleTestFilepath.Join(out, "app", "src", "main", "AndroidManifest.xml"))
+  if (gradleTestStrings.Contains(manifest, `package=`) || gradleTestStrings.Contains(manifest, "uses-sdk") || gradleTestStrings.Contains(manifest, "versionCode") || gradleTestStrings.Contains(manifest, "versionName")) {
+    t.Errorf("exported manifest still carries Gradle-owned attributes:\n%s", manifest)
+  }
+  if (!gradleTestStrings.Contains(manifest, "MainActivity")) {
+    t.Errorf("exported manifest lost the activity:\n%s", manifest)
+  }
+  {
+    var got = readExtFile(t, gradleTestFilepath.Join(out, "app", "src", "main", "res", "values", "strings.xml"))
+    if (!gradleTestStrings.Contains(got, "MyApp")) {
+      t.Errorf("res not copied: %q", got)
+    }
+  }
+  {
+    var got = readExtFile(t, gradleTestFilepath.Join(out, "app", "src", "main", "java", "com", "acme", "myapp", "MainActivity.kt"))
+    if (!gradleTestStrings.Contains(got, "package com.acme.myapp")) {
+      t.Errorf("kotlin sources not copied: %q", got)
+    }
+  }
+  var profile = readExtFile(t, gradleTestFilepath.Join(out, "app", "src", "main", "java", "com", "acme", "myapp", "TamkBuildProfile.kt"))
+  if (!gradleTestStrings.Contains(profile, `const val NAME: String = "production"`) || !gradleTestStrings.Contains(profile, `const val APPLICATION_ID: String = "com.acme.myapp"`)) {
+    t.Errorf("generated build profile:\n%s", profile)
+  }
+  {
+    var _, err = gradleTestOs.Stat(gradleTestFilepath.Join(out, "app", "src", "main", "java", "com", "acme", "myapp", "TamkLog.kt"))
+    if (err != null) {
+      t.Errorf("generated TamkLog.kt missing: %v", err)
+    }
+  }
+}
+
+func TestGradleExportNeverCopiesKeystoreOrPassword() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeExportableProject(t, extUIConfig)
+  var out = gradleTestFilepath.Join(t.TempDir(), "exported")
+  {
+    var _, err = ExportGradle(dir, out, false)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var err = gradleTestFilepath.Walk(out, func(path: string, info: gradleTestOs.FileInfo, err: error): error {
+      if (err != null || info.IsDir()) {
+        return err
+      }
+      if (gradleTestStrings.HasSuffix(path, ".keystore")) {
+        t.Errorf("keystore copied into the export: %s", path)
+      }
+      var data, errNext1 = gradleTestOs.ReadFile(path)
+      err = errNext1
+      if (err != null) {
+        return err
+      }
+      if (gradleTestStrings.Contains(string(data), "KEYSTORE-MARKER-DO-NOT-COPY")) {
+        t.Errorf("keystore bytes found in %s", path)
+      }
+      return null
+    })
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var example = readExtFile(t, gradleTestFilepath.Join(out, "keystore.properties.example"))
+  if (!gradleTestStrings.Contains(example, "storePassword=\n") || !gradleTestStrings.Contains(example, "keyPassword=\n")) {
+    t.Errorf("keystore.properties.example carries a password:\n%s", example)
+  }
+  var gitignore = readExtFile(t, gradleTestFilepath.Join(out, ".gitignore"))
+  if (!gradleTestStrings.Contains(gitignore, "keystore.properties") || !gradleTestStrings.Contains(gitignore, "*.keystore")) {
+    t.Errorf("export .gitignore does not cover signing material:\n%s", gitignore)
+  }
+}
+
+func TestGradleExportRefusals() {
+  var t = newTestT()
+  defer t.finish()
+  var consoleConfig = `{"type":"console","name":"MyCli","version":"1.0.0","company":"acme","package":"com.acme.mycli"}`
+  var consoleDir = writeExtProject(t, consoleConfig)
+  {
+    var _, err = ExportGradle(consoleDir, gradleTestFilepath.Join(t.TempDir(), "out"), false)
+    if (err == null || !gradleTestStrings.Contains(err.Error(), "console")) {
+      t.Errorf("export console error = %v", err)
+    }
+  }
+  var dir = writeExportableProject(t, extUIConfig)
+  var out = t.TempDir()
+  writeExtFile(t, out, "keep.txt", "mine\n")
+  {
+    var _, err = ExportGradle(dir, out, false)
+    if (err == null || !gradleTestStrings.Contains(err.Error(), "--force")) {
+      t.Errorf("export into non-empty dir error = %v, want --force refusal", err)
+    }
+  }
+  {
+    var got = readExtFile(t, gradleTestFilepath.Join(out, "keep.txt"))
+    if (got != "mine\n") {
+      t.Errorf("existing file changed without force: %q", got)
+    }
+  }
+  {
+    var _, err = ExportGradle(dir, out, true)
+    if (err != null) {
+      t.Errorf("export with force: %v", err)
+    }
+  }
+  var noManifest = writeExtProject(t, extUIConfig)
+  {
+    var _, err = ExportGradle(noManifest, gradleTestFilepath.Join(t.TempDir(), "out"), false)
+    if (err == null) {
+      t.Errorf("export without AndroidManifest.xml succeeded")
+    }
+  }
+}
+
+func TestGradleExportWebAppAndCompose() {
+  var t = newTestT()
+  defer t.finish()
+  var webDir = writeExtProject(t, extWebConfig)
+  writeExtFile(t, webDir, "AndroidManifest.xml", gradleTestStrings.ReplaceAll(extManifestXML, "com.acme.myapp", "com.acme.myweb"))
+  writeExtFile(t, webDir, "src/main/assets/index.html", "<html/>\n")
+  writeExtFile(t, webDir, "src/main/kotlin/com/acme/myweb/MainActivity.kt", "package com.acme.myweb\n")
+  var webOut = gradleTestFilepath.Join(t.TempDir(), "web-export")
+  {
+    var _, err = ExportGradle(webDir, webOut, false)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var appBuild = readExtFile(t, gradleTestFilepath.Join(webOut, "app", "build.gradle.kts"))
+  if (!gradleTestStrings.Contains(appBuild, `implementation("`+webBrowserCoordinate+`")`)) {
+    t.Errorf("webapp export missing the browser dependency:\n%s", appBuild)
+  }
+  {
+    var _, err = gradleTestOs.Stat(gradleTestFilepath.Join(webOut, "app", "src", "main", "java", "com", "acme", "myweb", "TamkWebRuntime.kt"))
+    if (err != null) {
+      t.Errorf("webapp export missing generated runtime: %v", err)
+    }
+  }
+  {
+    var got = readExtFile(t, gradleTestFilepath.Join(webOut, "app", "src", "main", "assets", "index.html"))
+    if (got != "<html/>\n") {
+      t.Errorf("webapp assets not copied: %q", got)
+    }
+  }
+  var composeConfig = gradleTestStrings.Replace(extUIConfig, `"ui_framework": "xml"`, `"ui_framework": "compose"`, 1)
+  var composeDir = writeExportableProject(t, composeConfig)
+  var composeOut = gradleTestFilepath.Join(t.TempDir(), "compose-export")
+  {
+    var _, err = ExportGradle(composeDir, composeOut, false)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var rootBuild = readExtFile(t, gradleTestFilepath.Join(composeOut, "build.gradle.kts"))
+  if (!gradleTestStrings.Contains(rootBuild, "org.jetbrains.kotlin.plugin.compose")) {
+    t.Errorf("compose export missing the compose plugin:\n%s", rootBuild)
+  }
+  appBuild = readExtFile(t, gradleTestFilepath.Join(composeOut, "app", "build.gradle.kts"))
+  if (!gradleTestStrings.Contains(appBuild, "compose = true")) {
+    t.Errorf("compose export does not enable compose:\n%s", appBuild)
+  }
+  for (var coordinate of ComposeRootCoordinates()) {
+    if (!gradleTestStrings.Contains(appBuild, `implementation("`+coordinate+`")`)) {
+      t.Errorf("compose export missing default dependency %s:\n%s", coordinate, appBuild)
+    }
+  }
+}
+
+// writeGradleProject builds the supported-subset Gradle fixture.
+func writeGradleProject(t: *TestT, settings: string, appBuild: string): string {
+  t.Helper()
+  var dir = t.TempDir()
+  if (settings != "") {
+    writeExtFile(t, dir, "settings.gradle.kts", settings)
+  }
+  if (appBuild != "") {
+    writeExtFile(t, dir, "app/build.gradle.kts", appBuild)
+  }
+  writeExtFile(t, dir, "app/src/main/AndroidManifest.xml", `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="MyApp">
+        <activity android:name=".MainActivity" android:exported="true" />
+    </application>
+</manifest>
+`)
+  writeExtFile(t, dir, "app/src/main/res/values/strings.xml", "<resources/>\n")
+  writeExtFile(t, dir, "app/src/main/java/com/acme/myapp/MainActivity.kt", "package com.acme.myapp\n")
+  return dir
+}
+
+const extGradleSettings = "rootProject.name = \"MyApp\"\ninclude(\":app\")\n"
+
+const extGradleAppBuild = `plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.acme.myapp"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "com.acme.myapp"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 11
+        versionName = "3.1.0"
+    }
+}
+
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.androidx.core)
+    implementation(libs.gson)
+}
+`
+
+func TestGradleAnalyzeImportLiteralsAndCatalog() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeGradleProject(t, extGradleSettings, extGradleAppBuild)
+  writeExtFile(t, dir, "gradle/libs.versions.toml", `[versions]
+core = "1.13.1"
+
+[libraries]
+androidx-core = { module = "androidx.core:core-ktx", version.ref = "core" }
+gson = "com.google.code.gson:gson:2.11.0"
+`)
+  var report, err = AnalyzeGradleImport(dir)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (len(report.Unsupported) != 0) {
+    t.Fatalf("unsupported = %v, want none", report.Unsupported)
+  }
+  var project = report.Project
+  if (project.PackageName != "com.acme.myapp" || project.MinSDK != 26 || project.TargetSDK != 35 || project.VersionCode != 11 || project.Version != "3.1.0") {
+    t.Errorf("project = %+v", project)
+  }
+  if (project.Type != "ui_apk" || project.UIFramework != "xml") {
+    t.Errorf("project type/framework = %s/%s, want ui_apk/xml", project.Type, project.UIFramework)
+  }
+  var wantDeps = map[string]bool{
+    "com.squareup.okhttp3:okhttp:4.12.0": false,
+    "androidx.core:core-ktx:1.13.1":      false,
+    "com.google.code.gson:gson:2.11.0":   false,
+  }
+  for (var dependency of project.Dependencies) {
+    {
+      var _, ok = wantDeps[dependency]
+      if (!ok) {
+        t.Errorf("unexpected dependency %q", dependency)
+      }
+    }
+    wantDeps[dependency] = true
+  }
+  for (var dependency, seen of wantDeps) {
+    if (!seen) {
+      t.Errorf("dependency %q not resolved from literals/catalog", dependency)
+    }
+  }
+}
+
+func TestGradleAnalyzeImportTypeDetection() {
+  var t = newTestT()
+  defer t.finish()
+  var composeBuild = gradleTestStrings.Replace(extGradleAppBuild, `id("org.jetbrains.kotlin.android")`,
+    "id(\"org.jetbrains.kotlin.android\")\n    id(\"org.jetbrains.kotlin.plugin.compose\")", 1)
+  var composeDir = writeGradleProject(t, extGradleSettings, composeBuild)
+  var report, err = AnalyzeGradleImport(composeDir)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.Project.UIFramework != "compose") {
+    t.Errorf("compose project framework = %q", report.Project.UIFramework)
+  }
+  var webBuild = gradleTestStrings.Replace(extGradleAppBuild, "com.acme.myapp", "com.acme.myweb", -1)
+  var webDir = writeGradleProject(t, extGradleSettings, webBuild)
+  writeExtFile(t, webDir, "app/src/main/assets/index.html", "<html/>\n")
+  writeExtFile(t, webDir, "app/src/main/AndroidManifest.xml",
+    "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"><application><activity android:name=\".MainActivity\" /></application><!-- WebView --></manifest>\n")
+  report, err = AnalyzeGradleImport(webDir)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (report.Project.Type != "webapp" || report.Project.WebMode != "internal") {
+    t.Errorf("web project type/mode = %s/%s, want webapp/internal", report.Project.Type, report.Project.WebMode)
+  }
+}
+
+func TestGradleAnalyzeImportUnsupportedItemized() {
+  var t = newTestT()
+  defer t.finish()
+  var cases = []AnonShape876dc7{
+    {"multi module", "include(\":app\", \":lib\")\n", extGradleAppBuild, null, "only a single :app module"},
+    {"other module", "include(\":feature\")\n", extGradleAppBuild, null, "only a single :app module"},
+    {"product flavors", extGradleSettings, extGradleAppBuild + "\nandroid { productFlavors { create(\"free\") } }\n", null, "product flavors"},
+    {"flavor dimensions", extGradleSettings, extGradleAppBuild + "\nandroid { flavorDimensions += \"tier\" }\n", null, "flavor dimensions"},
+    {"kapt", extGradleSettings, extGradleAppBuild + "\ndependencies { kapt(\"com.example:processor:1.0\") }\n", null, "kapt annotation processing"},
+    {"ksp", extGradleSettings, extGradleAppBuild + "\ndependencies { ksp(\"com.example:processor:1.0\") }\n", null, "KSP annotation processing"},
+    {"project dependency", extGradleSettings, extGradleAppBuild + "\ndependencies { implementation(project(\":lib\")) }\n", null, "project dependencies"},
+    {"file dependency", extGradleSettings, extGradleAppBuild + "\ndependencies { implementation(files(\"libs/a.jar\")) }\n", null, "local file dependencies"},
+    {"build config field", extGradleSettings, extGradleAppBuild + "\nandroid { defaultConfig { buildConfigField(\"String\", \"X\", \"\\\"y\\\"\") } }\n", null, "generated BuildConfig fields"},
+    {"native build", extGradleSettings, extGradleAppBuild + "\nandroid { externalNativeBuild { cmake { } } }\n", null, "native CMake/NDK build"},
+    {"unresolved catalog", extGradleSettings, extGradleAppBuild, null, "could not be resolved"},
+    {"no literal package", extGradleSettings, "android { defaultConfig { minSdk = 24 } }\n", null, "no literal namespace/applicationId"},
+    {"groovy settings", "", extGradleAppBuild, func(t: *TestT, dir: string) {
+        writeExtFile(t, dir, "settings.gradle", "include ':app'\n")
+      }, "Groovy build files"},
+  }
+  for (var tc of cases) {
+    var dir = writeGradleProject(t, tc.settings, tc.appBuild)
+    if (tc.extra != null) {
+      tc.extra(t, dir)
+    }
+    var report, err = AnalyzeGradleImport(dir)
+    if (err != null) {
+      t.Errorf("%s: analyze error %v", tc.name, err)
+      continue
+    }
+    var joined = gradleTestStrings.Join(report.Unsupported, "\n")
+    if (!gradleTestStrings.Contains(joined, tc.wantSub)) {
+      t.Errorf("%s: unsupported = %v, want substring %q", tc.name, report.Unsupported, tc.wantSub)
+    }
+    // Import must refuse with the itemized list, writing nothing.
+    var out = gradleTestFilepath.Join(t.TempDir(), "imported")
+    {
+      var _, err = ImportGradle(dir, out, "MyApp")
+      if (err == null || !gradleTestStrings.Contains(err.Error(), tc.wantSub)) {
+        t.Errorf("%s: import error = %v, want itemized refusal", tc.name, err)
+      }
+    }
+    {
+      var _, err = gradleTestOs.Stat(gradleTestFilepath.Join(out, "tamk.config"))
+      if (!gradleTestOs.IsNotExist(err)) {
+        t.Errorf("%s: import wrote a project despite unsupported constructs", tc.name)
+      }
+    }
+  }
+}
+
+func TestGradleAnalyzeImportMissingFiles() {
+  var t = newTestT()
+  defer t.finish()
+  {
+    var _, err = AnalyzeGradleImport(t.TempDir())
+    if (err == null || !gradleTestStrings.Contains(err.Error(), "settings.gradle.kts")) {
+      t.Errorf("analyze empty dir error = %v", err)
+    }
+  }
+  var dir = writeGradleProject(t, extGradleSettings, "")
+  {
+    var _, err = AnalyzeGradleImport(dir)
+    if (err == null || !gradleTestStrings.Contains(err.Error(), "app/build.gradle.kts")) {
+      t.Errorf("analyze without app build error = %v", err)
+    }
+  }
+}
+
+func TestGradleImportCreatesTamkProject() {
+  var t = newTestT()
+  defer t.finish()
+  var appBuild = gradleTestStrings.Replace(extGradleAppBuild, "    implementation(libs.androidx.core)\n    implementation(libs.gson)\n", "", 1)
+  var dir = writeGradleProject(t, extGradleSettings, appBuild)
+  var out = gradleTestFilepath.Join(t.TempDir(), "ImportedApp")
+  var got, err = ImportGradle(dir, out, "")
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (got != out) {
+    t.Errorf("ImportGradle returned %q, want %q", got, out)
+  }
+  var configText = readExtFile(t, gradleTestFilepath.Join(out, "tamk.config"))
+  for (var want of []string{ `"name": "ImportedApp"`, `"package": "com.acme.myapp"`, `"company": "acme"`, `"version": "3.1.0"`, `"version_code": 11`, `"min_sdk": 26`, "com.squareup.okhttp3:okhttp:4.12.0", `"profiles"`, }) {
+    if (!gradleTestStrings.Contains(configText, want)) {
+      t.Errorf("imported tamk.config missing %q:\n%s", want, configText)
+    }
+  }
+  var manifest = readExtFile(t, gradleTestFilepath.Join(out, "AndroidManifest.xml"))
+  for (var want of []string{`package="com.acme.myapp"`, "uses-sdk", `android:minSdkVersion="26"`}) {
+    if (!gradleTestStrings.Contains(manifest, want)) {
+      t.Errorf("imported manifest missing %q:\n%s", want, manifest)
+    }
+  }
+  {
+    var got = readExtFile(t, gradleTestFilepath.Join(out, "src", "main", "kotlin", "com", "acme", "myapp", "MainActivity.kt"))
+    if (!gradleTestStrings.Contains(got, "package com.acme.myapp")) {
+      t.Errorf("imported sources missing: %q", got)
+    }
+  }
+  {
+    var _, err = gradleTestOs.Stat(gradleTestFilepath.Join(out, "res", "values", "strings.xml"))
+    if (err != null) {
+      t.Errorf("imported res missing: %v", err)
+    }
+  }
+  {
+    var _, err = ImportGradle(dir, out, "Again")
+    if (err == null || !gradleTestStrings.Contains(err.Error(), "not empty")) {
+      t.Errorf("import into non-empty dir error = %v", err)
+    }
+  }
+}
+
+func TestGradleExportDefaultOutDir() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeExportableProject(t, extUIConfig)
+  var out, err = ExportGradle(dir, "", false)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (out != dir+"-gradle") {
+    t.Errorf("default export dir = %q, want %q", out, dir+"-gradle")
+  }
+  {
+    var _, err = gradleTestOs.Stat(gradleTestFilepath.Join(out, "settings.gradle.kts"))
+    if (err != null) {
+      t.Errorf("default export missing settings: %v", err)
+    }
+  }
+}
+
+func TestGradleImportKotlinSourceRoot() {
+  var t = newTestT()
+  defer t.finish()
+  var appBuild = gradleTestStrings.Replace(extGradleAppBuild, "    implementation(libs.androidx.core)\n    implementation(libs.gson)\n", "", 1)
+  var dir = writeGradleProject(t, extGradleSettings, appBuild)
+  {
+    var err = gradleTestOs.RemoveAll(gradleTestFilepath.Join(dir, "app", "src", "main", "java"))
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  writeExtFile(t, dir, "app/src/main/kotlin/com/acme/myapp/MainActivity.kt", "package com.acme.myapp\n")
+  var out = gradleTestFilepath.Join(t.TempDir(), "ImportedApp")
+  {
+    var _, err = ImportGradle(dir, out, "ImportedApp")
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  {
+    var got = readExtFile(t, gradleTestFilepath.Join(out, "src", "main", "kotlin", "com", "acme", "myapp", "MainActivity.kt"))
+    if (!gradleTestStrings.Contains(got, "package com.acme.myapp")) {
+      t.Errorf("kotlin-root sources not imported: %q", got)
+    }
+  }
+}

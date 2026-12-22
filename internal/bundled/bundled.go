@@ -30,7 +30,7 @@ import (
 // turn a future dotfile template into a missing-template failure at
 // runtime instead of a build-time fact.
 //
-//go:embed all:templates all:pages libraries.json
+//go:embed all:templates all:pages all:gradle libraries.json
 var assets embed.FS
 
 // Page returns one file of a page tamk serves itself, for example
@@ -111,6 +111,20 @@ func Load(overrideRoot, projectType, name string) (data []byte, overridePath str
 			projectType, name, override, err)
 	}
 	return data, "", nil
+}
+
+// GradleWrapperJar returns the pinned Gradle wrapper jar written
+// into exported projects, so an export builds without a prior
+// Gradle installation. It is the official wrapper from the Gradle
+// 8.9.0 tag (sha256 498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17);
+// the distribution it downloads is pinned by URL and SHA-256 in
+// gradle-wrapper.properties.
+func GradleWrapperJar() []byte {
+	data, err := assets.ReadFile("gradle/gradle-wrapper.jar")
+	if err != nil {
+		panic(fmt.Sprintf("bundled gradle wrapper unreadable: %v", err))
+	}
+	return data
 }
 
 // LibrariesJSON returns the bundled library catalog. The returned slice

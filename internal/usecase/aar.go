@@ -247,6 +247,18 @@ type manifestAttr struct {
 	Value string
 }
 
+// Manifest element names for the components tamk inspects and
+// rewrites, shared so the merge, hardening and quality passes can
+// never disagree on a spelling.
+const (
+	componentApplication   = "application"
+	componentActivity      = "activity"
+	componentActivityAlias = "activity-alias"
+	componentService       = "service"
+	componentReceiver      = "receiver"
+	componentProvider      = "provider"
+)
+
 type manifestNode struct {
 	Name     string
 	Attrs    []manifestAttr
@@ -417,6 +429,10 @@ func mergeManifests(appData []byte, libs []*aarLibrary) ([]byte, error) {
 }
 
 func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error) {
+	return mergeManifestTreeForApplication(appData, libs, "")
+}
+
+func mergeManifestTreeForApplication(appData []byte, libs []*aarLibrary, applicationPackage string) (*manifestNode, error) {
 	app, err := parseManifest(appData)
 	if err != nil {
 		return nil, err
@@ -425,6 +441,10 @@ func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error
 	if appPackage == "" {
 		return nil, fmt.Errorf("app AndroidManifest.xml has no package attribute")
 	}
+	if applicationPackage == "" {
+		applicationPackage = appPackage
+	}
+	expandApplicationPlaceholders(app, appPackage, applicationPackage)
 
 	// Collect app-side removals first.
 	removed := map[string]bool{}
@@ -433,7 +453,7 @@ func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error
 
 	var libNSDecls []manifestAttr
 	appSDK := app.child("uses-sdk")
-	appApplication := app.child("application")
+	appApplication := app.child(componentApplication)
 
 	for _, lib := range libs {
 		if len(lib.ManifestData) == 0 {
@@ -451,7 +471,7 @@ func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error
 			case "uses-sdk":
 				mergeUsesSDK(app, appSDK, child)
 				appSDK = app.child("uses-sdk")
-			case "application":
+			case componentApplication:
 				if appApplication == nil {
 					app.Children = append(app.Children, child)
 					appApplication = child
@@ -492,7 +512,7 @@ func mergeManifestTree(appData []byte, libs []*aarLibrary) (*manifestNode, error
 	if appApplication != nil {
 		for _, element := range appApplication.Children {
 			switch element.Name {
-			case "activity", "activity-alias", "service", "receiver":
+			case componentActivity, componentActivityAlias, componentService, componentReceiver:
 				if element.attr("android:exported") == "" && element.child("intent-filter") != nil {
 					element.setAttr("android:exported", "false")
 				}
@@ -632,7 +652,7 @@ func prepareLibraryManifest(root *manifestNode, libPackage, appPackage string) {
 			n.Attrs[i].Value = value
 		}
 		switch n.Name {
-		case "application", "activity", "activity-alias", "service", "receiver", "provider", "instrumentation":
+		case componentApplication, componentActivity, componentActivityAlias, componentService, componentReceiver, componentProvider, "instrumentation":
 			if name := n.attr("android:name"); strings.HasPrefix(name, ".") && libPackage != "" {
 				n.setAttr("android:name", libPackage+name)
 			}

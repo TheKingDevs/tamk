@@ -1,0 +1,368 @@
+package usecase
+
+import lockReportContext from "context"
+import lockReportJson from "encoding/json"
+import lockReportOs from "os"
+import lockReportFilepath from "path/filepath"
+import lockReportRuntime from "runtime"
+import lockReportSort from "sort"
+import lockReportTime from "time"
+import lockReportConfig from "tamk/config"
+import lockReportEntity from "tamk/entity"
+import lockReportTools from "tamk/tools"
+import lockReportLogger from "tamk/logger"
+
+// LockFileName is the per-project reproducibility lockfile. It pins
+// the tool archives and every resolved dependency by SHA-256, so a
+// later build on another machine either uses byte-identical inputs
+// or says exactly which input changed.
+const LockFileName = "tamk.lock.json"
+
+interface LockedDependency {
+  Coordinate: string `json:"coordinate"`
+  File: string `json:"file"`
+  URL: string `json:"url,omitempty"`
+  SHA256: string `json:"sha256"`
+  Source: string `json:"source"` // maven or installed
+}
+
+interface ProjectLock {
+  SchemaVersion: int `json:"schemaVersion"`
+  TamkVersion: string `json:"tamkVersion"`
+  Tools: []lockReportTools.ToolDownloadPin `json:"tools"`
+  Dependencies: []LockedDependency `json:"dependencies"`
+}
+
+interface BuildReportArtifact {
+  Path: string `json:"path"`
+  Size: int64 `json:"size"`
+  SizeDelta: int64 `json:"sizeDelta"`
+  SHA256: string `json:"sha256"`
+}
+
+interface BuildReport {
+  SchemaVersion: int `json:"schemaVersion"`
+  Project: string `json:"project"`
+  Profile: string `json:"profile"`
+  ApplicationID: string `json:"applicationId"`
+  VersionName: string `json:"versionName"`
+  VersionCode: int `json:"versionCode"`
+  CacheHit: bool `json:"cacheHit"`
+  DurationMS: int64 `json:"durationMs"`
+  StartedAt: string `json:"startedAt"`
+  Artifacts: []BuildReportArtifact `json:"artifacts"`
+  LockFile: string `json:"lockFile"`
+}
+
+// writeBuildArtifacts writes tamk.lock.json and
+// .tamk/build-report.json after a successful build (cache hits
+// included, with cacheHit=true and the real measured duration).
+// Failures here never fail a build that already produced its
+// artifact; they are named as warnings instead.
+func (uc: *BuildProjectUseCase) writeBuildArtifacts(project: *lockReportEntity.Project, input: BuildInput, env: *BuildEnvironment, result: *lockReportEntity.BuildResult) {
+  var lock, err = buildProjectLock(uc.cfg, env)
+  if (err != null) {
+    lockReportLogger.Warn("The lockfile could not be written: " + err.Error())
+  } else {
+    var err = verifyAndWriteLock(input.ProjectPath, lock)
+    if (err != null) {
+      lockReportLogger.Warn("The lockfile was not updated: " + err.Error())
+    }
+  }
+  var report = BuildReport{
+    SchemaVersion: 1,
+    Project:       project.Name,
+    Profile:       input.resolved.Name,
+    ApplicationID: input.applicationPackage(project),
+    VersionName:   input.versionName(project),
+    VersionCode:   project.VersionCode,
+    CacheHit:      input.cacheHit,
+    DurationMS:    lockReportTime.Since(input.startedAt).Milliseconds(),
+    StartedAt:     input.startedAt.UTC().Format(lockReportTime.RFC3339),
+    LockFile:      LockFileName,
+  }
+  var previous = readBuildReport(input.ProjectPath)
+  var previousSizes = map[string]int64{}
+  if (previous != null) {
+    for (var artifact of previous.Artifacts) {
+      previousSizes[lockReportFilepath.Base(artifact.Path)] = artifact.Size
+    }
+  }
+  for (var path of []string{result.APKPath, result.AABPath}) {
+    if (path == "") {
+      continue
+    }
+    var info, err = lockReportOs.Stat(path)
+    if (err != null) {
+      continue
+    }
+    var sum, _ = fileSHA256(path)
+    var artifact = BuildReportArtifact{
+      Path:   lockReportFilepath.Base(path),
+      Size:   info.Size(),
+      SHA256: sum,
+    }
+    {
+      var old, ok = previousSizes[artifact.Path]
+      if (ok) {
+        artifact.SizeDelta = artifact.Size - old
+      }
+    }
+    report.Artifacts = append(report.Artifacts, artifact)
+  }
+  result.Profile = report.Profile
+  result.ApplicationID = report.ApplicationID
+  result.CacheHit = report.CacheHit
+  result.DurationMS = report.DurationMS
+  var reportPath = lockReportFilepath.Join(input.ProjectPath, ".tamk", "build-report.json")
+  {
+    var err = writeJSONAtomic(reportPath, report)
+    if (err != null) {
+      lockReportLogger.Warn("The build report could not be written: " + err.Error())
+      return
+    }
+  }
+  result.ReportPath = reportPath
+}
+
+func buildProjectLock(cfg: *lockReportConfig.Config, env: *BuildEnvironment): (*ProjectLock, error) {
+  var lock = &ProjectLock{
+    SchemaVersion: 1,
+    TamkVersion:   lockReportConfig.DisplayVersion(),
+    Tools:         lockReportTools.DownloadPins(lockReportRuntime.GOOS),
+  }
+  var seen = map[string]bool{}
+  for (var artifact of env.artifacts) {
+    var path = artifactCachePath(cfg, artifact)
+    var sum, err = fileSHA256(path)
+    if (err != null) {
+      return null, err
+    }
+    if (artifact.SHA256 != "" && artifact.SHA256 != sum) {
+      return null, error(`cached ${artifact.Coordinate.String()} does not match its published checksum; delete the cache or run 'tamk setup'`)
+    }
+    lock.Dependencies = append(lock.Dependencies, LockedDependency{
+        Coordinate: artifact.Coordinate.String(),
+        File:       artifact.File,
+        URL:        artifact.URL,
+        SHA256:     sum,
+        Source:     "maven",
+      })
+    seen[path] = true
+  }
+  for (var path of env.allFiles) {
+    if (seen[path]) {
+      continue
+    }
+    var sum, err = fileSHA256(path)
+    if (err != null) {
+      return null, err
+    }
+    lock.Dependencies = append(lock.Dependencies, LockedDependency{
+        Coordinate: lockReportFilepath.Base(path),
+        File:       lockReportFilepath.Base(path),
+        SHA256:     sum,
+        Source:     "installed",
+      })
+  }
+  lockReportSort.Slice(lock.Dependencies, func(i: int, j: int): bool {
+      if (lock.Dependencies[i].Coordinate == lock.Dependencies[j].Coordinate) {
+        return lock.Dependencies[i].File < lock.Dependencies[j].File
+      }
+      return lock.Dependencies[i].Coordinate < lock.Dependencies[j].Coordinate
+    })
+  return lock, null
+}
+
+// verifyAndWriteLock refuses to silently re-pin a dependency whose
+// bytes changed under the same coordinate: that is exactly the
+// supply-chain change a lockfile exists to catch. New coordinates
+// and a tamk upgrade update the lock.
+func verifyAndWriteLock(projectPath: string, lock: *ProjectLock): error {
+  var path = lockReportFilepath.Join(projectPath, LockFileName)
+  {
+    var data, err = lockReportOs.ReadFile(path)
+    if (err == null) {
+      var existing: ProjectLock
+      var unmarshalErr = lockReportJson.Unmarshal(data, &existing)
+      if (unmarshalErr != null) {
+        return error(`${LockFileName} is not valid JSON; fix it or delete it to regenerate`)
+      }
+      var known = map[string]string{}
+      for (var dependency of existing.Dependencies) {
+        known[dependency.Source+"\x00"+dependency.Coordinate+"\x00"+dependency.File] = dependency.SHA256
+      }
+      for (var dependency of lock.Dependencies) {
+        var key = dependency.Source + "\x00" + dependency.Coordinate + "\x00" + dependency.File
+        var old, ok = known[key]
+        if (ok && old != dependency.SHA256) {
+          return error(`${dependency.Coordinate} changed bytes under the same coordinate (locked sha256 ${old}, now ${dependency.SHA256}); investigate before deleting ${LockFileName} to re-pin`)
+        }
+      }
+    }
+  }
+  return writeJSONAtomic(path, lock)
+}
+
+func readBuildReport(projectPath: string): *BuildReport {
+  var data, err = lockReportOs.ReadFile(lockReportFilepath.Join(projectPath, ".tamk", "build-report.json"))
+  if (err != null) {
+    return null
+  }
+  var report: BuildReport
+  if (lockReportJson.Unmarshal(data, &report) != null) {
+    return null
+  }
+  return &report
+}
+
+func writeJSONAtomic(path: string, value: any): error {
+  var data, err = lockReportJson.MarshalIndent(value, "", "  ")
+  if (err != null) {
+    return err
+  }
+  data = append(data, '\n')
+  {
+    var err = lockReportOs.MkdirAll(lockReportFilepath.Dir(path), 0o755)
+    if (err != null) {
+      return err
+    }
+  }
+  var tmp = path + ".tmp"
+  {
+    var err = lockReportOs.WriteFile(tmp, data, 0o644)
+    if (err != null) {
+      return err
+    }
+  }
+  return lockReportOs.Rename(tmp, path)
+}
+
+// LockProject resolves the project's dependencies and writes the
+// lockfile without building, for CI jobs that want the lock checked
+// in before the first build.
+func (uc: *BuildProjectUseCase) LockProject(ctx: lockReportContext.Context, projectPath: string): (string, error) {
+  var project, err = uc.projRepo.Load(ctx, projectPath)
+  if (err != null) {
+    return "", error("failed to load project", err)
+  }
+  var env, errNext1 = uc.prepareBuildEnvironment(ctx, project, projectPath)
+  err = errNext1
+  if (err != null) {
+    return "", err
+  }
+  var lock, errNext2 = buildProjectLock(uc.cfg, env)
+  err = errNext2
+  if (err != null) {
+    return "", err
+  }
+  {
+    var err = verifyAndWriteLock(projectPath, lock)
+    if (err != null) {
+      return "", err
+    }
+  }
+  return lockReportFilepath.Join(projectPath, LockFileName), null
+}
+
+// verifyExistingLock is the --locked / lock --check gate: the
+// checked-in lock must exist and name exactly the dependencies the
+// build resolved, byte for byte. Tool pins are platform-specific
+// and are not compared across machines; dependency bytes are.
+func verifyExistingLock(projectPath: string, lock: *ProjectLock): error {
+  var path = lockReportFilepath.Join(projectPath, LockFileName)
+  var data, err = lockReportOs.ReadFile(path)
+  if (err != null) {
+    return error(`no ${LockFileName} in the project; run 'tamk lock' and commit it before building with --locked`)
+  }
+  var existing: ProjectLock
+  {
+    var err = lockReportJson.Unmarshal(data, &existing)
+    if (err != null) {
+      return error(`${LockFileName} is not valid JSON; fix it or delete it and run 'tamk lock'`)
+    }
+  }
+  if (existing.SchemaVersion != lock.SchemaVersion) {
+    return error(`${LockFileName} schema ${existing.SchemaVersion:d} is not supported by this tamk (schema ${lock.SchemaVersion:d}); run 'tamk lock' to regenerate`)
+  }
+  var key = func(d: LockedDependency): string {
+    return d.Source + "\x00" + d.Coordinate + "\x00" + d.File
+  }
+  var locked = map[string]string{}
+  for (var dependency of existing.Dependencies) {
+    if (len(dependency.SHA256) != 64) {
+      return error(`${LockFileName} entry ${dependency.Coordinate} has no valid sha256; run 'tamk lock' to regenerate`)
+    }
+    locked[key(dependency)] = dependency.SHA256
+  }
+  var resolved = map[string]string{}
+  for (var dependency of lock.Dependencies) {
+    resolved[key(dependency)] = dependency.SHA256
+  }
+  var problems: []string
+  for (var k, sum of resolved) {
+    var old, ok = locked[k]
+    if (!ok) {
+      problems = append(problems, "new dependency not in the lock: "+lockNameForKey(lock, k))
+    } else if (old != sum) {
+      problems = append(problems, `${lockNameForKey(lock, k)} changed bytes under the same coordinate (locked sha256 ${old}, now ${sum})`)
+    }
+  }
+  for (var k in locked) {
+    {
+      var _, ok = resolved[k]
+      if (!ok) {
+        problems = append(problems, "locked dependency no longer resolved: "+lockNameForKey(&existing, k))
+      }
+    }
+  }
+  if (len(problems) > 0) {
+    lockReportSort.Strings(problems)
+    return error(`dependencies do not match ${LockFileName}:
+  - ${joinLines(problems)}
+Investigate, then run 'tamk lock' to update it deliberately`)
+  }
+  return null
+}
+
+func lockNameForKey(lock: *ProjectLock, key: string): string {
+  for (var dependency of lock.Dependencies) {
+    if (dependency.Source+"\x00"+dependency.Coordinate+"\x00"+dependency.File == key) {
+      return dependency.Coordinate
+    }
+  }
+  return key
+}
+
+func joinLines(lines: []string): string {
+  var out = ""
+  for (var i, line of lines) {
+    if (i > 0) {
+      out += "\n  - "
+    }
+    out += line
+  }
+  return out
+}
+
+// CheckLock resolves the project's dependencies and verifies them
+// against the checked-in lockfile without writing anything.
+func (uc: *BuildProjectUseCase) CheckLock(ctx: lockReportContext.Context, projectPath: string): error {
+  var project, err = uc.projRepo.Load(ctx, projectPath)
+  if (err != null) {
+    return error("failed to load project", err)
+  }
+  var env, errNext3 = uc.prepareBuildEnvironment(ctx, project, projectPath)
+  err = errNext3
+  if (err != null) {
+    return err
+  }
+  var lock, errNext4 = buildProjectLock(uc.cfg, env)
+  err = errNext4
+  if (err != null) {
+    return err
+  }
+  return verifyExistingLock(projectPath, lock)
+}
+
+export { LockFileName, LockProject, CheckLock }

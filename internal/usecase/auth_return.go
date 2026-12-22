@@ -155,7 +155,7 @@ func ensureAuthReturnFilter(root *manifestNode, configured string) error {
 		return nil
 	}
 	u, _ := url.Parse(normalized)
-	app := root.child("application")
+	app := root.child(componentApplication)
 	if app == nil {
 		return fmt.Errorf("AndroidManifest.xml has no <application>, so the auth_return_url deep link cannot be declared")
 	}
@@ -213,7 +213,7 @@ func ensureAuthReturnFilter(root *manifestNode, configured string) error {
 func launcherActivity(app *manifestNode) *manifestNode {
 	var fallback *manifestNode
 	for _, child := range app.Children {
-		if child.Name != "activity" && child.Name != "activity-alias" {
+		if child.Name != componentActivity && child.Name != componentActivityAlias {
 			continue
 		}
 		if fallback == nil && strings.HasSuffix(child.attr("android:name"), "MainActivity") {

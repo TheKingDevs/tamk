@@ -1,0 +1,96 @@
+package usecase
+
+import launchTestContext from "context"
+import launchTestStrings from "strings"
+import launchTestConfig from "tamk/config"
+import launchTestEntity from "tamk/entity"
+
+func TestParseLaunchMethodRefusesLanAndLocal() {
+  var t = newTestT()
+  defer t.finish()
+  for (var name of []string{"usb", "wifi", "emulator", ""}) {
+    var _, err = parseLaunchMethod(name)
+    if (err != null) {
+      t.Errorf("parseLaunchMethod(%q) = %v, want accepted", name, err)
+    }
+  }
+  var _, err = parseLaunchMethod("lan")
+  if (err == null || !launchTestStrings.Contains(err.Error(), "cannot open the app")) {
+    t.Errorf("lan error = %v, want the working alternative named", err)
+  }
+  var _, errNext = parseLaunchMethod("local")
+  err = errNext
+  if (err == null || !launchTestStrings.Contains(err.Error(), "wireless debugging")) {
+    t.Errorf("local error = %v, want wireless debugging named", err)
+  }
+  var _, errNext2 = parseLaunchMethod("carrier-pigeon")
+  err = errNext2
+  if (err == null) {
+    t.Errorf("unknown method accepted")
+  }
+}
+
+// launchRefusalUseCase builds a launch use case whose build seam
+// records any call: refusals must happen before password or build
+// work, so a called seam is itself the failure.
+func launchRefusalUseCase(t: *TestT, built: *bool): *LaunchUseCase {
+  var cfg = &launchTestConfig.Config{TAMKHome: t.TempDir()}
+  var uc = &LaunchUseCase{cfg: cfg, deviceUC: NewDeviceUseCase(cfg), logs: NewLogsUseCase(cfg)}
+  uc.buildAPK = func(ctx: launchTestContext.Context, input: BuildInput): (*launchTestEntity.BuildResult, error) {
+    *built = true
+    return &launchTestEntity.BuildResult{Success: true, APKPath: "app.apk"}, null
+  }
+  return uc
+}
+
+func TestLaunchRefusesConsoleProjectBeforeBuild() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeExtProject(t,
+    `{"type":"console","name":"MyCli","version":"1.0.0","company":"acme","package":"com.acme.mycli"}`)
+  var built = false
+  var uc = launchRefusalUseCase(t, &built)
+  var _, err = uc.Run(launchTestContext.Background(),
+    LaunchOptions{ProjectPath: dir, Serial: "emulator-5554", NoLogs: true})
+  if (err == null || !launchTestStrings.Contains(err.Error(), "tamk run")) {
+    t.Errorf("console launch error = %v, want 'tamk run' named", err)
+  }
+  if (built) {
+    t.Errorf("console launch reached the build")
+  }
+}
+
+func TestLaunchRefusesUnknownProfileBeforeBuild() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writeExtProject(t, extUIConfig)
+  var built = false
+  var uc = launchRefusalUseCase(t, &built)
+  var _, err = uc.Run(launchTestContext.Background(),
+    LaunchOptions{ProjectPath: dir, Profile: "nope", Serial: "emulator-5554", NoLogs: true})
+  if (err == null || !launchTestStrings.Contains(err.Error(), "unknown build profile")) {
+    t.Errorf("unknown profile error = %v", err)
+  }
+  if (built) {
+    t.Errorf("unknown-profile launch reached the build")
+  }
+}
+
+func TestLaunchRefusesLanMethodBeforeProjectLoad() {
+  var t = newTestT()
+  defer t.finish()
+  var built = false
+  var uc = launchRefusalUseCase(t, &built)
+  var _, err = uc.Run(launchTestContext.Background(),
+    LaunchOptions{ProjectPath: t.TempDir(), Method: "lan", NoLogs: true})
+  if (err == null || !launchTestStrings.Contains(err.Error(), "cannot open the app")) {
+    t.Errorf("lan launch error = %v", err)
+  }
+  if (built) {
+    t.Errorf("lan launch reached the build")
+  }
+  var _, preflightErr = uc.PreflightDevice(launchTestContext.Background(), "", "local", null)
+  if (preflightErr == null || !launchTestStrings.Contains(preflightErr.Error(), "wireless debugging")) {
+    t.Errorf("local preflight error = %v", preflightErr)
+  }
+}

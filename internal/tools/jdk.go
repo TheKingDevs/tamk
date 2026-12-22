@@ -77,7 +77,7 @@ func jdkInstallGuidance(goos string, termux bool) string {
 // must therefore resolve through the JDK locations, not only the PATH.
 func IsJDKTool(name string) bool {
 	switch strings.TrimSuffix(name, ".exe") {
-	case "java", "keytool", "javac", "jarsigner":
+	case toolJava, toolKeytool, toolJavac, "jarsigner":
 		return true
 	}
 	return false
@@ -124,17 +124,17 @@ func ResolveJDKTool(name, toolsDir string) (string, error) {
 
 // ResolveKeytool resolves keytool; see ResolveJDKTool.
 func ResolveKeytool(toolsDir string) (string, error) {
-	return ResolveJDKTool("keytool", toolsDir)
+	return ResolveJDKTool(toolKeytool, toolsDir)
 }
 
 // ResolveJava resolves java; see ResolveJDKTool.
 func ResolveJava(toolsDir string) (string, error) {
-	return ResolveJDKTool("java", toolsDir)
+	return ResolveJDKTool(toolJava, toolsDir)
 }
 
 // ResolveJavac resolves javac; see ResolveJDKTool.
 func ResolveJavac(toolsDir string) (string, error) {
-	return ResolveJDKTool("javac", toolsDir)
+	return ResolveJDKTool(toolJavac, toolsDir)
 }
 
 func (r jdkResolver) resolve(name string) (string, error) {
@@ -247,8 +247,8 @@ func (r jdkResolver) executableIn(dir, base string) (string, bool) {
 }
 
 // termuxJVMBinDirs lists $PREFIX/lib/jvm/*/bin with java-21-openjdk
-// first and the remaining JVMs in descending name order, so an older
-// JDK still works when 21 is absent but never shadows it.
+// first and the remaining JVMs newest-first by numeric version, so
+// an older JDK still works when 21 is absent but never shadows it.
 func (r jdkResolver) termuxJVMBinDirs(prefix string) []string {
 	jvmRoot := filepath.Join(prefix, "lib", "jvm")
 	dirs := []string{filepath.Join(jvmRoot, "java-21-openjdk", "bin")}
@@ -261,8 +261,10 @@ func (r jdkResolver) termuxJVMBinDirs(prefix string) []string {
 }
 
 // globBinDirs returns <root>/<entry><suffix>/bin for every directory
-// entry under root, in descending entry-name order (newer JDK
-// versions sort after older ones).
+// entry under root, newest JDK first. The order is numeric per
+// version component, never lexicographic: as text "java-9-openjdk"
+// sorts after "java-17-openjdk" and "21.0.2" after "21.0.10", which
+// would let the older JDK shadow the newer one.
 func (r jdkResolver) globBinDirs(root, suffix string) []string {
 	entries, err := r.readDir(root)
 	if err != nil {
@@ -274,12 +276,55 @@ func (r jdkResolver) globBinDirs(root, suffix string) []string {
 			names = append(names, entry.Name())
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	sort.Slice(names, func(i, j int) bool {
+		return jdkDirSortsBefore(names[i], names[j])
+	})
 	dirs := make([]string, 0, len(names))
 	for _, name := range names {
 		dirs = append(dirs, filepath.Join(root, name+suffix, "bin"))
 	}
 	return dirs
+}
+
+// jdkDirSortsBefore reports whether JVM directory a is tried before
+// b: the higher numeric version first, a versioned name before an
+// unversioned one ("default-java"), and descending name order as
+// the deterministic tie-break.
+func jdkDirSortsBefore(a, b string) bool {
+	versionA, okA := jdkDirVersion(a)
+	versionB, okB := jdkDirVersion(b)
+	if okA && okB {
+		if cmp, known := CompareVersions(versionA, versionB); known && cmp != 0 {
+			return cmp > 0
+		}
+	} else if okA != okB {
+		return okA
+	}
+	return a > b
+}
+
+// jdkDirVersion extracts the first dotted numeric version in a JVM
+// directory name ("java-21.0.10-openjdk" -> "21.0.10",
+// "java-1.8.0-openjdk-amd64" -> "1.8.0", "temurin-21.jdk" -> "21").
+// Only that first token counts, so trailing architecture numbers
+// ("-amd64") never pose as a version component.
+func jdkDirVersion(name string) (string, bool) {
+	start := -1
+	for i := 0; i < len(name); i++ {
+		if name[i] >= '0' && name[i] <= '9' {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return "", false
+	}
+	end := start
+	for end < len(name) && ((name[end] >= '0' && name[end] <= '9') || name[end] == '.') {
+		end++
+	}
+	version := strings.TrimRight(name[start:end], ".")
+	return version, version != ""
 }
 
 func (r jdkResolver) desktopBinDirs() []string {
