@@ -1804,3 +1804,32 @@ android/arm64 cross-builds (42,251,233 bytes, aarch64 ELF).
 No `.gk` source changed: nothing in the new toolchain
 required a code change, and no syntax or stdlib novelty
 offered a proven gain worth rewriting working code for.
+
+## Prerelease v2.0.0-beta.2 published (2026-12-22)
+
+With the owner's explicit approval, `v2.0.0-beta.2` was
+published as a prerelease (not draft) at
+<https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.2>,
+tag on beta commit `30bd2b9`. Same command surface as
+v2.0.0-beta.1; what changed is the toolchain identity: the
+artifacts were built unstripped with Gecko master
+`e4c53d66e` built from a clean isolated worktree (the four
+uncommitted LSP-completion files in the main Gecko checkout
+were not included), after the full beta suite passed
+611/611 on that clean toolchain. Six assets with
+`SHA256SUMS.txt`; the downloaded linux/amd64 artifact
+verified by checksum, reported `v2.0.0-beta.2
+(experimental)` with commit `30bd2b9`, and `doctor --json`
+returned valid schemaVersion 1 output. The `Tags` workflow
+validated the tag and skipped the Go release job, so no
+asset was overwritten this time.
+
+`tamk update` from the downloaded v2.0.0-beta.1 linux
+binary again failed with HTTP 403 from the GitHub API on
+this machine (rate limit), installing nothing and leaving
+the old binary intact. The real release list shows
+v2.0.0-beta.2 as the newer prerelease and the
+update-selection tests pin that a 2.0.0-beta.1 build selects
+it without downgrade; end-to-end self-update still needs a
+connection that is not rate-limited. Windows/macOS beta
+artifacts remain cross-built only.
