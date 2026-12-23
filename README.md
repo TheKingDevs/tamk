@@ -1,6 +1,6 @@
 # T.A.M.K — Termux APK Manager Kit
 
-> ## Beta experimental v2.0.0-beta.1 (Gecko) — para testar
+> ## Beta experimental v2.0.0-beta.2 (Gecko) — para testar
 >
 > **Esta branch (`beta`) é a versão experimental do tamk migrada
 > para a linguagem Gecko, publicada como prerelease. Ela não é a
@@ -11,7 +11,7 @@
 > (ex.: `tamk-beta`).
 >
 > **Baixar pronto (recomendado):**
-> [prerelease v2.0.0-beta.1](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.1)
+> [prerelease v2.0.0-beta.2](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.2)
 > — binários `tamk-linux-amd64`, `tamk-linux-arm64`,
 > `tamk-android-arm64` (Termux), `tamk-darwin-arm64` e
 > `tamk-windows-amd64.exe`, autossuficientes (templates e catálogo
@@ -76,7 +76,9 @@
 > - **`tamk update`** enxerga prereleases só em build prerelease e
 >   nunca oferece downgrade nem reinstalação; a seleção está
 >   testada e esta prerelease é o caminho de atualização da
->   v2.0.0-beta.
+>   v2.0.0-beta.1. A beta.2 foi buildada com a toolchain Gecko
+>   master `e4c53d66e` de árvore limpa, sem strip, para panic
+>   manter nomes de símbolo.
 >
 > Detalhes, comparativo Go × Gecko medido por fatia e limites:
 > [documentation/GECKO_MIGRATION.md](documentation/GECKO_MIGRATION.md)
