@@ -10,6 +10,9 @@ the binary says `(experimental)`.
 - Version: `{{VERSION}}`
 - Commit: `{{COMMIT}}`
 - Built: `{{DATE}}`
+- Toolchain: Gecko master `e4c53d66e`, built from a clean
+  tree (no uncommitted changes), artifacts unstripped so
+  panic traces keep symbol names.
 
 ## What is proven
 
@@ -18,7 +21,17 @@ the binary says `(experimental)`.
   verified), dev preview, install QR page, device
   list/pair/disconnect/use, libs, setup, run, shell, update
   check, completions for bash/zsh/fish/powershell.
-- New in this prerelease: `doctor` (human and `--json`),
+- New since v2.0.0-beta.1: the same command surface,
+  rebuilt and re-proven with the current Gecko toolchain
+  (master `e4c53d66e`): runtime mutex spin fix, trimpath by
+  default, cached run/test links, seeded stdlib cache,
+  structured diagnostics and `gecko cache info/clean` for
+  contributors. The release script now records the
+  toolchain and warns when it predates `e4c53d66e`; strip
+  stays opt-in (`TAMK_BETA_STRIP=1`) because an experimental
+  beta needs panic symbols more than the measured ~15%
+  size cut. No `.gk` source changed for the new toolchain.
+- Command surface from v2.0.0-beta.1: `doctor` (human and `--json`),
   pinned tool checksums, `tamk.lock.json` with
   `build --locked`/`--report-json`, build profiles, Gradle
   `export`/`import` for simple projects, `lint`, `analyze`,
@@ -51,7 +64,12 @@ the binary says `(experimental)`.
   proof on real systems.
 - **`tamk update`** sees prereleases only from a prerelease
   build and never offers a downgrade or reinstall; this
-  prerelease is the update path from v2.0.0-beta.
+  prerelease is the update path from v2.0.0-beta.1.
+- **Toolchain cache invalidation** is a named residue: a
+  stale Gecko build cache once produced a spurious
+  undefined-method error while building Gecko itself, cured
+  by `gecko cache clean`. It is tracked as toolchain work,
+  not worked around in tamk.
 
 ## Downloads
 

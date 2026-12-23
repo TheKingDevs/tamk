@@ -6,6 +6,16 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Changed
+
+- **Experimental Gecko beta v2.0.0-beta.2 prerelease**: same
+  command surface as v2.0.0-beta.1, rebuilt and re-proven
+  with the current Gecko toolchain (master `e4c53d66e`,
+  clean tree, unstripped artifacts). The beta.1 artifacts
+  recorded no toolchain identity; `scripts/release-beta.sh`
+  now prints the toolchain and warns when it predates
+  `e4c53d66e`. Strip stays opt-in via `TAMK_BETA_STRIP=1`.
+
 ### Added
 
 - **Doctor, profiles, lockfile, quality commands, Gradle bridge,
