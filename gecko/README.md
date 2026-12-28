@@ -1,10 +1,10 @@
-# tamk 2.0.0-beta.3 — experimental Gecko migration
+# tamk 2.0.0-beta.4 — experimental Gecko migration
 
 > **Experimental. Not the official tamk release.**
 >
 > This directory is the whole tamk program migrated from Go to
 > the Gecko language, published as the experimental prerelease
-> [v2.0.0-beta.3](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.3).
+> [v2.0.0-beta.4](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.4).
 > The official, supported version of tamk remains the Go
 > implementation on the `main` branch until the migration is
 > proven safe. Nothing built from here is a stable or official
@@ -18,7 +18,7 @@
 - `main` — official release line, in Go. Untouched by the migration.
 - `test` — where migration slices are attempted and proven.
 - `beta` — only slices that passed on `test` land here, as the base
-  of `tamk-2.0.0-beta.3`. Still experimental, still not official.
+  of `tamk-2.0.0-beta.4`. Still experimental, still not official.
 
 ## What is migrated
 
@@ -152,10 +152,18 @@ unstripped. v2.0.0-beta.3 adds the MCP server for AI clients
 without installing (`tamk preview`, honest fidelity per app
 type) and the full security scan (`tamk scan`, deep
 jadx/apktool pinned by `tamk setup --scan-tools`), on the
-same clean `e4c53d66e` toolchain, unstripped.
+same clean `e4c53d66e` toolchain, unstripped. v2.0.0-beta.4
+fixes what the real-Termux validation of beta.3 found:
+preview listing probes the engines actually installed and
+promises only the fidelity generation delivers, internal
+WebApp previews fall back to a labeled wireframe without
+Chromium, the wireframe footer fits the PNG, the opencode
+MCP setup is documented, and `tamk update` is channel-aware
+(beta builds update to the next beta; reaching beta.4 from
+beta.2/beta.3 is one last manual download).
 
 Ready-made binaries (no toolchain needed) are on the
-[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.3);
+[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.4);
 verify downloads against its `SHA256SUMS.txt`.
 
 ## Building

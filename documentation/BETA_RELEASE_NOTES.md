@@ -14,62 +14,54 @@ the binary says `(experimental)`.
   tree (no uncommitted changes), artifacts unstripped so
   panic traces keep symbol names.
 
-## What is new since v2.0.0-beta.2
+## What is new since v2.0.0-beta.3
 
-- **MCP server for AI clients** — `tamk mcp [--workspace <dir>]`
-  serves the Model Context Protocol on stdio (revision
-  2026-07-28 stateless with `server/discover`, plus the legacy
-  `initialize` handshake back to 2024-11-05) with 21 typed
-  tools over the same use cases as the CLI: `list_templates`,
-  `list_apps`, `create_app`, `build_app`, `analyze_app`,
-  `lint_app`, `test_app`, `doctor`, `list_devices`,
-  `adb_connect`, `install_app`, `launch_app`, `get_logs`,
-  `export_gradle`, `import_gradle`, `lock_project`,
-  `check_lock`, `list_libraries`, `list_previews`,
-  `preview_app` and `scan_app`. Tools are confined to the
-  workspace root after symlink resolution, the keystore
-  password comes only from `TAMK_KEYSTORE_PASSWORD` in the
-  server environment (never a tool argument), pairing codes
-  are not accepted, and stdout carries JSON-RPC only. No HTTP
-  transport, no shell tool, no silent downloads. See
-  `documentation/MCP.md`.
-- **App preview without installing** — `tamk preview` renders
-  one screen to PNG, and the MCP `preview_app` tool returns
-  the PNG as image content an agent can show the user.
-  Fidelity is reported honestly per app type: WebApps get a
-  real headless-Chromium screenshot (network off unless
-  `--allow-network`; external URLs need that opt-in and
-  private/metadata addresses are refused), Compose `@Preview`
-  renders faithfully through the Android CLI preview engine
-  when it is installed (the counter template now ships a
-  `@Preview` composable), and XML layouts, Compose without
-  that engine and console apps get a labeled approximate
-  wireframe — never presented as a screenshot. `--faithful`
-  refuses the wireframe and names the setup step instead.
-- **Full security scan** — `tamk scan <apk|aab> [--deep]`
-  audits a built package (exported components, permissions,
-  deep links, signature schemes, DEX indicators, redacted
-  secrets, endpoints, obfuscation coverage, signature guard)
-  with severity and confidence per finding, located evidence,
-  an attack path and an ordered correction plan. The embedded
-  pass always runs and never executes the package; `--deep`
-  adds jadx/apktool decompilation when those tools are
-  installed and reports them as skipped, naming the setup
-  step, when they are absent. A scan never downloads
-  anything.
-- **Pinned jadx/apktool in setup** —
-  `tamk setup --scan-tools` downloads jadx 1.5.7 and apktool
-  3.0.3 from their official releases, verified against pinned
-  SHA-256 digests before anything is extracted or run, into
-  the managed tools directory, atomically and idempotently
-  (`--force` re-downloads intact copies, a corrupted copy is
-  repaired, a JDK 21+ preflight runs before any download).
-  The default `tamk setup` never downloads them (about 90 MB
-  together; only `scan --deep` needs them). Resolution
-  precedence for scan and doctor: explicit path,
-  `TAMK_JADX`/`TAMK_APKTOOL`, the pinned managed copy, then
-  `PATH`, with version and origin reported; doctor lists them
-  as optional info, never a build-environment failure.
+This prerelease carries the fixes for everything the
+real-device validation of v2.0.0-beta.3 on Termux (opencode
+driving the MCP server as a common user would) found:
+
+- **Preview fidelity tells the truth about this environment**
+  — `list_previews` and `tamk preview --list` now probe for a
+  headless Chromium and the Android CLI and report the
+  fidelity, engine and setup warning generation will actually
+  deliver here; listing and generation share one plan, so a
+  Termux without those engines no longer hears `faithful` and
+  receives a wireframe or an error.
+- **WebApp preview without Chromium** — an internal WebApp
+  falls back to a labeled approximate wireframe drawn
+  statically from the local HTML (no JavaScript executed,
+  nothing fetched, no browser downloaded behind your back).
+  An external WebApp without a browser is `unavailable`
+  instead of an invented picture of a site never seen.
+- **Wireframe footer fits** — the approximate-preview label
+  is no longer clipped at the bottom edge at any supported
+  size, descenders included.
+- **`tamk update` respects its channel** — a prerelease build
+  updates to the next prerelease or the stable after it, a
+  stable build is never pushed onto a prerelease, and
+  drafts, same-version and downgrades are never offered,
+  with checksum verification and the atomic swap unchanged.
+  **One last manual download:** binaries published before
+  this fix (v2.0.0-beta.2, v2.0.0-beta.3) refuse prerelease
+  targets, so reaching v2.0.0-beta.4 from them is a manual
+  download; from v2.0.0-beta.4 on, beta-to-beta is
+  `tamk update` again.
+- **opencode setup documented** — `documentation/MCP.md`
+  now shows the opencode registration proven on a real
+  Termux device, next to the generic `mcpServers` form.
+
+Still present from v2.0.0-beta.3: the MCP server for AI
+clients (`tamk mcp [--workspace <dir>]`, 21 typed tools
+confined to the workspace, keystore password only from
+`TAMK_KEYSTORE_PASSWORD`, no pairing code, stdout JSON-RPC
+only), PNG app preview without installing (`tamk preview`,
+MCP `preview_app` returning image content), the full
+security scan (`tamk scan <apk|aab> [--deep]`, severity and
+confidence per finding, redacted evidence, ordered
+correction plan) and pinned jadx 1.5.7 / apktool 3.0.3 in
+`tamk setup --scan-tools` (SHA-256-pinned official
+artifacts, never in the default setup, a scan never
+downloads anything).
 
 ## What is proven
 
@@ -93,9 +85,25 @@ the binary says `(experimental)`.
   builds for the simple, counter (Compose) and webLab
   templates, with clean logs and the keystore password shown
   only as asterisks.
-- The test suite: 631 cases covering the migrated packages,
-  including the MCP protocol, preview fidelity and scan
-  findings.
+- The test suite: 635 cases covering the migrated packages,
+  including the MCP protocol, preview fidelity per
+  environment, scan findings and the channel-aware update
+  matrix.
+- On a real Android phone under Termux: the published
+  v2.0.0-beta.3 artifact was driven end to end by opencode
+  over MCP as a common user — projects created from the
+  simple, counter and webLab templates, signed release APKs
+  built, analyzed and scanned, deep scan with the pinned
+  managed jadx/apktool (apktool resource decoding, including
+  its native `aapt2`, proven on Termux/arm64) and previews
+  rendered without installing anything. The fixes above were
+  then revalidated on the same device with a proof binary:
+  honest `list_previews`, WebApp fallback wireframe and the
+  footer fully inside the PNG.
+- A proof binary stamped v2.0.0-beta.2 with the update fix
+  updated itself to the real published v2.0.0-beta.3
+  artifact (checksum verified, atomic swap); a
+  stable-stamped proof binary was offered no prerelease.
 
 ## Known limits, stated plainly
 
@@ -116,25 +124,18 @@ the binary says `(experimental)`.
   and `list_previews` reports that degraded fidelity up front
   with the setup step. XML and console previews are
   approximate by design.
-- **Deep scan tools are proven on linux/amd64.** apktool
-  embeds a native `aapt2` for resource decoding that may not
-  run on Termux/arm64; manifest and smali decoding should
-  still work there, but full resource decoding on the phone
-  is not promised until proven on a real device.
 - **Play internal** is a generated workflow only, never run
   against Google Play. **NDK/C/C++** templates and WebApp
   camera/files/biometrics are not included. A real Gradle
   build of an exported project, macOS and Docker still lack
   proof on real systems.
-- **`tamk update` between prereleases is fixed in source, not
-  yet in a published binary**: a v2.0.0-beta.2 binary sees
-  v2.0.0-beta.3 in the release list but refuses it as
-  non-installable. The channel-aware check (prerelease builds
-  update to the next prerelease or the stable after it; stable
-  builds are never pushed onto a prerelease; drafts,
-  same-version and downgrades never offered) lands with the
-  next publication, so already-published binaries need one
-  last manual download.
+- **`tamk update` from an already-published beta still
+  needs one manual download**: v2.0.0-beta.2 and
+  v2.0.0-beta.3 binaries refuse prerelease targets, so they
+  cannot auto-update to v2.0.0-beta.4. Download this
+  prerelease manually once; from v2.0.0-beta.4 on,
+  beta-to-beta updates work through `tamk update`, and a
+  stable build is still never pushed onto a prerelease.
 - **Toolchain cache invalidation** is a named residue: a
   stale Gecko build cache once produced a spurious
   undefined-method error while building Gecko itself, cured
