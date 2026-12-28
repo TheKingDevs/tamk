@@ -1,0 +1,171 @@
+//go:build !windows
+package tools
+
+import scanToolsTestContext from "context"
+import scanToolsTestSha256 from "crypto/sha256"
+import scanToolsTestHex from "encoding/hex"
+import scanToolsTestHttp from "net/http"
+import scanToolsTestHttptest from "net/http/httptest"
+import scanToolsTestOs from "os"
+import scanToolsTestFilepath from "path/filepath"
+import scanToolsTestStrings from "strings"
+import scanToolsTestSyncAtomic from "sync/atomic"
+import { describe as scanToolsDescribe, expect as scanToolsExpect, it as scanToolsIt } from "gecko/test"
+
+func scanFixtureSHA(data: []byte): string {
+  var sum = scanToolsTestSha256.Sum256(data)
+  return scanToolsTestHex.EncodeToString(sum[:])
+}
+
+func fakeScanJava(): string {
+  var dir = toolsTempDir()
+  var path = scanToolsTestFilepath.Join(dir, "java")
+  writeToolsFile(path, "#!/bin/sh\ncase \"$*\" in *jadx*) echo 1.5.7;; *) echo 3.0.3;; esac\n", 0o700)
+  return path
+}
+
+func serveScanFixtures(jadxZip: []byte, apktoolJar: []byte): (*int64, func()) {
+  var hits: int64 = 0
+  var server = scanToolsTestHttptest.NewServer(scanToolsTestHttp.HandlerFunc(func(w: scanToolsTestHttp.ResponseWriter, r: *scanToolsTestHttp.Request) {
+        scanToolsTestSyncAtomic.AddInt64(&hits, 1)
+        if (scanToolsTestStrings.Contains(r.URL.Path, "jadx")) {
+          w.Write(jadxZip)
+          return
+        }
+        w.Write(apktoolJar)
+      }))
+  var oldJadxURL = jadxDownloadURL
+  var oldApktoolURL = apktoolDownloadURL
+  var oldJadxSHA = jadxDownloadSHA256
+  var oldApktoolSHA = apktoolDownloadSHA256
+  jadxDownloadURL = server.URL + "/jadx.zip"
+  apktoolDownloadURL = server.URL + "/apktool.jar"
+  jadxDownloadSHA256 = scanFixtureSHA(jadxZip)
+  apktoolDownloadSHA256 = scanFixtureSHA(apktoolJar)
+  return &hits, func() {
+    server.Close()
+    jadxDownloadURL = oldJadxURL
+    apktoolDownloadURL = oldApktoolURL
+    jadxDownloadSHA256 = oldJadxSHA
+    apktoolDownloadSHA256 = oldApktoolSHA
+  }
+}
+
+func scanFixtureArtifacts(): ([]byte, []byte) {
+  var jadxZip = zipBytesOf([]ZipEntry{
+      ZipEntry{name: "LICENSE", body: "license", mode: 0o644},
+      ZipEntry{name: "NOTICE", body: "notice", mode: 0o644},
+      ZipEntry{name: "README.md", body: "readme", mode: 0o644},
+      ZipEntry{name: "bin/jadx", body: "#!/bin/sh\n", mode: 0o755},
+      ZipEntry{name: "bin/jadx-gui", body: "#!/bin/sh\n", mode: 0o755},
+      ZipEntry{name: "lib/jadx-1.5.7-all.jar", body: "jadx-jar", mode: 0o644},
+    })
+  return jadxZip, []byte("apktool-jar")
+}
+
+func TestScanToolsSetup() {
+  scanToolsDescribe("pinned scan tools", () => {
+      scanToolsIt("pins the official releases exactly", () => {
+          scanToolsExpect(PinnedJadxVersion).toBe("1.5.7")
+          scanToolsExpect(PinnedApktoolVersion).toBe("3.0.3")
+          scanToolsExpect(JadxDownloadURL).toBe("https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip")
+          scanToolsExpect(ApktoolDownloadURL).toBe("https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar")
+          scanToolsExpect(JadxSHA256).toBe("1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3")
+          scanToolsExpect(ApktoolSHA256).toBe("dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423")
+        })
+      scanToolsIt("installs atomically, idempotently, repairs and forces", () => {
+          var jadxZip, apktoolJar = scanFixtureArtifacts()
+          var hits, restore = serveScanFixtures(jadxZip, apktoolJar)
+          defer restore()
+          var java = fakeScanJava()
+          var toolsDir = toolsTempDir()
+          defer scanToolsTestOs.RemoveAll(toolsDir)
+          var ctx = scanToolsTestContext.Background()
+          scanToolsExpect(installScanTools(ctx, toolsDir, false, java)).toBeNull()
+          scanToolsExpect(int(scanToolsTestSyncAtomic.LoadInt64(hits))).toBe(2)
+          var _, statErr = scanToolsTestOs.Stat(scanToolsTestFilepath.Join(toolsDir, "scan", "jadx-1.5.7", "bin", "jadx"))
+          scanToolsExpect(scanToolsTestOs.IsNotExist(statErr)).toBe(true)
+          var resolution, ok = ResolveScanTool(toolsDir, ToolJadx, "")
+          scanToolsExpect(ok).toBe(true)
+          scanToolsExpect(resolution.Origin).toBe("managed")
+          scanToolsExpect(resolution.Version).toBe(PinnedJadxVersion)
+          scanToolsExpect(resolution.Argv[1]).toBe("-cp")
+          scanToolsExpect(resolution.Argv[3]).toBe("jadx.cli.JadxCLI")
+          var apkResolution, apkOK = ResolveScanTool(toolsDir, ToolApktool, "")
+          scanToolsExpect(apkOK).toBe(true)
+          scanToolsExpect(apkResolution.Argv[1]).toBe("-jar")
+          scanToolsExpect(installScanTools(ctx, toolsDir, false, java)).toBeNull()
+          scanToolsExpect(int(scanToolsTestSyncAtomic.LoadInt64(hits))).toBe(2)
+          var jar = scanToolsTestFilepath.Join(toolsDir, "scan", "apktool-3.0.3", "apktool_3.0.3.jar")
+          writeToolsFile(jar, "corrupt", 0o644)
+          scanToolsExpect(installScanTools(ctx, toolsDir, false, java)).toBeNull()
+          scanToolsExpect(int(scanToolsTestSyncAtomic.LoadInt64(hits))).toBe(3)
+          var data, readErr = scanToolsTestOs.ReadFile(jar)
+          scanToolsExpect(readErr).toBeNull()
+          scanToolsExpect(string(data)).toBe("apktool-jar")
+          scanToolsExpect(installScanTools(ctx, toolsDir, true, java)).toBeNull()
+          scanToolsExpect(int(scanToolsTestSyncAtomic.LoadInt64(hits))).toBe(5)
+        })
+      scanToolsIt("refuses a checksum mismatch and installs nothing", () => {
+          var jadxZip, apktoolJar = scanFixtureArtifacts()
+          var _, restore = serveScanFixtures(jadxZip, apktoolJar)
+          defer restore()
+          jadxDownloadSHA256 = scanToolsTestStrings.Repeat("0", 64)
+          var toolsDir = toolsTempDir()
+          defer scanToolsTestOs.RemoveAll(toolsDir)
+          var err = installScanTools(scanToolsTestContext.Background(), toolsDir, false, fakeScanJava())
+          scanToolsExpect(err != null).toBe(true)
+          scanToolsExpect(scanToolsTestStrings.Contains(err.Error(), "checksum")).toBe(true)
+          var _, statErr = scanToolsTestOs.Stat(scanToolsTestFilepath.Join(toolsDir, "scan", "jadx-1.5.7"))
+          scanToolsExpect(scanToolsTestOs.IsNotExist(statErr)).toBe(true)
+        })
+      scanToolsIt("refuses a traversal archive", () => {
+          var jadxZip = zipBytesOf([]ZipEntry{
+              ZipEntry{name: "../evil", body: "evil", mode: 0o644},
+              ZipEntry{name: "lib/jadx-1.5.7-all.jar", body: "jadx-jar", mode: 0o644},
+            })
+          var _, apktoolJar = scanFixtureArtifacts()
+          var _, restore = serveScanFixtures(jadxZip, apktoolJar)
+          defer restore()
+          var toolsDir = toolsTempDir()
+          defer scanToolsTestOs.RemoveAll(toolsDir)
+          var err = installScanTools(scanToolsTestContext.Background(), toolsDir, false, fakeScanJava())
+          scanToolsExpect(err != null).toBe(true)
+          scanToolsExpect(scanToolsTestStrings.Contains(err.Error(), "escapes")).toBe(true)
+          var _, statErr = scanToolsTestOs.Stat(scanToolsTestFilepath.Join(toolsDir, "evil"))
+          scanToolsExpect(scanToolsTestOs.IsNotExist(statErr)).toBe(true)
+        })
+      scanToolsIt("resolves explicit, environment, managed, then PATH", () => {
+          var saved = scrubToolsEnv()
+          defer restoreToolsEnv(saved)
+          var toolsDir = toolsTempDir()
+          defer scanToolsTestOs.RemoveAll(toolsDir)
+          var managed = scanToolsTestFilepath.Join(toolsDir, "scan", "jadx-1.5.7", "lib", "jadx-1.5.7-all.jar")
+          writeToolsFile(managed, "jar", 0o644)
+          var pathDir = toolsTempDir()
+          defer scanToolsTestOs.RemoveAll(pathDir)
+          writeToolsFile(scanToolsTestFilepath.Join(pathDir, "jadx"), "#!/bin/sh\n", 0o700)
+          scanToolsTestOs.Setenv("PATH", pathDir)
+          scanToolsTestOs.Setenv("TAMK_JADX", "")
+          var resolution, ok = ResolveScanTool(toolsDir, ToolJadx, "")
+          scanToolsExpect(ok).toBe(true)
+          scanToolsExpect(resolution.Origin).toBe("managed")
+          var envTool = scanToolsTestFilepath.Join(toolsTempDir(), "jadx-env.jar")
+          writeToolsFile(envTool, "jar", 0o644)
+          scanToolsTestOs.Setenv("TAMK_JADX", envTool)
+          resolution, ok = ResolveScanTool(toolsDir, ToolJadx, "")
+          scanToolsExpect(resolution.Origin).toBe("environment")
+          var explicit = scanToolsTestFilepath.Join(toolsTempDir(), "jadx-explicit")
+          writeToolsFile(explicit, "bin", 0o700)
+          resolution, ok = ResolveScanTool(toolsDir, ToolJadx, explicit)
+          scanToolsExpect(resolution.Origin).toBe("explicit")
+          var _, missingOK = ResolveScanTool(toolsDir, ToolJadx, scanToolsTestFilepath.Join(toolsTempDir(), "missing"))
+          scanToolsExpect(missingOK).toBe(false)
+          scanToolsTestOs.Setenv("TAMK_JADX", "")
+          scanToolsTestOs.Remove(managed)
+          resolution, ok = ResolveScanTool(toolsDir, ToolJadx, "")
+          scanToolsExpect(ok).toBe(true)
+          scanToolsExpect(resolution.Origin).toBe("path")
+        })
+    })
+}

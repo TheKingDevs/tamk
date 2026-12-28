@@ -144,6 +144,9 @@ func (uc: *DoctorUseCase) RunWithOptions(ctx: doctorContext.Context, opts: Docto
   for (var name of doctorToolNames) {
     add(uc.toolCheck(ctx, name, opts.NoProbe))
   }
+  for (var name of doctorTools.ScanToolNames) {
+    add(uc.scanToolCheck(ctx, name, opts.NoProbe))
+  }
   add(uc.androidJarCheck())
   add(uc.deviceCheck(ctx))
   if (opts.ProjectPath != "") {
@@ -189,6 +192,54 @@ func (uc: *DoctorUseCase) toolCheck(ctx: doctorContext.Context, name: string, no
   if (version != "" && version != "unknown") {
     check.Detail = origin + ", version " + version
   }
+  return check
+}
+
+// scanToolCheck reports one optional deep-scan tool. Absence is
+// info, never a failure: building apps does not need jadx or
+// apktool, only scan --deep does, and the fix names the
+// explicit setup group that provisions the pinned copies.
+func (uc: *DoctorUseCase) scanToolCheck(ctx: doctorContext.Context, name: string, noProbe: bool): DoctorCheck {
+  var resolution, ok = doctorTools.ResolveScanTool(uc.cfg.ToolsDir, name, "")
+  if (!ok) {
+    return DoctorCheck{
+      ID: "tool." + name, Name: name, Status: "info",
+      Detail: "not installed; only needed for the deep security scan",
+      Fix: "run 'tamk setup --scan-tools' to download the pinned copy",
+    }
+  }
+  var origin = "system copy"
+  switch (resolution.Origin) {
+    case "environment": {
+      origin = "environment override"
+    }
+    case "managed": {
+      origin = "pinned copy"
+    }
+    default {
+    }
+  }
+  var check = DoctorCheck{ID: "tool." + name, Name: name, Status: "ok", Path: resolution.Path, Detail: origin}
+  if (noProbe) {
+    check.Detail = origin + "; version not probed (--no-probe)"
+    return check
+  }
+  var version = doctorTools.ProbeVersion(ctx, append(resolution.Argv, "--version"))
+  check.Version = version
+  if (version == "unknown") {
+    check.Status = "warn"
+    check.Detail = origin + ", but its version could not be read; it may not run"
+    check.Fix = "run 'tamk setup --scan-tools --force' to repair the pinned copy"
+    return check
+  }
+  if (doctorTools.BelowMinimum(name, version)) {
+    var minimum, _ = doctorTools.MinimumVersion(name)
+    check.Status = "warn"
+    check.Detail = `${origin}, version ${version} is below the supported minimum ${minimum}`
+    check.Fix = "run 'tamk setup --scan-tools' to provision the pinned copy"
+    return check
+  }
+  check.Detail = origin + ", version " + version
   return check
 }
 

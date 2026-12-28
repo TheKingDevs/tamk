@@ -41,6 +41,21 @@ func (uc: *SetupEnvironmentUseCase) DownloadMissingSetupTools(ctx: environmentSe
   return uc.toolManager().DownloadMissingTools(ctx, names)
 }
 
+// ExecuteScanTools provisions only the optional deep-scan
+// tools (jadx and apktool) for setup --scan-tools. They are not
+// part of the default setup: together they download about 90 MB
+// that building apps never needs.
+func (uc: *SetupEnvironmentUseCase) ExecuteScanTools(ctx: environmentSetupContext.Context, force: bool): error {
+  environmentSetupLogger.Step("Preparing the deep-scan tools...")
+  environmentSetupLogger.Debug(`Detected environment: ${uc.cfg.Env}`)
+  var err = environmentSetupTools.InstallScanTools(ctx, uc.cfg.ToolsDir, force)
+  if (err != null) {
+    return err
+  }
+  environmentSetupLogger.Success("Deep-scan tools ready: 'tamk scan --deep' will use them")
+  return null
+}
+
 func (uc: *SetupEnvironmentUseCase) Execute(ctx: environmentSetupContext.Context): error {
   environmentSetupLogger.Step("Preparing everything you need...")
   environmentSetupLogger.Debug(`Detected environment: ${uc.cfg.Env}`)
@@ -165,4 +180,4 @@ func (uc: *SetupEnvironmentUseCase) generateDebugKeystore(ctx: environmentSetupC
   return null
 }
 
-export { NewSetupEnvironmentUseCase, MissingSetupTools, DownloadMissingSetupTools, Execute, SetupEnvironmentUseCase }
+export { NewSetupEnvironmentUseCase, MissingSetupTools, DownloadMissingSetupTools, Execute, ExecuteScanTools, SetupEnvironmentUseCase }

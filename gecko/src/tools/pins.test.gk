@@ -16,7 +16,7 @@ func TestDownloadPins() {
           }
           for (goos, buildToolsSHA of cases) {
             var pins = DownloadPins(goos)
-            pinsExpect(len(pins)).toBe(3)
+            pinsExpect(len(pins)).toBe(5)
             pinsExpect(pins[0].Name).toBe("build-tools")
             pinsExpect(pins[0].Version).toBe(PinnedBuildToolsVersion)
             pinsExpect(pins[0].SHA256).toBe(buildToolsSHA)
@@ -27,6 +27,12 @@ func TestDownloadPins() {
             pinsExpect(pins[2].Name).toBe("bundletool")
             pinsExpect(pins[2].Version).toBe(PinnedBundletoolVersion)
             pinsExpect(pins[2].SHA256).toBe(BundletoolSHA256)
+            pinsExpect(pins[3].Name).toBe(ToolJadx)
+            pinsExpect(pins[3].Version).toBe(PinnedJadxVersion)
+            pinsExpect(pins[3].SHA256).toBe(JadxSHA256)
+            pinsExpect(pins[4].Name).toBe(ToolApktool)
+            pinsExpect(pins[4].Version).toBe(PinnedApktoolVersion)
+            pinsExpect(pins[4].SHA256).toBe(ApktoolSHA256)
             for (pin of pins) {
               pinsExpect(len(pin.SHA256)).toBe(64)
               pinsExpect(pinsTestStrings.HasPrefix(pin.URL, "https://")).toBe(true)

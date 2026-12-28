@@ -1864,3 +1864,23 @@ but the wire protocol, catalog, schemas and error wording
 match, and the journey (create, signed build, analyze, doctor,
 list_devices) was proven against the beta binary. See
 documentation/MCP.md.
+
+## Pinned scan tools parity (2026-12-28)
+
+The experimental line provisions the same optional deep-scan
+tools as the official release: `tamk setup --scan-tools`
+downloads jadx 1.5.7 and apktool 3.0.3 from their official
+releases against the same pinned SHA-256 digests, into
+`tools/<platform>/scan/`, atomically and idempotently, with a
+JDK preflight; `--force` re-downloads intact copies. Scan and
+doctor share one resolution (explicit path,
+`TAMK_JADX`/`TAMK_APKTOOL`, pinned managed copy, `PATH`) with
+version and origin reported, and doctor treats absence as
+optional info. The Gecko implementation is
+`gecko/src/tools/scan_tools.gk`, written in Gecko idiom (no
+shell wrappers: jadx runs through its CLI class on the JDK,
+apktool through `java -jar`), with the same fixture-server
+tests as the official line. No new MCP tool; `scan_app` deep
+uses the managed copies when installed. Windows/macOS/Android
+arm64 remain cross-built only for this slice; the real journey
+ran on linux/amd64.

@@ -8,6 +8,26 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **Pinned jadx/apktool in setup** (official and experimental
+  Gecko lines): `tamk setup --scan-tools` downloads jadx 1.5.7
+  and apktool 3.0.3 from their official releases, verified
+  against pinned SHA-256 digests before anything is extracted
+  or run, into the managed tools directory
+  (`tools/<platform>/scan/`), atomically and idempotently;
+  `--force` re-downloads intact copies, a corrupted copy is
+  repaired, and a JDK 21+ preflight runs before any download.
+  The default `tamk setup` never downloads them (about 90 MB
+  together, only `scan --deep` needs them) and a scan never
+  downloads anything. Resolution precedence for scan and
+  doctor: explicit path, `TAMK_JADX`/`TAMK_APKTOOL`, the pinned
+  managed copy, then `PATH`, with version and origin reported;
+  doctor lists them as optional (`info` when absent, never a
+  build-environment failure) naming `tamk setup --scan-tools`.
+  No MCP setup/download tool was added; `scan_app` deep uses
+  the managed copies when installed.
+
+### Added
+
 - **App preview without installing, and a full security scan**
   (official and experimental Gecko lines): `tamk preview`
   renders one screen to PNG — a real headless-Chromium

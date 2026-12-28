@@ -1,0 +1,545 @@
+package tools
+
+import scanToolsZip from "archive/zip"
+import scanToolsContext from "context"
+import scanToolsSha256 from "crypto/sha256"
+import scanToolsHex from "encoding/hex"
+import scanToolsJson from "encoding/json"
+import scanToolsIo from "io"
+import scanToolsOs from "os"
+import scanToolsExec from "os/exec"
+import scanToolsPath from "path"
+import scanToolsFilepath from "path/filepath"
+import scanToolsStrings from "strings"
+import scanToolsTime from "time"
+import scanToolsDownload from "tamk/download"
+import scanToolsLogger from "tamk/logger"
+import scanToolsProgress from "tamk/progress"
+
+// Optional deep-scan tools (jadx and apktool), provisioned only
+// by the explicit setup --scan-tools group: together they
+// download about 90 MB, which a user who only builds apps should
+// never pay. Both artifacts are the official cross-platform
+// releases and both run as jars through the resolved JDK — jadx
+// through its CLI main class (the bundle jar's manifest main is
+// the GUI), apktool with -jar — so no shell wrapper is generated
+// and the same managed layout works on Termux, Linux, macOS and
+// Windows. The one native piece is the aapt2 apktool bundles
+// inside its jar for resource decoding; where that binary cannot
+// run (Termux/arm64), apktool still decodes the manifest and
+// smali and the scan reports what it actually got, never more.
+export const JadxDownloadURL = "https://github.com/skylot/jadx/releases/download/v" + PinnedJadxVersion + "/jadx-" + PinnedJadxVersion + ".zip"
+
+export const ApktoolDownloadURL = "https://github.com/iBotPeaches/Apktool/releases/download/v" + PinnedApktoolVersion + "/apktool_" + PinnedApktoolVersion + ".jar"
+
+// Download endpoints and digests are vars so tests can point
+// them at a loopback fixture instead of the network; production
+// always carries the official URL and the pin from pins.gk.
+var jadxDownloadURL = JadxDownloadURL
+
+var apktoolDownloadURL = ApktoolDownloadURL
+
+var jadxDownloadSHA256 = JadxSHA256
+
+var apktoolDownloadSHA256 = ApktoolSHA256
+
+// ScanToolNames is the optional deep-scan tool set, in report
+// order.
+export var ScanToolNames = []string{ToolJadx, ToolApktool}
+
+// ScanToolResolution is one resolved deep-scan tool: the file it
+// lives in, where that copy came from, and the exact argv a scan
+// runs. Resolving never downloads.
+export interface ScanToolResolution {
+  Name: string
+  Path: string
+  Origin: string
+  Version: string
+  Argv: []string
+}
+
+interface ScanToolSpec {
+  Name: string
+  Version: string
+  URL: func(): string
+  SHA256: func(): string
+  SizeLimit: int64
+  DirName: string
+  JarRel: string
+  ArchiveFile: string
+}
+
+func currentJadxDownloadURL(): string {
+  return jadxDownloadURL
+}
+
+func currentJadxDownloadSHA256(): string {
+  return jadxDownloadSHA256
+}
+
+func currentApktoolDownloadURL(): string {
+  return apktoolDownloadURL
+}
+
+func currentApktoolDownloadSHA256(): string {
+  return apktoolDownloadSHA256
+}
+
+func scanToolSpecs(): []ScanToolSpec {
+  return []ScanToolSpec{
+    ScanToolSpec{
+      Name: ToolJadx, Version: PinnedJadxVersion,
+      URL: currentJadxDownloadURL,
+      SHA256: currentJadxDownloadSHA256,
+      SizeLimit: 256 << 20,
+      DirName: ToolJadx + "-" + PinnedJadxVersion,
+      JarRel: scanToolsFilepath.Join("lib", "jadx-" + PinnedJadxVersion + "-all.jar"),
+      ArchiveFile: "jadx-" + PinnedJadxVersion + ".zip",
+    },
+    ScanToolSpec{
+      Name: ToolApktool, Version: PinnedApktoolVersion,
+      URL: currentApktoolDownloadURL,
+      SHA256: currentApktoolDownloadSHA256,
+      SizeLimit: 64 << 20,
+      DirName: ToolApktool + "-" + PinnedApktoolVersion,
+      JarRel: "apktool_" + PinnedApktoolVersion + ".jar",
+      ArchiveFile: "apktool_" + PinnedApktoolVersion + ".jar",
+    },
+  }
+}
+
+func scanToolSpecFor(name: string): (ScanToolSpec, bool) {
+  for (spec of scanToolSpecs()) {
+    if (spec.Name == name) {
+      return spec, true
+    }
+  }
+  return ScanToolSpec{}, false
+}
+
+// ScanToolsDir is where the managed scan tools live, beside the
+// build tools under the one TAMKHome root.
+export func ScanToolsDir(toolsDir: string): string {
+  return scanToolsFilepath.Join(toolsDir, "scan")
+}
+
+func scanToolManagedDir(toolsDir: string, spec: ScanToolSpec): string {
+  return scanToolsFilepath.Join(ScanToolsDir(toolsDir), spec.DirName)
+}
+
+func scanToolManagedJar(toolsDir: string, spec: ScanToolSpec): string {
+  return scanToolsFilepath.Join(scanToolManagedDir(toolsDir, spec), spec.JarRel)
+}
+
+// ResolveScanTool finds one deep-scan tool in the documented
+// precedence: an explicit path, then the TAMK_JADX /
+// TAMK_APKTOOL environment override, then the managed pinned
+// copy setup --scan-tools provisioned, then PATH. An explicit or
+// environment path that does not exist resolves to nothing
+// instead of silently falling back to another copy.
+export func ResolveScanTool(toolsDir: string, name: string, explicit: string): (ScanToolResolution, bool) {
+  var spec, ok = scanToolSpecFor(name)
+  if (!ok) {
+    return ScanToolResolution{}, false
+  }
+  if (explicit != "") {
+    return scanToolResolution(toolsDir, spec, explicit, "explicit")
+  }
+  var env = scanToolsOs.Getenv("TAMK_" + scanToolsStrings.ToUpper(name))
+  if (env != "") {
+    return scanToolResolution(toolsDir, spec, env, "environment")
+  }
+  var jar = scanToolManagedJar(toolsDir, spec)
+  if (scanFileExists(jar)) {
+    var resolution, found = scanToolResolution(toolsDir, spec, jar, "managed")
+    if (found) {
+      resolution.Version = spec.Version
+    }
+    return resolution, found
+  }
+  for (candidate of []string{name, name + ".bat", name + ".exe", name + ".jar"}) {
+    var found, err = scanToolsExec.LookPath(candidate)
+    if (err == null) {
+      return scanToolResolution(toolsDir, spec, found, "path")
+    }
+  }
+  return ScanToolResolution{}, false
+}
+
+func scanToolResolution(toolsDir: string, spec: ScanToolSpec, toolPath: string, origin: string): (ScanToolResolution, bool) {
+  var info, err = scanToolsOs.Stat(toolPath)
+  if (err != null || info.IsDir()) {
+    return ScanToolResolution{}, false
+  }
+  return ScanToolResolution{
+    Name: spec.Name,
+    Path: toolPath,
+    Origin: origin,
+    Argv: scanToolArgv(toolsDir, spec.Name, toolPath),
+  }, true
+}
+
+// scanToolArgv builds the invocation for one copy: jars run
+// through the resolved JDK (jadx by its CLI main class, because
+// the bundle jar's manifest main is the GUI), executables run
+// directly.
+func scanToolArgv(toolsDir: string, name: string, toolPath: string): []string {
+  if (!scanToolsStrings.HasSuffix(scanToolsStrings.ToLower(toolPath), ".jar")) {
+    return []string{toolPath}
+  }
+  var java, err = ResolveJava(toolsDir)
+  if (err != null) {
+    java = "java"
+  }
+  return scanToolArgvWithJava(name, toolPath, java)
+}
+
+func scanToolArgvWithJava(name: string, jar: string, java: string): []string {
+  if (name == ToolJadx) {
+    return []string{java, "-cp", jar, "jadx.cli.JadxCLI"}
+  }
+  return []string{java, "-jar", jar}
+}
+
+func scanFileExists(path: string): bool {
+  var info, err = scanToolsOs.Stat(path)
+  return err == null && !info.IsDir()
+}
+
+// ScanToolMarker records what setup installed, so a later run
+// can prove the managed copy is still the pinned artifact byte
+// for byte before deciding there is nothing to download.
+interface ScanToolMarker {
+  Name: string `json:"name"`
+  Version: string `json:"version"`
+  ArtifactSHA256: string `json:"artifactSha256"`
+  Files: map[string]string `json:"files"`
+}
+
+const scanToolMarkerFile = ".tamk-scan-tool.json"
+
+// managedScanToolHealthy reports whether the managed copy is
+// the pinned artifact, intact: marker present, version and
+// artifact digest matching the pin, and every recorded file
+// still hashing to what setup wrote.
+func managedScanToolHealthy(toolsDir: string, spec: ScanToolSpec): bool {
+  var dir = scanToolManagedDir(toolsDir, spec)
+  var data, err = scanToolsOs.ReadFile(scanToolsFilepath.Join(dir, scanToolMarkerFile))
+  if (err != null) {
+    return false
+  }
+  var marker: ScanToolMarker
+  if (scanToolsJson.Unmarshal(data, &marker) != null) {
+    return false
+  }
+  if (marker.Name != spec.Name || marker.Version != spec.Version ||
+  marker.ArtifactSHA256 != spec.SHA256() || len(marker.Files) == 0) {
+    return false
+  }
+  var _, jarRecorded = marker.Files[scanToolsFilepath.ToSlash(spec.JarRel)]
+  if (!jarRecorded) {
+    return false
+  }
+  for (rel, want of marker.Files) {
+    var got, hashErr = scanFileSHA256(scanToolsFilepath.Join(dir, scanToolsFilepath.FromSlash(rel)))
+    if (hashErr != null || got != want) {
+      return false
+    }
+  }
+  return true
+}
+
+func scanFileSHA256(path: string): (string, error) {
+  var file, err = scanToolsOs.Open(path)
+  if (err != null) {
+    return "", err
+  }
+  defer file.Close()
+  var hash = scanToolsSha256.New()
+  var _, copyErr = scanToolsIo.Copy(hash, file)
+  if (copyErr != null) {
+    return "", copyErr
+  }
+  return scanToolsHex.EncodeToString(hash.Sum(null)), null
+}
+
+// InstallScanTools provisions the pinned jadx and apktool
+// copies for setup --scan-tools. The JDK is preflighted before
+// any download: both tools are jars, and downloading 90 MB only
+// to discover there is no Java to run them is the failure this
+// order exists to prevent. A healthy pinned copy is left alone;
+// a missing, corrupt or outdated one is repaired; force
+// re-downloads regardless.
+export func InstallScanTools(ctx: scanToolsContext.Context, toolsDir: string, force: bool): error {
+  var java, err = scanToolsJava(toolsDir)
+  if (err != null) {
+    return err
+  }
+  return installScanTools(ctx, toolsDir, force, java)
+}
+
+func scanToolsJava(toolsDir: string): (string, error) {
+  var java, err = ResolveJava(toolsDir)
+  if (err != null) {
+    return "", error(`the scan tools run on the JDK: ${err}`)
+  }
+  var probeCtx, cancel = scanToolsContext.WithTimeout(scanToolsContext.Background(), probeTimeout)
+  defer cancel()
+  var version = ProbeVersion(probeCtx, []string{java, "-version"})
+  if (version == unknownVersion || BelowMinimum("java", version)) {
+    var minimum, _ = MinimumVersion("java")
+    return "", error(`the scan tools need a JDK ${minimum} or newer (found ${version}): ${JDKInstallGuidance()}`)
+  }
+  return java, null
+}
+
+func installScanTools(ctx: scanToolsContext.Context, toolsDir: string, force: bool, java: string): error {
+  for (spec of scanToolSpecs()) {
+    if (!force && managedScanToolHealthy(toolsDir, spec)) {
+      scanToolsLogger.Success(`${spec.Name} ${spec.Version} already installed`)
+      continue
+    }
+    var err = installScanTool(ctx, toolsDir, spec, java)
+    if (err != null) {
+      return err
+    }
+    scanToolsLogger.Success(`${spec.Name} ${spec.Version} ready`)
+  }
+  return null
+}
+
+// installScanTool downloads one pinned artifact into staging,
+// verifies its digest before anything is extracted or executed,
+// prepares and probes the tool there, and only then swaps it
+// into the managed directory.
+func installScanTool(ctx: scanToolsContext.Context, toolsDir: string, spec: ScanToolSpec, java: string): error {
+  var parent = ScanToolsDir(toolsDir)
+  var mkdirErr = scanToolsOs.MkdirAll(parent, 0o750)
+  if (mkdirErr != null) {
+    return mkdirErr
+  }
+  var staging, err = scanToolsOs.MkdirTemp(parent, ".tamk-scan-staging-*")
+  if (err != null) {
+    return err
+  }
+  defer scanToolsOs.RemoveAll(staging)
+  var artifact = scanToolsFilepath.Join(staging, spec.ArchiveFile)
+  scanToolsLogger.Debug(`Downloading ${spec.Name} from ${spec.URL()}`)
+  var downloadErr = scanToolsProgress.RunBytes(scanToolsOs.Stderr, `Downloading ${spec.Name} ${spec.Version}`,
+    (report: func(written: int64, total: int64)): error => {
+      var downloadCtx, cancel = scanToolsContext.WithTimeout(ctx, 10 * scanToolsTime.Minute)
+      defer cancel()
+      return scanToolsDownload.ToFileVerifiedWithProgress(downloadCtx, spec.URL(), artifact, spec.SizeLimit, spec.SHA256(), report)
+    })
+  if (downloadErr != null) {
+    return error(`download ${spec.Name}: ${downloadErr}`)
+  }
+  var toolDir = scanToolsFilepath.Join(staging, "tool")
+  var prepareErr = prepareScanTool(spec, artifact, toolDir)
+  if (prepareErr != null) {
+    return prepareErr
+  }
+  var markerErr = writeScanToolMarker(spec, toolDir)
+  if (markerErr != null) {
+    return markerErr
+  }
+  var jar = scanToolsFilepath.Join(toolDir, spec.JarRel)
+  var argv = scanToolArgvWithJava(spec.Name, jar, java)
+  var probeCtx, cancel = scanToolsContext.WithTimeout(ctx, probeTimeout)
+  var version = ProbeVersion(probeCtx, append(argv, "--version"))
+  cancel()
+  if (version != spec.Version) {
+    return error(`${spec.Name} ${spec.Version} did not run as expected (reported ${version}); nothing was installed`)
+  }
+  return swapScanToolDir(toolDir, scanToolManagedDir(toolsDir, spec))
+}
+
+// prepareScanTool turns the verified artifact into the managed
+// layout: jadx extracts only the CLI jar and its license files
+// (the GUI launchers are not installed), apktool's jar is the
+// artifact itself.
+func prepareScanTool(spec: ScanToolSpec, artifact: string, toolDir: string): error {
+  var err = scanToolsOs.MkdirAll(toolDir, 0o750)
+  if (err != null) {
+    return err
+  }
+  if (spec.Name == ToolApktool) {
+    return copyScanFile(artifact, scanToolsFilepath.Join(toolDir, spec.JarRel))
+  }
+  var allow = map[string]bool{
+    "LICENSE": true,
+    "NOTICE": true,
+    "README.md": true,
+    "lib/jadx-" + PinnedJadxVersion + "-all.jar": true,
+  }
+  var extractErr = extractScanArchive(artifact, toolDir, allow)
+  if (extractErr != null) {
+    return extractErr
+  }
+  if (!scanFileExists(scanToolsFilepath.Join(toolDir, spec.JarRel))) {
+    return error(`${spec.Name} archive did not contain ${scanToolsFilepath.ToSlash(spec.JarRel)}`)
+  }
+  return null
+}
+
+// extractScanArchive extracts the allowlisted entries of a
+// verified archive under destDir. Traversal entries and
+// symlinks are refused outright, even outside the allowlist.
+func extractScanArchive(archive: string, destDir: string, allow: map[string]bool): error {
+  var reader, err = scanToolsZip.OpenReader(archive)
+  if (err != null) {
+    return error(`open downloaded archive: ${err}`)
+  }
+  defer reader.Close()
+  var total: int64 = 0
+  for (entry of reader.File) {
+    var rel = scanToolsPath.Clean(entry.Name)
+    if (rel == ".") {
+      continue
+    }
+    if (scanToolsPath.IsAbs(rel) || rel == ".." || scanToolsStrings.HasPrefix(rel, "../")) {
+      return error(`archive entry ${quote(entry.Name)} escapes target directory`)
+    }
+    if (entry.Mode() & scanToolsOs.ModeSymlink != 0) {
+      return error(`archive entry ${quote(entry.Name)} is a symlink; refusing the archive`)
+    }
+    if (entry.FileInfo().IsDir() || !allow[rel]) {
+      continue
+    }
+    var target = scanToolsFilepath.Join(destDir, scanToolsFilepath.FromSlash(rel))
+    if (target != destDir && !scanToolsStrings.HasPrefix(target, destDir + string(scanToolsOs.PathSeparator))) {
+      return error(`archive entry ${quote(entry.Name)} escapes target directory`)
+    }
+    if (entry.UncompressedSize64 > 512 << 20) {
+      return error("extracted archive exceeds size limit")
+    }
+    var mkdirErr = scanToolsOs.MkdirAll(scanToolsFilepath.Dir(target), 0o750)
+    if (mkdirErr != null) {
+      return mkdirErr
+    }
+    var extractErr = extractScanEntry(entry, target)
+    if (extractErr != null) {
+      return extractErr
+    }
+    total += int64(entry.UncompressedSize64)
+    if (total > 512 << 20) {
+      return error("extracted archive exceeds size limit")
+    }
+  }
+  return null
+}
+
+func extractScanEntry(entry: *scanToolsZip.File, target: string): error {
+  var rc, err = entry.Open()
+  if (err != null) {
+    return err
+  }
+  defer rc.Close()
+  var out, openErr = scanToolsOs.OpenFile(target, scanToolsOs.O_CREATE | scanToolsOs.O_WRONLY | scanToolsOs.O_TRUNC, 0o644)
+  if (openErr != null) {
+    return openErr
+  }
+  var _, copyErr = scanToolsIo.Copy(out, scanToolsIo.LimitReader(rc, 512 << 20))
+  var closeErr = out.Close()
+  if (copyErr != null) {
+    return copyErr
+  }
+  return closeErr
+}
+
+func copyScanFile(src: string, dest: string): error {
+  var input, err = scanToolsOs.Open(src)
+  if (err != null) {
+    return err
+  }
+  defer input.Close()
+  var out, openErr = scanToolsOs.OpenFile(dest, scanToolsOs.O_CREATE | scanToolsOs.O_WRONLY | scanToolsOs.O_TRUNC, 0o644)
+  if (openErr != null) {
+    return openErr
+  }
+  var _, copyErr = scanToolsIo.Copy(out, input)
+  var closeErr = out.Close()
+  if (copyErr != null) {
+    return copyErr
+  }
+  return closeErr
+}
+
+func writeScanToolMarker(spec: ScanToolSpec, toolDir: string): error {
+  var files = map[string]string{}
+  var walkErr = scanToolsFilepath.Walk(toolDir,
+    (current: string, info: scanToolsOs.FileInfo, err: error): error => {
+      if (err != null || info.IsDir()) {
+        return err
+      }
+      var rel, relErr = scanToolsFilepath.Rel(toolDir, current)
+      if (relErr != null) {
+        return relErr
+      }
+      var sum, hashErr = scanFileSHA256(current)
+      if (hashErr != null) {
+        return hashErr
+      }
+      files[scanToolsFilepath.ToSlash(rel)] = sum
+      return null
+    })
+  if (walkErr != null) {
+    return walkErr
+  }
+  var marker = ScanToolMarker{
+    Name: spec.Name,
+    Version: spec.Version,
+    ArtifactSHA256: spec.SHA256(),
+    Files: files,
+  }
+  var data, err = scanToolsJson.MarshalIndent(marker, "", "  ")
+  if (err != null) {
+    return err
+  }
+  return scanToolsOs.WriteFile(scanToolsFilepath.Join(toolDir, scanToolMarkerFile), append(data, '\n'), 0o644)
+}
+
+// swapScanToolDir replaces the managed tool directory with the
+// staged one, keeping the old copy until the new one is in
+// place so a failed swap rolls back.
+func swapScanToolDir(staged: string, dest: string): error {
+  var parent = scanToolsFilepath.Dir(dest)
+  var backup = ""
+  var _, statErr = scanToolsOs.Stat(dest)
+  if (statErr == null) {
+    var tmp, err = scanToolsOs.MkdirTemp(parent, ".tamk-scan-backup-*")
+    if (err != null) {
+      return err
+    }
+    backup = tmp
+    var removeErr = scanToolsOs.Remove(tmp)
+    if (removeErr != null) {
+      return removeErr
+    }
+    var renameErr = scanToolsOs.Rename(dest, backup)
+    if (renameErr != null) {
+      return renameErr
+    }
+  }
+  var err = scanToolsOs.Rename(staged, dest)
+  if (err != null) {
+    if (backup != "") {
+      scanToolsOs.Rename(backup, dest)
+    }
+    return err
+  }
+  if (backup != "") {
+    scanToolsOs.RemoveAll(backup)
+  }
+  return null
+}
+
+// ScanToolPin returns the pinned download for one scan tool,
+// for doctor/lockfile reporting.
+export func ScanToolPin(name: string): (ToolDownloadPin, bool) {
+  var spec, ok = scanToolSpecFor(name)
+  if (!ok) {
+    return ToolDownloadPin{}, false
+  }
+  return ToolDownloadPin{Name: spec.Name, Version: spec.Version, URL: spec.URL(), SHA256: spec.SHA256()}, true
+}

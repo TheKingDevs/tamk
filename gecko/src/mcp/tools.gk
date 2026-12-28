@@ -161,7 +161,7 @@ func (svc: *Services) catalog(): []ToolDef {
     },
     {
       name: "scan_app", title: "Security-scan an APK/AAB",
-      description: "Audit a built .apk or .aab inside the workspace without installing it or uploading it anywhere: exported components, permissions, deep links, debuggable/backup/cleartext, signature, DEX indicators (WebView bridges, dynamic loading, weak crypto, TLS bypass, SQL/shell patterns), secret-shaped values by fingerprint only, endpoints, obfuscation coverage and the tamk signature guard, ending in an ordered correction plan. deep=true also runs jadx and apktool when installed; absent tools are reported as skipped with the setup step. Read-only: scan never modifies the package or the project.",
+      description: "Audit a built .apk or .aab inside the workspace without installing it or uploading it anywhere: exported components, permissions, deep links, debuggable/backup/cleartext, signature, DEX indicators (WebView bridges, dynamic loading, weak crypto, TLS bypass, SQL/shell patterns), secret-shaped values by fingerprint only, endpoints, obfuscation coverage and the tamk signature guard, ending in an ordered correction plan. deep=true also runs jadx and apktool when installed (explicit path, TAMK_JADX/TAMK_APKTOOL, the pinned copy from the human command tamk setup --scan-tools, then PATH; version and origin reported); absent tools are reported as skipped naming that command. There is no MCP setup/download tool. Read-only: scan never modifies the package or the project.",
       inputSchema: schemaObject(map[string]any{
           "path": schemaString("Path to the .apk or .aab file, relative to the workspace root."),
           "deep": schemaBool("Also run jadx and apktool decompilation when available."),
