@@ -35,6 +35,26 @@ Sistema de atualizações automáticas com níveis de prioridade.
 
 ---
 
+## Canal de atualização
+
+A seleção respeita o canal do binário em execução:
+
+- Binário estável só recebe release estável mais nova; nunca é
+  empurrado para uma prerelease.
+- Binário prerelease (a linha beta experimental) atualiza para a
+  prerelease mais nova ou para a estável seguinte.
+- Draft nunca é instalável; mesma versão e downgrade nunca são
+  oferecidos. A ordenação é semver completa, incluindo
+  prerelease (`2.0.0-beta.3` > `2.0.0-beta.2`, `2.0.0` >
+  `2.0.0-beta.3`), e carimbos git-describe/build metadata não
+  mudam a ordem.
+
+A correção do canal vale a partir da próxima publicação de cada
+linha: binários já publicados que recusavam alvo prerelease
+continuam precisando de download manual uma última vez.
+
+---
+
 ## Como Usar
 
 ```bash
