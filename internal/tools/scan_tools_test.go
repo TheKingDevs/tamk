@@ -229,7 +229,8 @@ func TestResolveScanToolPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	pathDir := t.TempDir()
-	pathTool := filepath.Join(pathDir, "jadx")
+	// Windows LookPath only matches PATHEXT extensions.
+	pathTool := filepath.Join(pathDir, "jadx.bat")
 	if err := os.WriteFile(pathTool, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
