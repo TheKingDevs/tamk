@@ -61,6 +61,14 @@ const toolR8 = "r8"
 
 const toolBundletool = "bundletool"
 
+// ToolJadx and ToolApktool are the optional deep-scan tools.
+// They are not build tools: setup --scan-tools provisions their
+// pinned copies, and a plain setup never downloads them
+// (together they are about 90 MB).
+export const ToolJadx = "jadx"
+
+export const ToolApktool = "apktool"
+
 // unknownVersion is what a version probe reports when a tool
 // does not run or its output carries no version.
 const unknownVersion = "unknown"

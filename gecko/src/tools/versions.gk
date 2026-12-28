@@ -49,6 +49,10 @@ export const PinnedKotlinVersion = "2.5.0"
 
 export const PinnedBundletoolVersion = "1.18.3"
 
+export const PinnedJadxVersion = "1.5.7"
+
+export const PinnedApktoolVersion = "3.0.3"
+
 // minimumToolVersions is the oldest version of each tool tamk
 // supports. The floors are where behavior tamk relies on
 // appeared, not merely the current pin: R8/D8 9.2 emits the
@@ -67,6 +71,8 @@ var minimumToolVersions = map[string]string{
   toolD8: "9.2.0",
   toolR8: "9.2.0",
   toolBundletool: "1.18.0",
+  ToolJadx: "1.5.0",
+  ToolApktool: "3.0.0",
 }
 
 // pinnedToolVersion returns the exact version a managed copy of
@@ -84,6 +90,12 @@ func pinnedToolVersion(name: string): (string, bool) {
     }
     case toolBundletool: {
       return PinnedBundletoolVersion, true
+    }
+    case ToolJadx: {
+      return PinnedJadxVersion, true
+    }
+    case ToolApktool: {
+      return PinnedApktoolVersion, true
     }
     case toolZipalign: {
       return PinnedBuildToolsVersion, true

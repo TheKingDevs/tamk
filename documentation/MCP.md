@@ -191,10 +191,15 @@ with an ordered correction plan naming the owner of each fix
 
 `deep=true` additionally runs jadx (decompiled logic) and
 apktool (resources/smali) in an isolated scratch directory
-inside the workspace when they are installed (`PATH`,
-`TAMK_JADX`/`TAMK_APKTOOL`, or the managed tools directory).
-Absent tools are reported as `skipped` with the exact setup
-step; tamk never downloads them silently during a scan, and a
+inside the workspace when they are installed. Resolution
+precedence: explicit path, `TAMK_JADX`/`TAMK_APKTOOL`, the
+pinned managed copy, then `PATH`; the report names each
+tool's version and origin. Absent tools are reported as
+`skipped` naming the human command that provisions the
+pinned copies, `tamk setup --scan-tools` (jadx 1.5.7 and
+apktool 3.0.3, SHA-256-pinned, about 90 MB together); there
+is deliberately no MCP setup/download tool, and tamk never
+downloads them silently during a scan, and a
 rebuild/resign tamper test is never run without an explicit
 emulator/device target. Scan never modifies the package or the
 project: the agent executes the plan with the normal tools and

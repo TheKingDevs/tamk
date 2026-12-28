@@ -7,6 +7,8 @@ import previewScanTestOs from "os"
 import previewScanTestRuntime from "runtime"
 import previewScanTestFilepath from "path/filepath"
 import previewScanTestStrings from "strings"
+import previewScanTestConfig from "tamk/config"
+import previewScanTestTools from "tamk/tools"
 
 func writePreviewProject(t: *TestT, config: string, files: map[string]string): string {
   t.Helper()
@@ -261,7 +263,7 @@ func TestScanDeepToolsAbsentReported() {
     t.Fatalf("tools = %+v", report.ToolStatuses)
   }
   for (var toolStatus of report.ToolStatuses) {
-    if (toolStatus.Status != "skipped" || !previewScanTestStrings.Contains(toolStatus.Detail, "not found")) {
+    if (toolStatus.Status != "skipped" || !previewScanTestStrings.Contains(toolStatus.Detail, "tamk setup --scan-tools")) {
       t.Fatalf("absent tool must be skipped with setup step: %+v", toolStatus)
     }
   }
@@ -307,5 +309,51 @@ func TestScanDeepFakeTools() {
   }
   if (used != 2 || !found) {
     t.Fatalf("used=%d found=%v report=%+v", used, found, report)
+  }
+}
+
+func TestDoctorScanToolsOptional() {
+  var t = newTestT()
+  defer t.finish()
+  var home = t.TempDir()
+  t.Setenv("TAMK_HOME", home)
+  t.Setenv("TAMK_JADX", "")
+  t.Setenv("TAMK_APKTOOL", "")
+  t.Setenv("PATH", t.TempDir())
+  var cfg = previewScanTestConfig.New()
+  var uc = NewDoctorUseCase(cfg, previewScanTestTools.New(previewScanTestTools.ConfigFor(cfg)))
+  var report = uc.RunWithOptions(previewScanTestContext.Background(), DoctorOptions{NoProbe: true})
+  var byID = map[string]DoctorCheck{}
+  for (var check of report.Checks) {
+    byID[check.ID] = check
+  }
+  for (var name of []string{"jadx", "apktool"}) {
+    var check, ok = byID["tool." + name]
+    if (!ok) {
+      t.Fatalf("doctor missing tool.%s check", name)
+    }
+    if (check.Status != "info") {
+      t.Errorf("absent %s status = %s, want info (optional)", name, check.Status)
+    }
+    if (!previewScanTestStrings.Contains(check.Fix, "tamk setup --scan-tools")) {
+      t.Errorf("absent %s fix = %q", name, check.Fix)
+    }
+  }
+  var jar = previewScanTestFilepath.Join(cfg.ToolsDir, "scan", "jadx-1.5.7", "lib", "jadx-1.5.7-all.jar")
+  var err = previewScanTestOs.MkdirAll(previewScanTestFilepath.Dir(jar), 0o750)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  err = previewScanTestOs.WriteFile(jar, []byte("jar"), 0o644)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  report = uc.RunWithOptions(previewScanTestContext.Background(), DoctorOptions{NoProbe: true})
+  for (var check of report.Checks) {
+    if (check.ID == "tool.jadx") {
+      if (check.Status != "ok" || !previewScanTestStrings.Contains(check.Detail, "pinned copy")) {
+        t.Errorf("managed jadx check = %+v", check)
+      }
+    }
   }
 }

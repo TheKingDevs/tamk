@@ -181,7 +181,7 @@ tamk version
 | `tamk templates` | Lista os templates nomeados (nome, app padrao, tipo, descricao) |
 | `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
-| `tamk setup` | Baixa as ferramentas de build, prepara a plataforma Android embutida e cria a chave de assinatura de debug |
+| `tamk setup` | Baixa as ferramentas de build, prepara a plataforma Android embutida e cria a chave de assinatura de debug; `tamk setup --scan-tools` baixa so as ferramentas opcionais do scan profundo (jadx e apktool pinados, cerca de 90 MB juntos; `--force` rebaixa mesmo integros) |
 | `tamk install [porta] [-p projeto]` | Instala o APK: pagina QR na rede local (padrao), ou direto no aparelho conectado com `--adb`/`--device id-ou-serial-ou-host:porta`/`--method usb\|wifi\|emulator\|local` |
 | `tamk logs [-p projeto]` | Logs do app instalado: so linhas do app por padrao (`--all` alarga para processo + sistema), seguir em tempo real, filtro por nivel/tag, crash com stack (`--source file`, `--device id-ou-serial-ou-host:porta`, `--method usb\|wifi\|emulator\|local`; sem `--device`, usa o aparelho lembrado; ver documentation/APP_LOGS.md) |
 | `tamk doctor [--json] [-p projeto]` | Diagnostica a maquina sem alterar nada: ferramentas, versoes, caminhos, disco, memoria, aparelhos e o projeto; exit code honesto para CI |
@@ -191,7 +191,7 @@ tamk version
 | `tamk test [--json]` | Testes unitarios JVM (JUnit 5) de `src/test/kotlin` |
 | `tamk analyze <app.apk\|app.aab>` | Inspeciona o pacote: permissoes, componentes, libs nativas, tamanhos, assinatura |
 | `tamk preview [-p projeto] [--list] [--screen nome] [-o png]` | Preview da tela em PNG sem instalar o app: WebApp interno e screenshot real (Chromium headless, rede desligada salvo `--allow-network`), Compose `@Preview` e fiel com o motor do Android CLI instalado, XML/Compose sem motor/console viram wireframe aproximado rotulado no resultado e no PNG; `--faithful` recusa a aproximacao e nomeia o setup |
-| `tamk scan <app.apk\|app.aab> [--deep] [--json] [-o relatorio.json]` | Scan de seguranca do pacote: componentes exportados, permissoes, deep links, debuggable/backup/cleartext, assinatura, indicadores DEX (bridge WebView, carga dinamica, crypto fraca, TLS, SQL/shell), segredos so por fingerprint, endpoints, ofuscacao e guard, com plano de correcao ordenado; `--deep` usa jadx/apktool instalados e reporta os ausentes como pulados com o passo de instalacao, sem download silencioso |
+| `tamk scan <app.apk\|app.aab> [--deep] [--json] [-o relatorio.json]` | Scan de seguranca do pacote: componentes exportados, permissoes, deep links, debuggable/backup/cleartext, assinatura, indicadores DEX (bridge WebView, carga dinamica, crypto fraca, TLS, SQL/shell), segredos so por fingerprint, endpoints, ofuscacao e guard, com plano de correcao ordenado; `--deep` usa jadx/apktool instalados (precedencia: caminho explicito, `TAMK_JADX`/`TAMK_APKTOOL`, copia pinada do `tamk setup --scan-tools`, PATH) e reporta os ausentes como pulados nomeando esse comando, sem download silencioso |
 | `tamk launch [--device id] [--no-logs]` | Builda, instala, abre o app e segue os logs num comando so |
 | `tamk export` / `tamk import <gradle>` | Ponte com Gradle/Android Studio: exporta projeto padrao; importa projeto simples sem executar o Gradle |
 | `tamk ci generate [--play-internal]` | Gera workflow do GitHub Actions do projeto (Play interno e experimental, nao executado pelo tamk) |

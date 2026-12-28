@@ -45,6 +45,7 @@ interface ScanToolStatus {
   Name: string `json:"name"`
   Status: string `json:"status"` // used, failed, skipped
   Version: string `json:"version,omitempty"`
+  Origin: string `json:"origin,omitempty"`
   Detail: string `json:"detail,omitempty"`
 }
 
@@ -1008,40 +1009,6 @@ func (s: *PackageScan) scanObfuscation(dexStrings: []string) {
 }
 
 // --- deep pass: jadx + apktool -------------------------------------
-func findScanTool(explicit: string, envName: string, cfg: *scanConfig.Config, names: ...string): string {
-  if (explicit != "") {
-    var _, err = scanOs.Stat(explicit)
-    if (err == null) {
-      return explicit
-    }
-    return ""
-  }
-  var env = scanOs.Getenv(envName)
-  if (env != "") {
-    var _, err = scanOs.Stat(env)
-    if (err == null) {
-      return env
-    }
-    return ""
-  }
-  if (cfg != null) {
-    for (var name of names) {
-      var candidate = scanFilepath.Join(cfg.ToolsDir, name)
-      var _, err = scanOs.Stat(candidate)
-      if (err == null) {
-        return candidate
-      }
-    }
-  }
-  for (var name of names) {
-    var path, err = scanExec.LookPath(name)
-    if (err == null) {
-      return path
-    }
-  }
-  return ""
-}
-
 func scanToolVersion(ctx: scanContext.Context, argv: []string): string {
   var runCtx, cancel = scanContext.WithTimeout(ctx, 30*scanTime.Second)
   defer cancel()
@@ -1052,24 +1019,6 @@ func scanToolVersion(ctx: scanContext.Context, argv: []string): string {
     line = line[:80]
   }
   return line
-}
-
-// toolArgvFor wraps a jar tool with the JDK when needed, matching
-// how the build tools are invoked elsewhere.
-func scanToolArgv(path: string): []string {
-  if (scanStrings.HasSuffix(scanStrings.ToLower(path), ".jar")) {
-    var java = "java"
-    var home = scanOs.Getenv("JAVA_HOME")
-    if (home != "") {
-      var candidate = scanFilepath.Join(home, "bin", "java")
-      var _, err = scanOs.Stat(candidate)
-      if (err == null) {
-        java = candidate
-      }
-    }
-    return []string{java, "-jar", path}
-  }
-  return []string{path}
 }
 
 func (s: *PackageScan) deep(ctx: scanContext.Context, cfg: *scanConfig.Config, path: string, opts: ScanOptions) {
@@ -1089,28 +1038,32 @@ func (s: *PackageScan) deep(ctx: scanContext.Context, cfg: *scanConfig.Config, p
     return
   }
   defer scanOs.RemoveAll(scratch)
-  var jadx = findScanTool(opts.JadxPath, "TAMK_JADX", cfg, "jadx", "jadx.bat")
-  if (jadx == "") {
+  var toolsDir = ""
+  if (cfg != null) {
+    toolsDir = cfg.ToolsDir
+  }
+  var jadx, jadxOK = scanTools.ResolveScanTool(toolsDir, scanTools.ToolJadx, opts.JadxPath)
+  if (!jadxOK) {
     s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{
         Name: "jadx", Status: "skipped",
-        Detail: "jadx not found; install it from the official release and put it on PATH or set TAMK_JADX to its path, then rescan with --deep",
+        Detail: "jadx not found; run 'tamk setup --scan-tools' to download the pinned copy, then rescan with --deep",
       })
   } else {
     s.runJadx(ctx, jadx, path, scanFilepath.Join(scratch, "jadx"), opts.Timeout)
   }
-  var apktool = findScanTool(opts.ApktoolPath, "TAMK_APKTOOL", cfg, "apktool", "apktool.jar")
-  if (apktool == "") {
+  var apktool, apktoolOK = scanTools.ResolveScanTool(toolsDir, scanTools.ToolApktool, opts.ApktoolPath)
+  if (!apktoolOK) {
     s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{
         Name: "apktool", Status: "skipped",
-        Detail: "apktool not found; install it from the official release and put it on PATH or set TAMK_APKTOOL to the jar/binary, then rescan with --deep",
+        Detail: "apktool not found; run 'tamk setup --scan-tools' to download the pinned copy, then rescan with --deep",
       })
   } else {
     s.runApktool(ctx, apktool, path, scanFilepath.Join(scratch, "apktool"), opts.Timeout)
   }
 }
 
-func (s: *PackageScan) runJadx(ctx: scanContext.Context, jadx: string, apkPath: string, outDir: string, timeout: scanTime.Duration) {
-  var argv = append(scanToolArgv(jadx), "--no-res", "--no-imports", "-d", outDir, apkPath)
+func (s: *PackageScan) runJadx(ctx: scanContext.Context, jadx: scanTools.ScanToolResolution, apkPath: string, outDir: string, timeout: scanTime.Duration) {
+  var argv = append(append([]string{}, jadx.Argv...), "--no-res", "--no-imports", "-d", outDir, apkPath)
   var runCtx, cancel = scanContext.WithTimeout(ctx, timeout)
   defer cancel()
   var cmd = scanExec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved jadx, fixed argv
@@ -1121,19 +1074,19 @@ func (s: *PackageScan) runJadx(ctx: scanContext.Context, jadx: string, apkPath: 
     if (len(detail) > 300) {
       detail = detail[len(detail)-300:]
     }
-    s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{Name: "jadx", Status: "failed", Detail: `${err:v} ${detail}`})
+    s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{Name: "jadx", Status: "failed", Origin: jadx.Origin, Detail: `${err:v} ${detail}`})
     return
   }
-  var version = scanToolVersion(ctx, append(scanToolArgv(jadx), "--version"))
+  var version = scanToolVersion(ctx, append(append([]string{}, jadx.Argv...), "--version"))
   s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{
-      Name: "jadx", Status: "used", Version: version,
+      Name: "jadx", Status: "used", Version: version, Origin: jadx.Origin,
       Detail: `decompiled ${len(files):d} Java files; decompiler output is approximate around obfuscation, reflection and dynamic loading`,
     })
   s.scanDecompiled(files, "jadx")
 }
 
-func (s: *PackageScan) runApktool(ctx: scanContext.Context, apktool: string, apkPath: string, outDir: string, timeout: scanTime.Duration) {
-  var argv = append(scanToolArgv(apktool), "d", "-f", "-o", outDir, apkPath)
+func (s: *PackageScan) runApktool(ctx: scanContext.Context, apktool: scanTools.ScanToolResolution, apkPath: string, outDir: string, timeout: scanTime.Duration) {
+  var argv = append(append([]string{}, apktool.Argv...), "d", "-f", "-o", outDir, apkPath)
   var runCtx, cancel = scanContext.WithTimeout(ctx, timeout)
   defer cancel()
   var cmd = scanExec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved apktool, fixed argv
@@ -1144,12 +1097,12 @@ func (s: *PackageScan) runApktool(ctx: scanContext.Context, apktool: string, apk
     if (len(detail) > 300) {
       detail = detail[len(detail)-300:]
     }
-    s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{Name: "apktool", Status: "failed", Detail: `${err:v} ${detail}`})
+    s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{Name: "apktool", Status: "failed", Origin: apktool.Origin, Detail: `${err:v} ${detail}`})
     return
   }
-  var version = scanToolVersion(ctx, append(scanToolArgv(apktool), "--version"))
+  var version = scanToolVersion(ctx, append(append([]string{}, apktool.Argv...), "--version"))
   s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{
-      Name: "apktool", Status: "used", Version: version,
+      Name: "apktool", Status: "used", Version: version, Origin: apktool.Origin,
       Detail: "decoded manifest, resources and smali; a rebuild/resign tamper test needs an explicit emulator/device target and is not run by scan",
     })
   var files = collectTextFiles(outDir, ".smali", 4000)

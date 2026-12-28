@@ -1019,10 +1019,12 @@ are separate; there is no aggregate score.
 
 --deep additionally runs jadx (decompiled logic) and apktool
 (resources/smali) in an isolated scratch directory when they are
-installed (PATH, TAMK_JADX/TAMK_APKTOOL, or the managed tools
-directory). Absent tools are reported as skipped with the setup
-step; tamk never downloads them silently and never executes
-package code. The report ends with an ordered correction plan.`,
+installed. Resolution precedence: TAMK_JADX/TAMK_APKTOOL, the
+pinned copy 'tamk setup --scan-tools' provisions, then PATH;
+the report names each tool's version and origin. Absent tools
+are reported as skipped naming that command; tamk never
+downloads them silently and never executes package code. The
+report ends with an ordered correction plan.`,
     Args: exactArgs(1, "one .apk or .aab file, e.g. 'tamk scan MyApp-release.apk --deep'"),
     RunE: func(cmd: *commandsCobra.Command, args: []string): error {
       var report, err = commandsUsecase.ScanPackage(cmd.Context(), cfg, toolMgr, args[0], commandsUsecase.ScanOptions{Deep: deep})
