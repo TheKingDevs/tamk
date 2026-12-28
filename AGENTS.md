@@ -243,10 +243,11 @@ tamk/
 > On the `test`/`beta` branches this surface is the experimental
 > Gecko mirror (`gecko/src/cli/`): same commands, flags and help,
 > every version surface marked `(experimental)`, and nothing here
-> is official or stable. The published v2.0.0-beta.2
+> is official or stable. The published v2.0.0-beta.3
 > prerelease carries the doctor/lock/lint/test/analyze/launch/
-> export/import/ci/ota/template commands and was built with
-> Gecko master `e4c53d66e` from a clean tree, unstripped.
+> export/import/ci/ota/template/mcp/preview/scan commands and
+> was built with Gecko master `e4c53d66e` from a clean tree,
+> unstripped.
 
 ### All Commands
 

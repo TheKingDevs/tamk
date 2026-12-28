@@ -14,38 +14,88 @@ the binary says `(experimental)`.
   tree (no uncommitted changes), artifacts unstripped so
   panic traces keep symbol names.
 
+## What is new since v2.0.0-beta.2
+
+- **MCP server for AI clients** — `tamk mcp [--workspace <dir>]`
+  serves the Model Context Protocol on stdio (revision
+  2026-07-28 stateless with `server/discover`, plus the legacy
+  `initialize` handshake back to 2024-11-05) with 21 typed
+  tools over the same use cases as the CLI: `list_templates`,
+  `list_apps`, `create_app`, `build_app`, `analyze_app`,
+  `lint_app`, `test_app`, `doctor`, `list_devices`,
+  `adb_connect`, `install_app`, `launch_app`, `get_logs`,
+  `export_gradle`, `import_gradle`, `lock_project`,
+  `check_lock`, `list_libraries`, `list_previews`,
+  `preview_app` and `scan_app`. Tools are confined to the
+  workspace root after symlink resolution, the keystore
+  password comes only from `TAMK_KEYSTORE_PASSWORD` in the
+  server environment (never a tool argument), pairing codes
+  are not accepted, and stdout carries JSON-RPC only. No HTTP
+  transport, no shell tool, no silent downloads. See
+  `documentation/MCP.md`.
+- **App preview without installing** — `tamk preview` renders
+  one screen to PNG, and the MCP `preview_app` tool returns
+  the PNG as image content an agent can show the user.
+  Fidelity is reported honestly per app type: WebApps get a
+  real headless-Chromium screenshot (network off unless
+  `--allow-network`; external URLs need that opt-in and
+  private/metadata addresses are refused), Compose `@Preview`
+  renders faithfully through the Android CLI preview engine
+  when it is installed (the counter template now ships a
+  `@Preview` composable), and XML layouts, Compose without
+  that engine and console apps get a labeled approximate
+  wireframe — never presented as a screenshot. `--faithful`
+  refuses the wireframe and names the setup step instead.
+- **Full security scan** — `tamk scan <apk|aab> [--deep]`
+  audits a built package (exported components, permissions,
+  deep links, signature schemes, DEX indicators, redacted
+  secrets, endpoints, obfuscation coverage, signature guard)
+  with severity and confidence per finding, located evidence,
+  an attack path and an ordered correction plan. The embedded
+  pass always runs and never executes the package; `--deep`
+  adds jadx/apktool decompilation when those tools are
+  installed and reports them as skipped, naming the setup
+  step, when they are absent. A scan never downloads
+  anything.
+- **Pinned jadx/apktool in setup** —
+  `tamk setup --scan-tools` downloads jadx 1.5.7 and apktool
+  3.0.3 from their official releases, verified against pinned
+  SHA-256 digests before anything is extracted or run, into
+  the managed tools directory, atomically and idempotently
+  (`--force` re-downloads intact copies, a corrupted copy is
+  repaired, a JDK 21+ preflight runs before any download).
+  The default `tamk setup` never downloads them (about 90 MB
+  together; only `scan --deep` needs them). Resolution
+  precedence for scan and doctor: explicit path,
+  `TAMK_JADX`/`TAMK_APKTOOL`, the pinned managed copy, then
+  `PATH`, with version and origin reported; doctor lists them
+  as optional info, never a build-environment failure.
+
 ## What is proven
 
 - The full official command surface: create (wizard and
   flags), build (debug, release and AAB, signed and
   verified), dev preview, install QR page, device
   list/pair/disconnect/use, libs, setup, run, shell, update
-  check, completions for bash/zsh/fish/powershell.
-- New since v2.0.0-beta.1: the same command surface,
-  rebuilt and re-proven with the current Gecko toolchain
-  (master `e4c53d66e`): runtime mutex spin fix, trimpath by
-  default, cached run/test links, seeded stdlib cache,
-  structured diagnostics and `gecko cache info/clean` for
-  contributors. The release script now records the
-  toolchain and warns when it predates `e4c53d66e`; strip
-  stays opt-in (`TAMK_BETA_STRIP=1`) because an experimental
-  beta needs panic symbols more than the measured ~15%
-  size cut. No `.gk` source changed for the new toolchain.
-- Command surface from v2.0.0-beta.1: `doctor` (human and `--json`),
-  pinned tool checksums, `tamk.lock.json` with
-  `build --locked`/`--report-json`, build profiles, Gradle
-  `export`/`import` for simple projects, `lint`, `analyze`,
-  `test`, `launch` without Shizuku, deny-by-default WebApp
-  capabilities, signed community templates, generated CI and
-  signed OTA for internal WebApp assets only.
-- On a real Android phone under Termux: an exhaustive sweep
-  of every command and subcommand, project creation from
-  every template family, and signed release builds for the
-  simple, counter (Compose) and webLab templates, with clean
-  logs and the keystore password shown only as asterisks.
-- The test suite: 611 cases covering the migrated
-  packages, including version parsing/ordering and update
-  selection.
+  check, completions for bash/zsh/fish/powershell, plus
+  doctor, lockfile/checksums, build profiles and reports,
+  Gradle export/import, lint/analyze/test, launch, WebApp
+  capabilities, signed templates, generated CI, signed OTA
+  for internal WebApp assets, and now mcp, preview and scan.
+- The MCP journey against the beta binary over stdio:
+  templates listed, a project created, its signed release APK
+  built and analyzed, doctor and device listing answered,
+  preview PNG returned as image content, and a deep scan run
+  with the pinned managed jadx/apktool copies.
+- On a real Android phone under Termux (earlier betas): an
+  exhaustive sweep of every command and subcommand, project
+  creation from every template family, and signed release
+  builds for the simple, counter (Compose) and webLab
+  templates, with clean logs and the keystore password shown
+  only as asterisks.
+- The test suite: 631 cases covering the migrated packages,
+  including the MCP protocol, preview fidelity and scan
+  findings.
 
 ## Known limits, stated plainly
 
@@ -57,6 +107,15 @@ the binary says `(experimental)`.
 - **Windows and macOS binaries are cross-built, not yet run
   on real Windows/macOS systems.** Linux and Android/Termux
   are proven on real systems.
+- **Faithful Compose preview needs the Android CLI preview
+  engine** (and its Gradle workspace) installed; without it
+  the preview is the labeled approximate wireframe. XML and
+  console previews are approximate by design.
+- **Deep scan tools are proven on linux/amd64.** apktool
+  embeds a native `aapt2` for resource decoding that may not
+  run on Termux/arm64; manifest and smali decoding should
+  still work there, but full resource decoding on the phone
+  is not promised until proven on a real device.
 - **Play internal** is a generated workflow only, never run
   against Google Play. **NDK/C/C++** templates and WebApp
   camera/files/biometrics are not included. A real Gradle
@@ -64,7 +123,7 @@ the binary says `(experimental)`.
   proof on real systems.
 - **`tamk update`** sees prereleases only from a prerelease
   build and never offers a downgrade or reinstall; this
-  prerelease is the update path from v2.0.0-beta.1.
+  prerelease is the update path from v2.0.0-beta.2.
 - **Toolchain cache invalidation** is a named residue: a
   stale Gecko build cache once produced a spurious
   undefined-method error while building Gecko itself, cured

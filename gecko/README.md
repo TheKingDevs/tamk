@@ -1,10 +1,10 @@
-# tamk 2.0.0-beta.2 — experimental Gecko migration
+# tamk 2.0.0-beta.3 — experimental Gecko migration
 
 > **Experimental. Not the official tamk release.**
 >
 > This directory is the whole tamk program migrated from Go to
 > the Gecko language, published as the experimental prerelease
-> [v2.0.0-beta.2](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.2).
+> [v2.0.0-beta.3](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.3).
 > The official, supported version of tamk remains the Go
 > implementation on the `main` branch until the migration is
 > proven safe. Nothing built from here is a stable or official
@@ -18,7 +18,7 @@
 - `main` — official release line, in Go. Untouched by the migration.
 - `test` — where migration slices are attempted and proven.
 - `beta` — only slices that passed on `test` land here, as the base
-  of `tamk-2.0.0-beta.2`. Still experimental, still not official.
+  of `tamk-2.0.0-beta.3`. Still experimental, still not official.
 
 ## What is migrated
 
@@ -133,7 +133,7 @@
   version and completions for bash/zsh/fish/powershell, with the
   experimental notice on every version surface.
 
-The migration is complete (11 of 11 slices, 611 tests passing)
+The migration is complete (11 of 11 slices, 631 tests passing)
 and was proven on a real Android phone under Termux: an
 exhaustive sweep of every command and subcommand, project
 creation from every template family, and signed release builds
@@ -145,12 +145,17 @@ OTA for internal WebApp assets. Known limits: Windows and
 macOS beta binaries are cross-built, not yet run on real
 Windows/macOS; Play internal is a generated workflow never run
 against Google Play; NDK/C/C++ and WebApp camera/files/
-biometrics are not included. v2.0.0-beta.2 keeps that surface
-and rebuilds it with Gecko master `e4c53d66e` from a clean
-tree, unstripped; no `.gk` source changed.
+biometrics are not included. v2.0.0-beta.2 rebuilt that
+surface with Gecko master `e4c53d66e` from a clean tree,
+unstripped. v2.0.0-beta.3 adds the MCP server for AI clients
+(`tamk mcp`, 21 workspace-confined tools), PNG app preview
+without installing (`tamk preview`, honest fidelity per app
+type) and the full security scan (`tamk scan`, deep
+jadx/apktool pinned by `tamk setup --scan-tools`), on the
+same clean `e4c53d66e` toolchain, unstripped.
 
 Ready-made binaries (no toolchain needed) are on the
-[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.2);
+[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.3);
 verify downloads against its `SHA256SUMS.txt`.
 
 ## Building

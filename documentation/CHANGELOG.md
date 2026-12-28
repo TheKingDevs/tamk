@@ -6,6 +6,14 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Changed
+
+- **Experimental Gecko beta v2.0.0-beta.3 prerelease**: MCP
+  server, PNG preview, security scan and pinned scan tools on
+  the experimental line, built with the Gecko toolchain
+  (master `e4c53d66e`, clean tree, unstripped artifacts).
+  See documentation/BETA_RELEASE_NOTES.md.
+
 ### Added
 
 - **Pinned jadx/apktool in setup** (official and experimental
