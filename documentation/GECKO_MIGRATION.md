@@ -1953,3 +1953,40 @@ nothing. The fix takes effect for users from the next
 publication of each line; already-published binaries need one
 last manual download. No new release was published in this
 slice. Beta suite: 635/635.
+
+## Prerelease v2.0.0-beta.4 published (2026-12-28)
+
+With the owner's explicit approval, `v2.0.0-beta.4` was
+published as a prerelease (not draft) at
+<https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.4>,
+tag on beta commit `8e8dec0`. New since v2.0.0-beta.3: the
+Termux-validation fixes above — one preview plan probing the
+engines actually installed so `list_previews` promises only
+the fidelity generation delivers, internal WebApp wireframe
+fallback without Chromium (external `unavailable`, never
+invented), wireframe footer fully inside the PNG, opencode
+MCP setup documented, and channel-aware `tamk update`.
+Artifacts were built unstripped with Gecko master `e4c53d66e`
+built from a clean isolated worktree (the four uncommitted
+LSP-completion files in the main Gecko checkout were not
+included), after the full beta suite passed 635/635 on that
+clean toolchain. Six assets with `SHA256SUMS.txt`; the
+downloaded linux/amd64 artifact verified by checksum,
+reported `v2.0.0-beta.4 (experimental)` with commit
+`8e8dec0`, `doctor --json` returned valid schemaVersion 1
+output, MCP `tools/list` answered the 21 tools over stdio,
+and without Chromium/Android CLI on `PATH` the preview
+listing and generation agreed on labeled approximate
+wireframes, including the internal WebApp fallback PNG.
+The `Tags` workflow validated the tag and skipped the Go
+release jobs, so no asset or note was overwritten.
+
+Update behavior against the real release: the downloaded
+v2.0.0-beta.4 binary reported no updates available (no
+downgrade, no reinstall), while the published v2.0.0-beta.3
+binary also reported no updates available even with
+v2.0.0-beta.4 published — it still refuses prerelease
+targets, so reaching beta.4 from beta.2/beta.3 is one last
+manual download, and from beta.4 on beta-to-beta is
+`tamk update`. Windows/macOS beta artifacts remain
+cross-built only.
