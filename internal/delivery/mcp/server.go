@@ -366,7 +366,7 @@ func (s *Server) handleNotification(req rpcRequest) {
 			s.legacyState = legacyReady
 		}
 		s.mu.Unlock()
-	case "notifications/cancelled":
+	case "notifications/cancelled": //nolint:misspell // protocol method name, spelled by the MCP spec
 		var params struct {
 			RequestID json.RawMessage `json:"requestId"`
 		}
@@ -448,7 +448,7 @@ func (s *Server) initialize(params map[string]json.RawMessage) (map[string]inter
 
 func serverInfo() map[string]interface{} {
 	return map[string]interface{}{
-		"name":    "tamk",
+		keyName:   "tamk",
 		"title":   "T.A.M.K — Termux APK Manager Kit",
 		"version": config.DisplayVersion(),
 	}
@@ -498,7 +498,7 @@ func (s *Server) listTools(params map[string]json.RawMessage, modern bool) (map[
 // model can read the reason and correct itself.
 func (s *Server) callTool(ctx context.Context, params map[string]json.RawMessage) (map[string]interface{}, *rpcError) {
 	var name string
-	if raw, ok := params["name"]; !ok || json.Unmarshal(raw, &name) != nil || name == "" {
+	if raw, ok := params[keyName]; !ok || json.Unmarshal(raw, &name) != nil || name == "" {
 		return nil, &rpcError{codeInvalidParams, "invalid params: tools/call requires a tool name", nil}
 	}
 	tool := s.byName[name]
@@ -542,7 +542,7 @@ func (s *Server) callTool(ctx context.Context, params map[string]json.RawMessage
 	}
 	result := map[string]interface{}{
 		"content": []interface{}{
-			map[string]interface{}{"type": "text", "text": text},
+			map[string]interface{}{keyType: "text", "text": text},
 		},
 		"isError": false,
 	}
@@ -555,7 +555,7 @@ func (s *Server) callTool(ctx context.Context, params map[string]json.RawMessage
 func toolErrorResult(message string) map[string]interface{} {
 	return map[string]interface{}{
 		"content": []interface{}{
-			map[string]interface{}{"type": "text", "text": message},
+			map[string]interface{}{keyType: "text", "text": message},
 		},
 		"isError": true,
 	}
@@ -574,7 +574,7 @@ func scrubError(err error) string {
 func (s *Server) writeResult(id json.RawMessage, result map[string]interface{}) {
 	s.write(map[string]interface{}{
 		"jsonrpc": "2.0",
-		"id":      json.RawMessage(id),
+		"id":      id,
 		"result":  result,
 	})
 }
@@ -589,7 +589,7 @@ func (s *Server) writeError(id json.RawMessage, code int, message string, data i
 	}
 	s.write(map[string]interface{}{
 		"jsonrpc": "2.0",
-		"id":      json.RawMessage(id),
+		"id":      id,
 		"error":   errorObject,
 	})
 }
