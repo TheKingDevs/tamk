@@ -7,6 +7,14 @@ import (
 	"strings"
 )
 
+// Repeated JSON keys of the wire format, named once.
+const (
+	keyType        = "type"
+	keyDescription = "description"
+	keyName        = "name"
+	keyProject     = "project"
+)
+
 // Argument accessors over the decoded arguments object. Numbers
 // arrive as json.Number (UseNumber) so integers stay exact.
 // validateArgs has already checked types against the tool schema
@@ -40,11 +48,6 @@ func argStrings(args map[string]interface{}, name string) []string {
 		}
 	}
 	return out
-}
-
-func argPresent(args map[string]interface{}, name string) bool {
-	_, ok := args[name]
-	return ok
 }
 
 // validateArgs checks arguments against the tool's inputSchema:
@@ -99,7 +102,7 @@ func validateValue(name string, schema map[string]interface{}, value interface{}
 		}
 		return fmt.Errorf("argument %q must be one of: %s", name, strings.Join(enum, ", "))
 	}
-	switch schema["type"] {
+	switch schema[keyType] {
 	case "string":
 		text, ok := value.(string)
 		if !ok {
@@ -154,7 +157,7 @@ func validateValue(name string, schema map[string]interface{}, value interface{}
 
 func objectSchema(properties map[string]interface{}, required ...string) map[string]interface{} {
 	schema := map[string]interface{}{
-		"type":                 "object",
+		keyType:                "object",
 		"properties":           properties,
 		"additionalProperties": false,
 	}
@@ -165,30 +168,30 @@ func objectSchema(properties map[string]interface{}, required ...string) map[str
 }
 
 func stringProp(description string) map[string]interface{} {
-	return map[string]interface{}{"type": "string", "description": description}
+	return map[string]interface{}{keyType: "string", keyDescription: description}
 }
 
 func enumProp(description string, values ...string) map[string]interface{} {
-	return map[string]interface{}{"type": "string", "description": description, "enum": values}
+	return map[string]interface{}{keyType: "string", keyDescription: description, "enum": values}
 }
 
 func boolProp(description string) map[string]interface{} {
-	return map[string]interface{}{"type": "boolean", "description": description}
+	return map[string]interface{}{keyType: "boolean", keyDescription: description}
 }
 
 func intProp(description string, minimum, maximum int) map[string]interface{} {
 	return map[string]interface{}{
-		"type": "integer", "description": description,
+		keyType: "integer", keyDescription: description,
 		"minimum": minimum, "maximum": maximum,
 	}
 }
 
 func stringArrayProp(description string, values ...string) map[string]interface{} {
-	items := map[string]interface{}{"type": "string"}
+	items := map[string]interface{}{keyType: "string"}
 	if len(values) > 0 {
 		items["enum"] = values
 	}
 	return map[string]interface{}{
-		"type": "array", "description": description, "items": items,
+		keyType: "array", keyDescription: description, "items": items,
 	}
 }

@@ -60,11 +60,11 @@ type toolDef struct {
 
 func (t *toolDef) descriptor() map[string]interface{} {
 	return map[string]interface{}{
-		"name":        t.Name,
-		"title":       t.Title,
-		"description": t.Description,
-		"inputSchema": t.inputSchema,
-		"annotations": t.annotations,
+		keyName:        t.Name,
+		"title":        t.Title,
+		keyDescription: t.Description,
+		"inputSchema":  t.inputSchema,
+		"annotations":  t.annotations,
 	}
 }
 
@@ -109,9 +109,9 @@ func (s *Server) catalog() []toolDef {
 			Name: "create_app", Title: "Create an app project",
 			Description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, webLab) or a type (ui_apk, webapp, console). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"name":            stringProp("App/project name; also the folder name. Defaults to the template's app name when a template is given."),
+				keyName:           stringProp("App/project name; also the folder name. Defaults to the template's app name when a template is given."),
 				"template":        enumProp("Named template; implies type and framework.", "simple", "counter", "webLab"),
-				"type":            enumProp("Project type when no template is given.", "ui_apk", "webapp", "console"),
+				keyType:           enumProp("Project type when no template is given.", "ui_apk", "webapp", "console"),
 				"framework":       enumProp("UI framework for ui_apk (default xml; counter implies compose).", "xml", "compose"),
 				"version":         stringProp("Version, SEMVER (default 1.0.0)."),
 				"company":         stringProp("Company responsible; the package becomes com.<company>.<name> (default Developer)."),
@@ -129,7 +129,7 @@ func (s *Server) catalog() []toolDef {
 			Name: "build_app", Title: "Build an app (APK/AAB)",
 			Description: "Build a project into a signed APK and/or AAB. Distribution builds are hardened by default; debug=true makes a debuggable build for the developer's own device only. The keystore password comes from the server's TAMK_KEYSTORE_PASSWORD environment variable, never from an argument. Returns artifact paths relative to the workspace, sizes, SHA-256 and the real build duration.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project":  projectProp,
+				keyProject: projectProp,
 				"targets":  stringArrayProp("Artifacts to build (default [\"apk\"]).", "apk", "aab"),
 				"profile":  stringProp("Build profile from tamk.config (development, staging, production, debug, release or custom)."),
 				"debug":    boolProp("Debuggable, unobfuscated build; never distribute it."),
@@ -155,8 +155,8 @@ func (s *Server) catalog() []toolDef {
 			Name: "lint_app", Title: "Lint a project",
 			Description: "Check a project as written with tamk's own rules (not Android Lint): manifest shape, exported components, debuggable/backup/cleartext flags, sensitive permissions, SDK levels, profile/OTA configuration and secret coverage. Read-only.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project": projectProp,
-				"strict":  boolProp("Treat warnings as failures too."),
+				keyProject: projectProp,
+				"strict":   boolProp("Treat warnings as failures too."),
 			}),
 			annotations: readOnly(),
 			timeout:     toolTimeout("read"),
@@ -166,7 +166,7 @@ func (s *Server) catalog() []toolDef {
 			Name: "test_app", Title: "Run project unit tests",
 			Description: "Compile src/main/kotlin and src/test/kotlin and run the project's JUnit 5 JVM tests. Executes project code, the same trust level as building it. Instrumented tests need a device and are not faked.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project": projectProp,
+				keyProject: projectProp,
 			}),
 			annotations: writes(false, false, true),
 			timeout:     toolTimeout("build"),
@@ -177,7 +177,7 @@ func (s *Server) catalog() []toolDef {
 			Name: "doctor", Title: "Diagnose this machine",
 			Description: "Measure the machine without changing it: tamk version, platform, directories, disk, memory, build tools with versions, the Android platform jar and adb devices. Optionally also checks one project. Never downloads or repairs anything.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project":  stringProp("Optional project folder inside the workspace to also check."),
+				keyProject: stringProp("Optional project folder inside the workspace to also check."),
 				"no_probe": boolProp("Do not run tools to read their versions."),
 			}),
 			annotations: readOnly(),
@@ -207,9 +207,9 @@ func (s *Server) catalog() []toolDef {
 			Name: "install_app", Title: "Install an app on a device",
 			Description: "Install the project's built APK straight to a connected device over adb. The device must be explicit (id, serial or host:port) or unambiguous (the remembered device, else the only ready one); an ambiguous target is refused, never guessed. Build first with build_app when no APK exists.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project": projectProp,
-				"device":  stringProp("Known-device id, serial or Wi-Fi host:port. Omit only when exactly one device can be meant."),
-				"method":  enumProp("How to reach the device.", "usb", "wifi", "emulator"),
+				keyProject: projectProp,
+				"device":   stringProp("Known-device id, serial or Wi-Fi host:port. Omit only when exactly one device can be meant."),
+				"method":   enumProp("How to reach the device.", "usb", "wifi", "emulator"),
 			}),
 			annotations: writes(false, false, true),
 			timeout:     toolTimeout("device"),
@@ -220,11 +220,11 @@ func (s *Server) catalog() []toolDef {
 			Name: "launch_app", Title: "Build, install and open an app",
 			Description: "One device cycle without log following: build the APK, install it on the resolved device, open the app and report the launcher component and process id. Use get_logs afterwards for a bounded log snapshot.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project": projectProp,
-				"device":  stringProp("Known-device id, serial or Wi-Fi host:port. Omit only when exactly one device can be meant."),
-				"method":  enumProp("How to reach the device.", "usb", "wifi", "emulator"),
-				"profile": stringProp("Build profile from tamk.config (default development)."),
-				"release": boolProp("Build the production profile instead of development."),
+				keyProject: projectProp,
+				"device":   stringProp("Known-device id, serial or Wi-Fi host:port. Omit only when exactly one device can be meant."),
+				"method":   enumProp("How to reach the device.", "usb", "wifi", "emulator"),
+				"profile":  stringProp("Build profile from tamk.config (default development)."),
+				"release":  boolProp("Build the production profile instead of development."),
 			}),
 			annotations: writes(false, false, true),
 			timeout:     toolTimeout("build"),
@@ -235,16 +235,16 @@ func (s *Server) catalog() []toolDef {
 			Name: "get_logs", Title: "Read recent app logs",
 			Description: "Read a bounded snapshot of the installed app's recent logs (sanitized, app lines only unless all=true). Never follows forever; call again for newer lines.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project": projectProp,
-				"package": stringProp("Package name to read logs for, instead of a project folder."),
-				"device":  stringProp("Known-device id, serial or Wi-Fi host:port."),
-				"method":  enumProp("How to reach the device.", "usb", "wifi", "emulator", "local"),
-				"source":  enumProp("Log source (default auto).", "auto", "logcat", "file"),
-				"level":   enumProp("Minimum level (default i).", "v", "d", "i", "w", "e"),
-				"tag":     stringProp("Only this log tag."),
-				"lines":   intProp("Recent lines to return (default 100, max 1000).", 1, 1000),
-				"all":     boolProp("Widen beyond the app's own lines to process and system lines about the package."),
-				"profile": stringProp("Build profile whose installed variant to log (package suffix)."),
+				keyProject: projectProp,
+				"package":  stringProp("Package name to read logs for, instead of a project folder."),
+				"device":   stringProp("Known-device id, serial or Wi-Fi host:port."),
+				"method":   enumProp("How to reach the device.", "usb", "wifi", "emulator", "local"),
+				"source":   enumProp("Log source (default auto).", "auto", "logcat", "file"),
+				"level":    enumProp("Minimum level (default i).", "v", "d", "i", "w", "e"),
+				"tag":      stringProp("Only this log tag."),
+				"lines":    intProp("Recent lines to return (default 100, max 1000).", 1, 1000),
+				"all":      boolProp("Widen beyond the app's own lines to process and system lines about the package."),
+				"profile":  stringProp("Build profile whose installed variant to log (package suffix)."),
 			}),
 			annotations: readOnly(),
 			timeout:     toolTimeout("device"),
@@ -254,9 +254,9 @@ func (s *Server) catalog() []toolDef {
 			Name: "export_gradle", Title: "Export a project to Gradle",
 			Description: "Write a standard Gradle/Android Studio project for a tamk project, inside the workspace. The signing key and passwords are never copied.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project": projectProp,
-				"out":     stringProp("Output folder inside the workspace (default: <project>-gradle)."),
-				"force":   boolProp("Overwrite a non-empty output folder."),
+				keyProject: projectProp,
+				"out":      stringProp("Output folder inside the workspace (default: <project>-gradle)."),
+				"force":    boolProp("Overwrite a non-empty output folder."),
 			}),
 			annotations: writes(true, false, false),
 			timeout:     toolTimeout("device"),
@@ -269,7 +269,7 @@ func (s *Server) catalog() []toolDef {
 			inputSchema: objectSchema(map[string]interface{}{
 				"source":      stringProp("Gradle project folder inside the workspace."),
 				"out":         stringProp("Output folder inside the workspace (default: ./<name>)."),
-				"name":        stringProp("Project name (default: source folder name)."),
+				keyName:       stringProp("Project name (default: source folder name)."),
 				"report_only": boolProp("Only report; create nothing."),
 			}, "source"),
 			annotations: writes(false, false, false),
@@ -281,7 +281,7 @@ func (s *Server) catalog() []toolDef {
 			Name: "lock_project", Title: "Write the dependency lockfile",
 			Description: "Resolve the project's dependencies and write tamk.lock.json, pinning every dependency and tool archive by SHA-256. Later builds refuse silently re-pinned bytes; build_app with locked=true gates on it.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project": projectProp,
+				keyProject: projectProp,
 			}),
 			annotations: writes(false, true, true),
 			timeout:     toolTimeout("device"),
@@ -292,7 +292,7 @@ func (s *Server) catalog() []toolDef {
 			Name: "check_lock", Title: "Check the dependency lockfile",
 			Description: "Verify the project's resolved dependencies against tamk.lock.json without writing anything.",
 			inputSchema: objectSchema(map[string]interface{}{
-				"project": projectProp,
+				keyProject: projectProp,
 			}),
 			annotations: readOnly(),
 			timeout:     toolTimeout("device"),
@@ -321,11 +321,11 @@ func toolListTemplates(s *Server, ctx context.Context, args map[string]interface
 	templates := make([]interface{}, 0, len(entity.NamedTemplates))
 	for _, tmpl := range entity.NamedTemplates {
 		templates = append(templates, map[string]interface{}{
-			"name":        tmpl.Name,
-			"defaultName": tmpl.DefaultName,
-			"type":        string(tmpl.Type),
-			"framework":   string(tmpl.Framework),
-			"description": tmpl.Description,
+			keyName:        tmpl.Name,
+			"defaultName":  tmpl.DefaultName,
+			keyType:        string(tmpl.Type),
+			"framework":    string(tmpl.Framework),
+			keyDescription: tmpl.Description,
 		})
 	}
 	return map[string]interface{}{
@@ -348,7 +348,7 @@ func toolListApps(s *Server, ctx context.Context, args map[string]interface{}) (
 
 func toolCreateApp(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
 	template := argString(args, "template")
-	projType := argString(args, "type")
+	projType := argString(args, keyType)
 	if template == "" && projType == "" {
 		return nil, "", fmt.Errorf("create_app needs a template (simple, counter, webLab) or a type (ui_apk, webapp, console); call list_templates first")
 	}
@@ -405,7 +405,7 @@ func toolCreateApp(s *Server, ctx context.Context, args map[string]interface{}) 
 		company = "Developer"
 	}
 	output, err := createUC.Execute(ctx, usecase.CreateProjectInput{
-		Name:          argString(args, "name"),
+		Name:          argString(args, keyName),
 		Template:      template,
 		Type:          entity.ProjectType(projType),
 		Version:       version,
@@ -424,9 +424,9 @@ func toolCreateApp(s *Server, ctx context.Context, args map[string]interface{}) 
 	}
 	result := map[string]interface{}{
 		"path":        s.workspace.rel(output.ProjectPath),
-		"name":        output.Project.Name,
+		keyName:       output.Project.Name,
 		"template":    output.Project.Template,
-		"type":        string(output.Project.Type),
+		keyType:       string(output.Project.Type),
 		"framework":   string(output.Project.UIFramework),
 		"version":     output.Project.Version,
 		"packageName": output.Project.PackageName,
@@ -439,7 +439,7 @@ func toolCreateApp(s *Server, ctx context.Context, args map[string]interface{}) 
 }
 
 func toolBuildApp(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
-	projPath, project, err := s.resolveProject(argString(args, "project"))
+	projPath, project, err := s.resolveProject(argString(args, keyProject))
 	if err != nil {
 		return nil, "", err
 	}
@@ -503,7 +503,7 @@ func toolBuildApp(s *Server, ctx context.Context, args map[string]interface{}) (
 		artifacts = append(artifacts, entry)
 	}
 	out := map[string]interface{}{
-		"project":       s.workspace.rel(projPath),
+		keyProject:      s.workspace.rel(projPath),
 		"artifacts":     artifacts,
 		"profile":       result.Profile,
 		"applicationId": result.ApplicationID,
@@ -542,7 +542,7 @@ func toolAnalyzeApp(s *Server, ctx context.Context, args map[string]interface{})
 }
 
 func toolLintApp(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
-	projPath, _, err := s.resolveProject(argString(args, "project"))
+	projPath, _, err := s.resolveProject(argString(args, keyProject))
 	if err != nil {
 		return nil, "", err
 	}
@@ -554,7 +554,7 @@ func toolLintApp(s *Server, ctx context.Context, args map[string]interface{}) (i
 }
 
 func toolTestApp(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
-	projPath, _, err := s.resolveProject(argString(args, "project"))
+	projPath, _, err := s.resolveProject(argString(args, keyProject))
 	if err != nil {
 		return nil, "", err
 	}
@@ -572,7 +572,7 @@ func toolTestApp(s *Server, ctx context.Context, args map[string]interface{}) (i
 
 func toolDoctor(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
 	opts := usecase.DoctorOptions{NoProbe: argBool(args, "no_probe")}
-	if projectArg := argString(args, "project"); projectArg != "" {
+	if projectArg := argString(args, keyProject); projectArg != "" {
 		projPath, _, err := s.resolveProject(projectArg)
 		if err != nil {
 			return nil, "", err
@@ -625,7 +625,7 @@ func toolADBConnect(s *Server, ctx context.Context, args map[string]interface{})
 }
 
 func toolInstallApp(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
-	projPath, project, err := s.resolveProject(argString(args, "project"))
+	projPath, project, err := s.resolveProject(argString(args, keyProject))
 	if err != nil {
 		return nil, "", err
 	}
@@ -643,14 +643,14 @@ func toolInstallApp(s *Server, ctx context.Context, args map[string]interface{})
 	}
 	apkPath, _ := usecase.FindAPKInDir(projPath)
 	return map[string]interface{}{
-		"project": s.workspace.rel(projPath),
-		"apk":     s.workspace.rel(apkPath),
-		"serial":  serial,
+		keyProject: s.workspace.rel(projPath),
+		"apk":      s.workspace.rel(apkPath),
+		"serial":   serial,
 	}, "", nil
 }
 
 func toolLaunchApp(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
-	projPath, project, err := s.resolveProject(argString(args, "project"))
+	projPath, project, err := s.resolveProject(argString(args, keyProject))
 	if err != nil {
 		return nil, "", err
 	}
@@ -686,7 +686,7 @@ func toolLaunchApp(s *Server, ctx context.Context, args map[string]interface{}) 
 		return nil, "", err
 	}
 	return map[string]interface{}{
-		"project":       s.workspace.rel(projPath),
+		keyProject:      s.workspace.rel(projPath),
 		"serial":        result.Serial,
 		"applicationId": result.ApplicationID,
 		"apk":           s.workspace.rel(result.APKPath),
@@ -699,7 +699,7 @@ func toolLaunchApp(s *Server, ctx context.Context, args map[string]interface{}) 
 func toolGetLogs(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
 	packageName := strings.TrimSpace(argString(args, "package"))
 	if packageName == "" {
-		_, project, err := s.resolveProject(argString(args, "project"))
+		_, project, err := s.resolveProject(argString(args, keyProject))
 		if err != nil {
 			return nil, "", err
 		}
@@ -761,7 +761,7 @@ func boolToInt(value bool) int {
 }
 
 func toolExportGradle(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
-	projPath, _, err := s.resolveProject(argString(args, "project"))
+	projPath, _, err := s.resolveProject(argString(args, keyProject))
 	if err != nil {
 		return nil, "", err
 	}
@@ -783,8 +783,8 @@ func toolExportGradle(s *Server, ctx context.Context, args map[string]interface{
 		return nil, "", err
 	}
 	return map[string]interface{}{
-		"project": s.workspace.rel(projPath),
-		"out":     s.workspace.rel(out),
+		keyProject: s.workspace.rel(projPath),
+		"out":      s.workspace.rel(out),
 	}, "", nil
 }
 
@@ -801,7 +801,7 @@ func toolImportGradle(s *Server, ctx context.Context, args map[string]interface{
 		return map[string]interface{}{
 			"source":      s.workspace.rel(source),
 			"packageName": report.Project.PackageName,
-			"type":        string(report.Project.Type),
+			keyType:       string(report.Project.Type),
 			"version":     report.Project.Version,
 			"minSdk":      report.Project.MinSDK,
 			"targetSdk":   report.Project.TargetSDK,
@@ -809,7 +809,7 @@ func toolImportGradle(s *Server, ctx context.Context, args map[string]interface{
 			"importable":  len(report.Unsupported) == 0,
 		}, "", nil
 	}
-	name := argString(args, "name")
+	name := argString(args, keyName)
 	outArg := argString(args, "out")
 	var outDir string
 	if outArg != "" {
@@ -851,7 +851,7 @@ func toolImportGradle(s *Server, ctx context.Context, args map[string]interface{
 	result := map[string]interface{}{
 		"source":      s.workspace.rel(source),
 		"path":        s.workspace.rel(created),
-		"name":        project.Name,
+		keyName:       project.Name,
 		"packageName": project.PackageName,
 		"nextSteps":   []string{"build_app with project \"" + s.workspace.rel(created) + "\""},
 	}
@@ -862,7 +862,7 @@ func toolImportGradle(s *Server, ctx context.Context, args map[string]interface{
 }
 
 func toolLockProject(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
-	projPath, _, err := s.resolveProject(argString(args, "project"))
+	projPath, _, err := s.resolveProject(argString(args, keyProject))
 	if err != nil {
 		return nil, "", err
 	}
@@ -871,13 +871,13 @@ func toolLockProject(s *Server, ctx context.Context, args map[string]interface{}
 		return nil, "", err
 	}
 	return map[string]interface{}{
-		"project":  s.workspace.rel(projPath),
+		keyProject: s.workspace.rel(projPath),
 		"lockfile": s.workspace.rel(path),
 	}, "", nil
 }
 
 func toolCheckLock(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
-	projPath, _, err := s.resolveProject(argString(args, "project"))
+	projPath, _, err := s.resolveProject(argString(args, keyProject))
 	if err != nil {
 		return nil, "", err
 	}
@@ -885,8 +885,8 @@ func toolCheckLock(s *Server, ctx context.Context, args map[string]interface{}) 
 		return nil, "", err
 	}
 	return map[string]interface{}{
-		"project": s.workspace.rel(projPath),
-		"ok":      true,
+		keyProject: s.workspace.rel(projPath),
+		"ok":       true,
 	}, "", nil
 }
 
