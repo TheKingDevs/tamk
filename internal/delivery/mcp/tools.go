@@ -460,12 +460,12 @@ func toolBuildApp(s *Server, ctx context.Context, args map[string]interface{}) (
 		targets = append(targets, entity.BuildTarget(name))
 	}
 	debug := argBool(args, "debug")
-	if err := s.deps.Build.PreflightBuildToolsFor(ctx, debug, targets); err != nil {
-		return nil, "", fmt.Errorf("%w. MCP never downloads tools silently; run 'tamk setup' once, then retry", err)
-	}
 	password := keystorePasswordFromEnv()
 	if password == "" {
 		return nil, "", fmt.Errorf("keystore password required: set TAMK_KEYSTORE_PASSWORD in the MCP server environment (never as a tool argument), then retry")
+	}
+	if err := s.deps.Build.PreflightBuildToolsFor(ctx, debug, targets); err != nil {
+		return nil, "", fmt.Errorf("%w. MCP never downloads tools silently; run 'tamk setup' once, then retry", err)
 	}
 	started := time.Now()
 	result, err := s.deps.Build.FullBuild(ctx, usecase.BuildInput{

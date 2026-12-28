@@ -346,7 +346,7 @@ func TestWorkspaceConfinement(t *testing.T) {
 	}
 	for _, path := range []string{
 		"../outside", "a/../../outside", outside,
-		"escape", "escape/new-project", "/etc/passwd",
+		"escape", "escape/new-project", filepath.Join(outside, "passwd"),
 	} {
 		if _, err := server.workspace.resolve(path); err == nil {
 			t.Errorf("resolve(%q) escaped the workspace", path)
