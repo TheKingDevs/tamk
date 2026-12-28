@@ -861,7 +861,7 @@ func drawWireframe(opts: PreviewOptions, project: *previewEntity.Project, entry:
   _ = drawWireChildren(img, root, 24, y, opts.Width-48, opts.Height-70, WirePalette{surface, ink, muted, accent, border})
   // Footer label.
   fillRect(img, 0, opts.Height-34, opts.Width, 34, surface)
-  drawText(img, 16, opts.Height-13, "APPROXIMATE PREVIEW - not a screenshot", 12, muted, true)
+  drawText(img, 16, opts.Height-16, "APPROXIMATE PREVIEW - not a screenshot", 12, muted, true)
   return img
 }
 
