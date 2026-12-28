@@ -1,6 +1,6 @@
 # T.A.M.K — Termux APK Manager Kit
 
-> ## Beta experimental v2.0.0-beta.3 (Gecko) — para testar
+> ## Beta experimental v2.0.0-beta.4 (Gecko) — para testar
 >
 > **Esta branch (`beta`) é a versão experimental do tamk migrada
 > para a linguagem Gecko, publicada como prerelease. Ela não é a
@@ -11,7 +11,7 @@
 > (ex.: `tamk-beta`).
 >
 > **Baixar pronto (recomendado):**
-> [prerelease v2.0.0-beta.3](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.3)
+> [prerelease v2.0.0-beta.4](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.4)
 > — binários `tamk-linux-amd64`, `tamk-linux-arm64`,
 > `tamk-android-arm64` (Termux), `tamk-darwin-arm64` e
 > `tamk-windows-amd64.exe`, autossuficientes (templates e catálogo
@@ -48,18 +48,27 @@
 > install, device, libs, setup, run, shell, completions, update e
 > os comandos novos doctor, lock, lint, test, analyze, launch,
 > export, import, ci generate, ota e template, com a senha da
-> keystore também por `TAMK_KEYSTORE_PASSWORD`. A beta.3 soma o
+> keystore também por `TAMK_KEYSTORE_PASSWORD`. A beta.3 somou o
 > servidor MCP para clientes de IA (`tamk mcp`, 21 ferramentas
 > confinadas ao workspace, senha só pelo ambiente), o preview em
 > PNG sem instalar (`tamk preview`: WebApp fiel via Chromium
 > headless, Compose fiel via Android CLI quando instalada, XML e
 > console em wireframe aproximado rotulado) e o scan de segurança
 > completo (`tamk scan`, com deep scan via jadx/apktool pinados
-> por `tamk setup --scan-tools`) — e o
-> `tamk update` da beta enxerga prereleases (a versão
-> estável nunca enxerga) e nunca oferece downgrade nem reinstalação.
+> por `tamk setup --scan-tools`). A beta.4 corrige o que a
+> validação da beta.3 no Termux real (opencode dirigindo o MCP
+> como usuário comum) encontrou: a listagem de previews sonda o
+> motor realmente disponível e promete só a fidelidade que a
+> geração entrega, WebApp interno sem Chromium gera wireframe
+> aproximado rotulado em vez de erro (externo sem navegador é
+> `unavailable`, sem imagem inventada), o rodapé do wireframe
+> entra inteiro na imagem, a documentação MCP mostra a
+> configuração do opencode provada no aparelho e o
+> `tamk update` respeita o canal — quem já está em beta atualiza
+> para beta mais nova, quem está no estável nunca é empurrado
+> para prerelease, sem downgrade nem reinstalação.
 >
-> **O que funciona (provado):** 631 testes da suíte Gecko, jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas); no
+> **O que funciona (provado):** 635 testes da suíte Gecko, jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas, inclusive decodificação de recursos do apktool com o `aapt2` nativo no Termux/arm64); no
 > Termux de um aparelho Android real, varredura exaustiva de todos
 > os comandos e subcomandos, criação de projeto de cada família de
 > template e builds release assinados dos templates `simple`,
@@ -76,22 +85,20 @@
 > - **Windows e macOS:** binários cross-compilados, ainda não
 >   executados em Windows/macOS reais. Linux e Android/Termux são
 >   provados em sistemas reais.
-> - **Preview fiel de Compose** exige o motor de preview da
->   Android CLI instalado; sem ele, e para XML/console, o preview
->   é wireframe aproximado rotulado. O deep scan foi provado em
->   linux/amd64; o `aapt2` nativo do apktool pode não rodar no
->   Termux/arm64, então recurso completo no aparelho ainda não
->   está prometido.
+> - **Preview fiel** exige o motor instalado (Chromium headless
+>   para WebApp, Android CLI para Compose); sem ele, e para
+>   XML/console, o preview é wireframe aproximado rotulado, e a
+>   listagem avisa isso antes com o passo de setup.
 > - **Play internal** é só workflow gerado, nunca executado contra
 >   a Play; **NDK/C/C++** e **câmera/arquivos/biometria** no
 >   WebApp ficaram fora; o build real do projeto Gradle exportado
 >   e macOS/Docker ainda não têm prova em sistema real.
-> - **`tamk update`** enxerga prereleases só em build prerelease e
->   nunca oferece downgrade nem reinstalação; o auto-update
->   entre prereleases foi corrigido no código (provado o
->   defeito beta.2 → beta.3) e passa a valer a partir da
->   próxima publicação — binário já publicado ainda precisa
->   de um último download manual. A beta.3 foi buildada com a toolchain Gecko
+> - **`tamk update`** respeita o canal e nunca oferece downgrade
+>   nem reinstalação; mas binário já publicado antes da correção
+>   (beta.2/beta.3) recusa alvo prerelease, então chegar na
+>   beta.4 a partir deles é um último download manual — da
+>   beta.4 em diante, beta para beta volta a ser `tamk update`.
+>   A beta.4 foi buildada com a toolchain Gecko
 >   master `e4c53d66e` de árvore limpa, sem strip, para panic
 >   manter nomes de símbolo.
 >

@@ -27,14 +27,26 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   a prerelease build updates to the next prerelease or the stable
   after it, a stable build is never pushed onto a prerelease,
   drafts/same-version/downgrades are never offered, and version
-  ordering is full semver including prereleases — effective from
-  the next publication of each line, so already-published
+  ordering is full semver including prereleases — effective on
+  the experimental line from v2.0.0-beta.4 and on the official
+  line from its next stable release, so already-published
   binaries that refused prerelease targets need one last manual
   download.
 
 
 ### Changed
 
+- **Experimental Gecko beta v2.0.0-beta.4 prerelease**: the
+  Termux-validation fixes above (honest preview fidelity per
+  environment, internal WebApp wireframe fallback, footer
+  inside the PNG, opencode MCP setup documented,
+  channel-aware update) on the experimental line, built with
+  the Gecko toolchain (master `e4c53d66e`, clean tree,
+  unstripped artifacts). Reaching it from v2.0.0-beta.2 or
+  v2.0.0-beta.3 is one last manual download, because those
+  binaries refuse prerelease targets; from v2.0.0-beta.4 on,
+  beta-to-beta is `tamk update`. See
+  documentation/BETA_RELEASE_NOTES.md.
 - **Experimental Gecko beta v2.0.0-beta.3 prerelease**: MCP
   server, PNG preview, security scan and pinned scan tools on
   the experimental line, built with the Gecko toolchain
