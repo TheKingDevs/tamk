@@ -1,6 +1,6 @@
 # T.A.M.K — Termux APK Manager Kit
 
-> ## Beta experimental v2.0.0-beta.2 (Gecko) — para testar
+> ## Beta experimental v2.0.0-beta.3 (Gecko) — para testar
 >
 > **Esta branch (`beta`) é a versão experimental do tamk migrada
 > para a linguagem Gecko, publicada como prerelease. Ela não é a
@@ -11,7 +11,7 @@
 > (ex.: `tamk-beta`).
 >
 > **Baixar pronto (recomendado):**
-> [prerelease v2.0.0-beta.2](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.2)
+> [prerelease v2.0.0-beta.3](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.3)
 > — binários `tamk-linux-amd64`, `tamk-linux-arm64`,
 > `tamk-android-arm64` (Termux), `tamk-darwin-arm64` e
 > `tamk-windows-amd64.exe`, autossuficientes (templates e catálogo
@@ -48,11 +48,18 @@
 > install, device, libs, setup, run, shell, completions, update e
 > os comandos novos doctor, lock, lint, test, analyze, launch,
 > export, import, ci generate, ota e template, com a senha da
-> keystore também por `TAMK_KEYSTORE_PASSWORD` — e o
+> keystore também por `TAMK_KEYSTORE_PASSWORD`. A beta.3 soma o
+> servidor MCP para clientes de IA (`tamk mcp`, 21 ferramentas
+> confinadas ao workspace, senha só pelo ambiente), o preview em
+> PNG sem instalar (`tamk preview`: WebApp fiel via Chromium
+> headless, Compose fiel via Android CLI quando instalada, XML e
+> console em wireframe aproximado rotulado) e o scan de segurança
+> completo (`tamk scan`, com deep scan via jadx/apktool pinados
+> por `tamk setup --scan-tools`) — e o
 > `tamk update` da beta enxerga prereleases (a versão
 > estável nunca enxerga) e nunca oferece downgrade nem reinstalação.
 >
-> **O que funciona (provado):** 611 testes da suíte Gecko; no
+> **O que funciona (provado):** 631 testes da suíte Gecko, jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas); no
 > Termux de um aparelho Android real, varredura exaustiva de todos
 > os comandos e subcomandos, criação de projeto de cada família de
 > template e builds release assinados dos templates `simple`,
@@ -69,6 +76,12 @@
 > - **Windows e macOS:** binários cross-compilados, ainda não
 >   executados em Windows/macOS reais. Linux e Android/Termux são
 >   provados em sistemas reais.
+> - **Preview fiel de Compose** exige o motor de preview da
+>   Android CLI instalado; sem ele, e para XML/console, o preview
+>   é wireframe aproximado rotulado. O deep scan foi provado em
+>   linux/amd64; o `aapt2` nativo do apktool pode não rodar no
+>   Termux/arm64, então recurso completo no aparelho ainda não
+>   está prometido.
 > - **Play internal** é só workflow gerado, nunca executado contra
 >   a Play; **NDK/C/C++** e **câmera/arquivos/biometria** no
 >   WebApp ficaram fora; o build real do projeto Gradle exportado
@@ -76,7 +89,7 @@
 > - **`tamk update`** enxerga prereleases só em build prerelease e
 >   nunca oferece downgrade nem reinstalação; a seleção está
 >   testada e esta prerelease é o caminho de atualização da
->   v2.0.0-beta.1. A beta.2 foi buildada com a toolchain Gecko
+>   v2.0.0-beta.2. A beta.3 foi buildada com a toolchain Gecko
 >   master `e4c53d66e` de árvore limpa, sem strip, para panic
 >   manter nomes de símbolo.
 >
