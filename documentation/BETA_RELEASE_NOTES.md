@@ -121,9 +121,12 @@ the binary says `(experimental)`.
   camera/files/biometrics are not included. A real Gradle
   build of an exported project, macOS and Docker still lack
   proof on real systems.
-- **`tamk update`** sees prereleases only from a prerelease
-  build and never offers a downgrade or reinstall; this
-  prerelease is the update path from v2.0.0-beta.2.
+- **`tamk update` does not self-update between prereleases
+  yet**: proven on the published artifacts, a v2.0.0-beta.2
+  binary sees v2.0.0-beta.3 in the release list but refuses
+  it as non-installable, so updating means downloading the
+  new artifact manually for now. It never offers a downgrade
+  or reinstall.
 - **Toolchain cache invalidation** is a named residue: a
   stale Gecko build cache once produced a spurious
   undefined-method error while building Gecko itself, cured

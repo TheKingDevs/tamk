@@ -1884,3 +1884,38 @@ tests as the official line. No new MCP tool; `scan_app` deep
 uses the managed copies when installed. Windows/macOS/Android
 arm64 remain cross-built only for this slice; the real journey
 ran on linux/amd64.
+
+## Prerelease v2.0.0-beta.3 published (2026-12-28)
+
+With the owner's explicit approval, `v2.0.0-beta.3` was
+published as a prerelease (not draft) at
+<https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.3>,
+tag on beta commit `264c5b9`. New since v2.0.0-beta.2: the
+MCP server (`tamk mcp`, 21 workspace-confined tools), PNG app
+preview without installing (`tamk preview`, honest fidelity
+per app type), the full security scan (`tamk scan`, deep
+jadx/apktool) and pinned scan tools in setup
+(`tamk setup --scan-tools`, jadx 1.5.7 / apktool 3.0.3,
+SHA-256-pinned official artifacts). Artifacts were built
+unstripped with Gecko master `e4c53d66e` built from a clean
+isolated worktree (the four uncommitted LSP-completion files
+in the main Gecko checkout were not included), after the full
+beta suite passed 631/631 on that clean toolchain. Six assets
+with `SHA256SUMS.txt`; the downloaded linux/amd64 artifact
+verified by checksum, reported `v2.0.0-beta.3
+(experimental)` with commit `264c5b9`, `doctor --json`
+returned valid schemaVersion 1 output, MCP `tools/list`
+answered the 21 tools over stdio and a `simple` project
+preview rendered a labeled approximate PNG. The `Tags`
+workflow validated the tag and skipped the Go release jobs,
+so no asset was overwritten.
+
+`tamk update` from the downloaded v2.0.0-beta.2 linux binary
+did not update: it saw v2.0.0-beta.3 in the release list but
+refused it as non-installable (the installable check rejects
+a prerelease target), installing nothing and leaving the old
+binary intact. Updating between prereleases is a manual
+download until that check is fixed on both lines.
+Windows/macOS beta artifacts remain cross-built only, and
+the deep-scan tools are proven on linux/amd64 only (apktool's
+embedded native `aapt2` may not run on Termux/arm64).
