@@ -271,6 +271,7 @@ tamk/
 | `tamk ci generate [--play-internal]` | `newCICmd` | Generated GitHub Actions for the project; Play job experimental, never executed by tamk |
 | `tamk ota keygen|pack|verify` | `newOTACmd` | Signed OTA for internal WebApp assets only |
 | `tamk template keygen|pack|install|list` | `newTemplateCmd` | Signed community templates, TOFU fingerprint pin, no registry; create via `--template author/name@version` |
+| `tamk mcp [--workspace <dir>]` | `newMCPCmd` | MCP (Model Context Protocol) stdio server for AI clients, `gecko/src/mcp`: revision 2026-07-28 stateless + legacy initialize handshake, 18 typed tools over the same use cases, confined to the workspace root after symlink resolution, password only from `TAMK_KEYSTORE_PASSWORD`, no pairing code, stdout JSON-RPC only; deliberately not in the shell. See documentation/MCP.md |
 | `tamk libs` | `newLibsCmd` | Manage Android libraries |
 
 ### Create Flags (Non-Interactive)

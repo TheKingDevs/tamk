@@ -105,6 +105,7 @@ This is an experimental Gecko build, not the official tamk release.`,
   cmd.AddCommand(newCICmd())
   cmd.AddCommand(newOTACmd())
   cmd.AddCommand(newTemplateCmd(cfg, createUC))
+  cmd.AddCommand(newMCPCmd(cfg))
   cmd.AddCommand(newCompletionCmd())
   return cmd
 }

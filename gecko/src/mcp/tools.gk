@@ -1,0 +1,880 @@
+package mcp
+
+import toolsContext from "context"
+import toolsSha256 from "crypto/sha256"
+import toolsHex from "encoding/hex"
+import toolsIo from "io"
+import toolsOs from "os"
+import toolsFilepath from "path/filepath"
+import toolsStrings from "strings"
+import toolsTime from "time"
+import toolsConfig from "tamk/config"
+import toolsEntity from "tamk/entity"
+import toolsFilesystem from "tamk/filesystem"
+import toolsTools from "tamk/tools"
+import toolsUsecase from "tamk/usecase"
+
+// The tool catalog: names, schemas and annotations are the
+// public contract with AI clients and match the official Go
+// line exactly. Handlers are thin: resolve paths inside the
+// workspace, call the same use case the CLI calls, shape the
+// result. No shell is assembled from model input anywhere.
+interface Services {
+  cfg: *toolsConfig.Config
+  toolMgr: *toolsTools.ToolManager
+  build: *toolsUsecase.BuildProjectUseCase
+  ws: *Workspace
+}
+
+// NewDependencies wires the standard Services from cfg, exactly
+// like the CLI root command does, confined to workspaceRoot.
+func NewDependencies(cfg: *toolsConfig.Config, workspaceRoot: string): (Dependencies, error) {
+  var ws, err = newWorkspace(workspaceRoot)
+  if (err != null) {
+    return Dependencies{}, err
+  }
+  var projRepo = toolsFilesystem.ProjectRepositoryAsContract()
+  var buildRepo = toolsFilesystem.BuildRepositoryAsContract()
+  var svc = &Services{
+    cfg: cfg,
+    toolMgr: toolsTools.New(toolsTools.ConfigFor(cfg)),
+    build: toolsUsecase.NewBuildProjectUseCase(cfg, buildRepo, projRepo),
+    ws: ws,
+  }
+  return Dependencies{WorkspaceRoot: ws.Root(), Tools: svc.catalog()}, null
+}
+
+func toolTimeout(kind: string): toolsTime.Duration {
+  switch (kind) {
+    case "build": {
+      return 31 * toolsTime.Minute
+    }
+    case "device": {
+      return 5 * toolsTime.Minute
+    }
+    default {
+      return 2 * toolsTime.Minute
+    }
+  }
+}
+
+var projectProp = schemaString("Project folder, relative to the workspace root (default: the workspace root itself, when the server runs inside a project). Use list_apps to find projects.")
+
+func (svc: *Services) catalog(): []ToolDef {
+  return []ToolDef{
+    {
+      name: "list_templates", title: "List project templates",
+      description: "List the named templates create_app accepts (simple, counter, webLab), with the default app name, project type and framework each implies. Plain starters by type (ui_apk, webapp, console) are also available in create_app.",
+      inputSchema: schemaObject(map[string]any{}, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("read"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.listTemplates()
+      },
+    },
+    {
+      name: "list_apps", title: "List apps in the workspace",
+      description: "Find tamk projects under the workspace root (directories with a readable tamk.config), with path, name, template, type and package. Bounded scan; symlinks are not followed.",
+      inputSchema: schemaObject(map[string]any{
+          "max_depth": schemaInt("How deep to scan below the workspace root (default 4, max 8).", 1, 8),
+          "limit": schemaInt("Maximum projects to return (default 100, max 500).", 1, 500),
+        }, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("read"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.listApps(ctx, args)
+      },
+    },
+    {
+      name: "create_app", title: "Create an app project",
+      description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, webLab) or a type (ui_apk, webapp, console). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
+      inputSchema: schemaObject(map[string]any{
+          "name": schemaString("App/project name; also the folder name. Defaults to the template's app name when a template is given."),
+          "template": schemaStringEnum("Named template; implies type and framework.", []string{"simple", "counter", "webLab"}),
+          "type": schemaStringEnum("Project type when no template is given.", []string{"ui_apk", "webapp", "console"}),
+          "framework": schemaStringEnum("UI framework for ui_apk (default xml; counter implies compose).", []string{"xml", "compose"}),
+          "version": schemaString("Version, SEMVER (default 1.0.0)."),
+          "company": schemaString("Company responsible; the package becomes com.<company>.<name> (default Developer)."),
+          "directory": schemaString("Parent folder inside the workspace (default: the workspace root)."),
+          "web_mode": schemaStringEnum("WebApp content mode (default internal).", []string{"internal", "external"}),
+          "url": schemaString("External WebApp URL; required with web_mode external."),
+          "auth_return_url": schemaString("External WebApp sign-in return link (deep link or https app link)."),
+        }, null),
+      serial: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.createApp(ctx, args)
+      },
+    },
+    {
+      name: "build_app", title: "Build an app (APK/AAB)",
+      description: "Build a project into a signed APK and/or AAB. Distribution builds are hardened by default; debug=true makes a debuggable build for the developer's own device only. The keystore password comes from the server's TAMK_KEYSTORE_PASSWORD environment variable, never from an argument. Returns artifact paths relative to the workspace, sizes, SHA-256 and the real build duration.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+          "targets": schemaStringArray("Artifacts to build (default [\"apk\"]).", []string{"apk", "aab"}),
+          "profile": schemaString("Build profile from tamk.config (development, staging, production, debug, release or custom)."),
+          "debug": schemaBool("Debuggable, unobfuscated build; never distribute it."),
+          "guardian": schemaBool("Enable Guardian security protection templates."),
+          "locked": schemaBool("Refuse unless dependencies match tamk.lock.json exactly (CI mode)."),
+        }, null),
+      openWorld: true, serial: true, timeout: toolTimeout("build"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.buildApp(ctx, args)
+      },
+    },
+    {
+      name: "analyze_app", title: "Analyze an APK/AAB",
+      description: "Inspect a built .apk or .aab inside the workspace without installing it: package, version, SDK levels, permissions, components, native libraries, size by category and signing summary.",
+      inputSchema: schemaObject(map[string]any{
+          "path": schemaString("Path to the .apk or .aab file, relative to the workspace root."),
+        }, []string{"path"}),
+      readOnly: true, idempotent: true, timeout: toolTimeout("read"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.analyzeApp(ctx, args)
+      },
+    },
+    {
+      name: "lint_app", title: "Lint a project",
+      description: "Check a project as written with tamk's own rules (not Android Lint): manifest shape, exported components, debuggable/backup/cleartext flags, sensitive permissions, SDK levels, profile/OTA configuration and secret coverage. Read-only.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+          "strict": schemaBool("Treat warnings as failures too."),
+        }, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("read"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.lintApp(ctx, args)
+      },
+    },
+    {
+      name: "test_app", title: "Run project unit tests",
+      description: "Compile src/main/kotlin and src/test/kotlin and run the project's JUnit 5 JVM tests. Executes project code, the same trust level as building it. Instrumented tests need a device and are not faked.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+        }, null),
+      openWorld: true, serial: true, timeout: toolTimeout("build"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.testApp(ctx, args)
+      },
+    },
+    {
+      name: "doctor", title: "Diagnose this machine",
+      description: "Measure the machine without changing it: tamk version, platform, directories, disk, memory, build tools with versions, the Android platform jar and adb devices. Optionally also checks one project. Never downloads or repairs anything.",
+      inputSchema: schemaObject(map[string]any{
+          "project": schemaString("Optional project folder inside the workspace to also check."),
+          "no_probe": schemaBool("Do not run tools to read their versions."),
+        }, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("read"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.doctor(ctx, args)
+      },
+    },
+    {
+      name: "list_devices", title: "List known devices",
+      description: "List known Android devices with their short stable ids and real states (ready, unauthorized, offline, known but disconnected), as adb reports them now.",
+      inputSchema: schemaObject(map[string]any{}, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.listDevices(ctx)
+      },
+    },
+    {
+      name: "adb_connect", title: "Connect to a device over adb",
+      description: "Connect to an already-paired Wi-Fi device (host:port), an emulator serial, a USB serial, or a known-device id from list_devices, and remember it as the default device. Pairing a new device needs the code on the phone screen and stays a human step ('tamk device pair'); no pairing code is accepted here.",
+      inputSchema: schemaObject(map[string]any{
+          "target": schemaString("Known-device id, serial, or Wi-Fi host:port (for example 192.168.0.10:37123)."),
+          "method": schemaStringEnum("How to reach the device; inferred from the target when omitted.", []string{"usb", "wifi", "emulator"}),
+        }, []string{"target"}),
+      idempotent: true, openWorld: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.adbConnect(ctx, args)
+      },
+    },
+    {
+      name: "install_app", title: "Install an app on a device",
+      description: "Install the project's built APK straight to a connected device over adb. The device must be explicit (id, serial or host:port) or unambiguous (the remembered device, else the only ready one); an ambiguous target is refused, never guessed. Build first with build_app when no APK exists.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+          "device": schemaString("Known-device id, serial or Wi-Fi host:port. Omit only when exactly one device can be meant."),
+          "method": schemaStringEnum("How to reach the device.", []string{"usb", "wifi", "emulator"}),
+        }, null),
+      openWorld: true, serial: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.installApp(ctx, args)
+      },
+    },
+    {
+      name: "launch_app", title: "Build, install and open an app",
+      description: "One device cycle without log following: build the APK, install it on the resolved device, open the app and report the launcher component and process id. Use get_logs afterwards for a bounded log snapshot.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+          "device": schemaString("Known-device id, serial or Wi-Fi host:port. Omit only when exactly one device can be meant."),
+          "method": schemaStringEnum("How to reach the device.", []string{"usb", "wifi", "emulator"}),
+          "profile": schemaString("Build profile from tamk.config (default development)."),
+          "release": schemaBool("Build the production profile instead of development."),
+        }, null),
+      openWorld: true, serial: true, timeout: toolTimeout("build"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.launchApp(ctx, args)
+      },
+    },
+    {
+      name: "get_logs", title: "Read recent app logs",
+      description: "Read a bounded snapshot of the installed app's recent logs (sanitized, app lines only unless all=true). Never follows forever; call again for newer lines.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+          "package": schemaString("Package name to read logs for, instead of a project folder."),
+          "device": schemaString("Known-device id, serial or Wi-Fi host:port."),
+          "method": schemaStringEnum("How to reach the device.", []string{"usb", "wifi", "emulator", "local"}),
+          "source": schemaStringEnum("Log source (default auto).", []string{"auto", "logcat", "file"}),
+          "level": schemaStringEnum("Minimum level (default i).", []string{"v", "d", "i", "w", "e"}),
+          "tag": schemaString("Only this log tag."),
+          "lines": schemaInt("Recent lines to return (default 100, max 1000).", 1, 1000),
+          "all": schemaBool("Widen beyond the app's own lines to process and system lines about the package."),
+          "profile": schemaString("Build profile whose installed variant to log (package suffix)."),
+        }, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.getLogs(ctx, args)
+      },
+    },
+    {
+      name: "export_gradle", title: "Export a project to Gradle",
+      description: "Write a standard Gradle/Android Studio project for a tamk project, inside the workspace. The signing key and passwords are never copied.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+          "out": schemaString("Output folder inside the workspace (default: <project>-gradle)."),
+          "force": schemaBool("Overwrite a non-empty output folder."),
+        }, null),
+      destructive: true, serial: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.exportGradle(ctx, args)
+      },
+    },
+    {
+      name: "import_gradle", title: "Import a Gradle project",
+      description: "Import a simple Gradle project (single :app module, Kotlin DSL, literal values) from inside the workspace as a tamk project, without executing any of its build files. Unsupported constructs are refused by name. With report_only, only reports what would import or be refused. A fresh signing key is generated like create_app.",
+      inputSchema: schemaObject(map[string]any{
+          "source": schemaString("Gradle project folder inside the workspace."),
+          "out": schemaString("Output folder inside the workspace (default: ./<name>)."),
+          "name": schemaString("Project name (default: source folder name)."),
+          "report_only": schemaBool("Only report; create nothing."),
+        }, []string{"source"}),
+      serial: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.importGradle(ctx, args)
+      },
+    },
+    {
+      name: "lock_project", title: "Write the dependency lockfile",
+      description: "Resolve the project's dependencies and write tamk.lock.json, pinning every dependency and tool archive by SHA-256. Later builds refuse silently re-pinned bytes; build_app with locked=true gates on it.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+        }, null),
+      idempotent: true, openWorld: true, serial: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.lockProject(ctx, args)
+      },
+    },
+    {
+      name: "check_lock", title: "Check the dependency lockfile",
+      description: "Verify the project's resolved dependencies against tamk.lock.json without writing anything.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+        }, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.checkLock(ctx, args)
+      },
+    },
+    {
+      name: "list_libraries", title: "List the library catalog",
+      description: "List the Android libraries tamk can install (AndroidX, Jetpack and friends) with versions and whether each is already installed on this machine. Read-only; installing stays a human CLI step.",
+      inputSchema: schemaObject(map[string]any{}, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("read"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.listLibraries()
+      },
+    },
+  }
+}
+
+// keystorePasswordFromEnv is the only password source MCP tools
+// use. There is deliberately no password argument anywhere in
+// the catalog: a secret in tool arguments would land in model
+// context and host transcripts.
+func keystorePasswordFromEnv(): string {
+  return toolsOs.Getenv("TAMK_KEYSTORE_PASSWORD")
+}
+
+func (svc: *Services) listTemplates(): (any, error) {
+  var templates = make([]any, 0, len(toolsEntity.NamedTemplates))
+  for (tmpl of toolsEntity.NamedTemplates) {
+    templates = append(templates, map[string]any{
+        "name": tmpl.Name, "defaultName": tmpl.DefaultName,
+        "type": string(tmpl.Type), "framework": string(tmpl.Framework),
+        "description": tmpl.Description,
+      })
+  }
+  return map[string]any{
+    "templates": templates,
+    "types": []string{"ui_apk", "webapp", "console"},
+  }, null
+}
+
+func (svc: *Services) listApps(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var apps, truncated = svc.ws.listApps(ctx, argInt(args, "max_depth", 4), argInt(args, "limit", 100))
+  return map[string]any{
+    "workspace": svc.ws.Root(), "apps": apps, "truncated": truncated,
+  }, null
+}
+
+func (svc: *Services) createApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var template = argString(args, "template")
+  var projType = argString(args, "type")
+  if (template == "" && projType == "") {
+    return null, error("create_app needs a template (simple, counter, webLab) or a type (ui_apk, webapp, console); call list_templates first")
+  }
+  var parent, err = svc.ws.resolve(argString(args, "directory"))
+  if (err != null) {
+    return null, err
+  }
+  var info, statErr = toolsOs.Stat(parent)
+  if (statErr != null || !info.IsDir()) {
+    return null, error(`directory ${quoteString(argString(args, "directory"))} does not exist inside the workspace`)
+  }
+  var webMode = argString(args, "web_mode")
+  var webURL = argString(args, "url")
+  var isWebApp = projType == "webapp" || template == "webLab"
+  if (isWebApp && webMode == "external" && webURL == "") {
+    return null, error("external WebApp projects require url (for example https://example.com)")
+  }
+  if (isWebApp && webMode != "external") {
+    webURL = "file:///android_asset/index.html"
+    webMode = "internal"
+  }
+  if (!isWebApp) {
+    webURL = ""
+    webMode = ""
+  }
+  var password = keystorePasswordFromEnv()
+  var defaultPassword = false
+  var needsKey = projType != "console"
+  if (needsKey && password == "") {
+    password = "test123"
+    defaultPassword = true
+  }
+  if (needsKey && len(password) < 6) {
+    return null, error("TAMK_KEYSTORE_PASSWORD is too short (minimum 6 characters)")
+  }
+  var cfg = *svc.cfg
+  cfg.ProjectDir = parent
+  var projRepo = toolsFilesystem.ProjectRepositoryAsContract()
+  var tmplRepo = toolsFilesystem.TemplateRepositoryAsContract(&cfg)
+  var createUC = toolsUsecase.NewCreateProjectUseCase(&cfg, projRepo, tmplRepo)
+  if (needsKey) {
+    var _, preflightErr = createUC.PreflightKeystore()
+    if (preflightErr != null) {
+      return null, preflightErr
+    }
+  }
+  var version = argString(args, "version")
+  if (version == "") {
+    version = "1.0.0"
+  }
+  var company = argString(args, "company")
+  if (company == "") {
+    company = "Developer"
+  }
+  var output, createErr = createUC.Execute(ctx, toolsUsecase.CreateProjectInput{
+      Name: argString(args, "name"),
+      Template: template,
+      Type: toolsEntity.ProjectType(projType),
+      Version: version,
+      Company: company,
+      Password: password,
+      WebURL: webURL,
+      WebMode: toolsEntity.WebContentMode(webMode),
+      AuthReturnURL: argString(args, "auth_return_url"),
+      UIFramework: toolsEntity.UIFramework(argString(args, "framework")),
+    })
+  if (createErr != null) {
+    return null, createErr
+  }
+  if (!svc.ws.contains(output.ProjectPath)) {
+    return null, error("created project escaped the workspace; refusing to report it")
+  }
+  var result = map[string]any{
+    "path": svc.ws.relative(output.ProjectPath),
+    "name": output.Project.Name,
+    "template": output.Project.Template,
+    "type": string(output.Project.Type),
+    "framework": string(output.Project.UIFramework),
+    "version": output.Project.Version,
+    "packageName": output.Project.PackageName,
+    "nextSteps": []string{`build_app with project "${svc.ws.relative(output.ProjectPath)}"`},
+  }
+  if (defaultPassword) {
+    result["warning"] = "No TAMK_KEYSTORE_PASSWORD in the server environment: the signing key uses the well-known default password. Set the variable and recreate the project before publishing anything."
+  }
+  return result, null
+}
+
+func (svc: *Services) buildApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, project, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  if (project.Type == toolsEntity.ProjectTypeConsole) {
+    return null, error("console projects do not produce an APK: they run with 'tamk run', which MCP does not expose")
+  }
+  var targetNames = argStringList(args, "targets")
+  if (len(targetNames) == 0) {
+    targetNames = []string{"apk"}
+  }
+  var targets = make([]toolsEntity.BuildTarget, 0, len(targetNames))
+  var seen = make(map[string]bool)
+  for (name of targetNames) {
+    if (seen[name]) {
+      continue
+    }
+    seen[name] = true
+    targets = append(targets, toolsEntity.BuildTarget(name))
+  }
+  var debug = argBool(args, "debug")
+  var preflightErr = svc.build.PreflightBuildToolsFor(ctx, debug, targets)
+  if (preflightErr != null) {
+    return null, error(`${preflightErr}. MCP never downloads tools silently; run 'tamk setup' once, then retry`)
+  }
+  var password = keystorePasswordFromEnv()
+  if (password == "") {
+    return null, error("keystore password required: set TAMK_KEYSTORE_PASSWORD in the MCP server environment (never as a tool argument), then retry")
+  }
+  var started = toolsTime.Now()
+  var result, buildErr = svc.build.FullBuild(ctx, toolsUsecase.BuildInput{
+      ProjectPath: projPath,
+      Password: password,
+      Targets: targets,
+      Guardian: argBool(args, "guardian"),
+      Debug: debug,
+      Profile: argString(args, "profile"),
+      Locked: argBool(args, "locked"),
+    })
+  if (buildErr != null) {
+    return null, buildErr
+  }
+  if (!result.Success) {
+    return null, error(`${result.ErrorMsg}`)
+  }
+  var artifacts = []any{}
+  var kinds = []string{"apk", "aab"}
+  var paths = []string{result.APKPath, result.AABPath}
+  for (i, artifactPath of paths) {
+    if (artifactPath == "") {
+      continue
+    }
+    var entry = map[string]any{
+      "kind": kinds[i], "path": svc.ws.relative(artifactPath),
+    }
+    var info, statErr = toolsOs.Stat(artifactPath)
+    if (statErr == null) {
+      entry["size"] = info.Size()
+    }
+    var digest, hashErr = fileSHA256(artifactPath)
+    if (hashErr == null) {
+      entry["sha256"] = digest
+    }
+    artifacts = append(artifacts, entry)
+  }
+  var out = map[string]any{
+    "project": svc.ws.relative(projPath),
+    "artifacts": artifacts,
+    "profile": result.Profile,
+    "applicationId": result.ApplicationID,
+    "cacheHit": result.CacheHit,
+    "durationMs": toolsTime.Since(started).Milliseconds(),
+  }
+  if (result.ReportPath != "") {
+    out["reportPath"] = svc.ws.relative(result.ReportPath)
+  }
+  return out, null
+}
+
+func fileSHA256(path: string): (string, error) {
+  var file, err = toolsOs.Open(path)
+  if (err != null) {
+    return "", err
+  }
+  defer file.Close()
+  var hash = toolsSha256.New()
+  var _, copyErr = toolsIo.Copy(hash, file)
+  if (copyErr != null) {
+    return "", copyErr
+  }
+  return toolsHex.EncodeToString(hash.Sum(null)), null
+}
+
+func (svc: *Services) analyzeApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var path, err = svc.ws.resolve(argString(args, "path"))
+  if (err != null) {
+    return null, err
+  }
+  var report, analyzeErr = toolsUsecase.AnalyzePackage(ctx, svc.cfg, svc.toolMgr, path)
+  if (analyzeErr != null) {
+    return null, analyzeErr
+  }
+  return report, null
+}
+
+func (svc: *Services) lintApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, _, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  var report, lintErr = toolsUsecase.LintProject(projPath, argBool(args, "strict"))
+  if (lintErr != null) {
+    return null, lintErr
+  }
+  return report, null
+}
+
+func (svc: *Services) testApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, _, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  var result, testErr = toolsUsecase.RunProjectTests(ctx, svc.cfg, svc.toolMgr, projPath)
+  if (testErr != null) {
+    if (result.Project != "") {
+      return result, null
+    }
+    return null, testErr
+  }
+  return result, null
+}
+
+func (svc: *Services) doctor(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var opts = toolsUsecase.DoctorOptions{NoProbe: argBool(args, "no_probe")}
+  if (argString(args, "project") != "") {
+    var projPath, _, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+    if (err != null) {
+      return null, err
+    }
+    opts.ProjectPath = projPath
+  }
+  return toolsUsecase.NewDoctorUseCase(svc.cfg, svc.toolMgr).RunWithOptions(ctx, opts), null
+}
+
+func deviceInfoMap(d: toolsUsecase.DeviceInfo): map[string]any {
+  return map[string]any{
+    "id": d.ID, "serial": d.Serial, "state": d.State,
+    "kind": string(d.Kind), "model": d.Model, "product": d.Product,
+    "ready": d.Ready(), "selected": d.Selected, "known": d.Known,
+  }
+}
+
+func (svc: *Services) listDevices(ctx: toolsContext.Context): (any, error) {
+  var devices, err = toolsUsecase.NewDeviceUseCase(svc.cfg).KnownDevices(ctx)
+  if (err != null) {
+    return null, err
+  }
+  var out = make([]any, 0, len(devices))
+  for (device of devices) {
+    out = append(out, deviceInfoMap(device))
+  }
+  return map[string]any{"devices": out}, null
+}
+
+func (svc: *Services) adbConnect(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var method, err = toolsUsecase.ParseDeviceMethod(argString(args, "method"))
+  if (err != null) {
+    return null, err
+  }
+  if (method != "" && method != toolsUsecase.MethodUSB &&
+  method != toolsUsecase.MethodWiFi && method != toolsUsecase.MethodEmulator) {
+    return null, error(`method ${method} cannot connect a device; use usb, wifi or emulator`)
+  }
+  var device, connectErr = toolsUsecase.NewDeviceUseCase(svc.cfg).Connect(ctx, toolsUsecase.ConnectOptions{
+      Method: method,
+      Target: toolsStrings.TrimSpace(argString(args, "target")),
+      Out: toolsIo.Discard,
+    })
+  if (connectErr != null) {
+    return null, connectErr
+  }
+  return map[string]any{"device": deviceInfoMap(device)}, null
+}
+
+func (svc: *Services) installApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, project, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  if (project.Type == toolsEntity.ProjectTypeConsole) {
+    return null, error("console projects have no APK to install")
+  }
+  var method, methodErr = toolsUsecase.ParseDeviceMethod(argString(args, "method"))
+  if (methodErr != null) {
+    return null, methodErr
+  }
+  var serial, installErr = toolsUsecase.NewInstallUseCase(svc.cfg).InstallOnDevice(
+    ctx, projPath, toolsStrings.TrimSpace(argString(args, "device")), method, toolsIo.Discard)
+  if (installErr != null) {
+    return null, installErr
+  }
+  var apkPath, _ = toolsUsecase.FindAPKInDir(projPath)
+  return map[string]any{
+    "project": svc.ws.relative(projPath),
+    "apk": svc.ws.relative(apkPath),
+    "serial": serial,
+  }, null
+}
+
+func (svc: *Services) launchApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, project, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  if (project.Type == toolsEntity.ProjectTypeConsole) {
+    return null, error("console projects have no app to launch")
+  }
+  var profile = argString(args, "profile")
+  var release = argBool(args, "release")
+  if (release && profile != "") {
+    return null, error(`release and profile ${profile} conflict: drop one of them`)
+  }
+  var launchUC = toolsUsecase.NewLaunchUseCase(svc.cfg, svc.build)
+  var serial, preflightErr = launchUC.PreflightDevice(ctx,
+    toolsStrings.TrimSpace(argString(args, "device")), argString(args, "method"), toolsIo.Discard)
+  if (preflightErr != null) {
+    return null, preflightErr
+  }
+  var password = keystorePasswordFromEnv()
+  if (password == "") {
+    return null, error("keystore password required: set TAMK_KEYSTORE_PASSWORD in the MCP server environment (never as a tool argument), then retry")
+  }
+  var result, launchErr = launchUC.Run(ctx, toolsUsecase.LaunchOptions{
+      ProjectPath: projPath,
+      Password: password,
+      Profile: profile,
+      Debug: !release && profile == "",
+      Device: toolsStrings.TrimSpace(argString(args, "device")),
+      Method: argString(args, "method"),
+      Serial: serial,
+      NoLogs: true,
+      Out: toolsIo.Discard,
+    })
+  if (launchErr != null) {
+    return null, launchErr
+  }
+  return map[string]any{
+    "project": svc.ws.relative(projPath),
+    "serial": result.Serial,
+    "applicationId": result.ApplicationID,
+    "apk": svc.ws.relative(result.APKPath),
+    "component": result.Component,
+    "pid": result.PID,
+    "profile": result.Profile,
+  }, null
+}
+
+func (svc: *Services) getLogs(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var packageName = toolsStrings.TrimSpace(argString(args, "package"))
+  if (packageName == "") {
+    var _, project, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+    if (err != null) {
+      return null, err
+    }
+    if (project.Type == toolsEntity.ProjectTypeConsole) {
+      return null, error("console projects have no installed app to log")
+    }
+    packageName = project.PackageName
+    if (argString(args, "profile") != "") {
+      var resolved, profileErr = project.ResolveBuildProfile(argString(args, "profile"), false)
+      if (profileErr != null) {
+        return null, profileErr
+      }
+      packageName += resolved.PackageSuffix
+    }
+  }
+  var level = argString(args, "level")
+  if (level == "") {
+    level = "i"
+  }
+  var minLevel, levelErr = toolsUsecase.ParseLogLevel(level)
+  if (levelErr != null) {
+    return null, levelErr
+  }
+  var source = argString(args, "source")
+  if (source == "") {
+    source = "auto"
+  }
+  var buffer: toolsStrings.Builder
+  var runErr = toolsUsecase.NewLogsUseCase(svc.cfg).Run(ctx, toolsUsecase.LogsOptions{
+      Package: packageName,
+      Device: toolsStrings.TrimSpace(argString(args, "device")),
+      Method: argString(args, "method"),
+      Source: source,
+      MinLevel: minLevel,
+      Tag: argString(args, "tag"),
+      Lines: argInt(args, "lines", 100),
+      All: argBool(args, "all"),
+      Follow: false,
+      Out: &buffer,
+      Color: false,
+    })
+  if (runErr != null) {
+    return null, runErr
+  }
+  var text = buffer.String()
+  var lines = 0
+  if (text != "") {
+    lines = toolsStrings.Count(toolsStrings.TrimSuffix(text, "\n"), "\n") + 1
+  }
+  return TextResult{
+    structured: map[string]any{
+      "package": packageName, "lines": lines, "log": text,
+    },
+    text: text,
+  }, null
+}
+
+func (svc: *Services) exportGradle(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, _, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  var outDir = ""
+  if (argString(args, "out") != "") {
+    var resolved, resolveErr = svc.ws.resolve(argString(args, "out"))
+    if (resolveErr != null) {
+      return null, resolveErr
+    }
+    outDir = resolved
+  } else {
+    outDir = projPath + "-gradle"
+    if (!svc.ws.contains(outDir)) {
+      return null, error("default export folder would escape the workspace; pass out inside the workspace")
+    }
+  }
+  var out, exportErr = toolsUsecase.ExportGradle(projPath, outDir, argBool(args, "force"))
+  if (exportErr != null) {
+    return null, exportErr
+  }
+  return map[string]any{
+    "project": svc.ws.relative(projPath),
+    "out": svc.ws.relative(out),
+  }, null
+}
+
+func (svc: *Services) importGradle(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var source, err = svc.ws.resolve(argString(args, "source"))
+  if (err != null) {
+    return null, err
+  }
+  if (argBool(args, "report_only")) {
+    var report, reportErr = toolsUsecase.AnalyzeGradleImport(source)
+    if (reportErr != null) {
+      return null, reportErr
+    }
+    return map[string]any{
+      "source": svc.ws.relative(source),
+      "packageName": report.Project.PackageName,
+      "type": string(report.Project.Type),
+      "version": report.Project.Version,
+      "minSdk": report.Project.MinSDK,
+      "targetSdk": report.Project.TargetSDK,
+      "unsupported": report.Unsupported,
+      "importable": len(report.Unsupported) == 0,
+    }, null
+  }
+  var name = argString(args, "name")
+  var outDir = ""
+  if (argString(args, "out") != "") {
+    var resolved, resolveErr = svc.ws.resolve(argString(args, "out"))
+    if (resolveErr != null) {
+      return null, resolveErr
+    }
+    outDir = resolved
+  } else {
+    var base = name
+    if (base == "") {
+      base = toolsFilepath.Base(source)
+    }
+    outDir = toolsFilepath.Join(svc.ws.Root(), base)
+  }
+  if (outDir == source || toolsStrings.HasPrefix(outDir, source+string(toolsFilepath.Separator))) {
+    return null, error("out must not be the Gradle source folder or inside it")
+  }
+  var created, importErr = toolsUsecase.ImportGradle(source, outDir, name)
+  if (importErr != null) {
+    return null, importErr
+  }
+  var projRepo = toolsFilesystem.ProjectRepositoryAsContract()
+  var project, loadErr = projRepo.Load(ctx, created)
+  if (loadErr != null) {
+    return null, loadErr
+  }
+  var password = keystorePasswordFromEnv()
+  var defaultPassword = false
+  if (password == "") {
+    password = "test123"
+    defaultPassword = true
+  }
+  var tmplRepo = toolsFilesystem.TemplateRepositoryAsContract(svc.cfg)
+  var createUC = toolsUsecase.NewCreateProjectUseCase(svc.cfg, projRepo, tmplRepo)
+  var keyErr = createUC.GenerateProjectKeystore(ctx, project, created, password)
+  if (keyErr != null) {
+    return null, error(`project imported at ${svc.ws.relative(created)}, but the signing key could not be created: ${keyErr}`)
+  }
+  var saveErr = projRepo.Save(ctx, project, created)
+  if (saveErr != null) {
+    return null, saveErr
+  }
+  var result = map[string]any{
+    "source": svc.ws.relative(source),
+    "path": svc.ws.relative(created),
+    "name": project.Name,
+    "packageName": project.PackageName,
+    "nextSteps": []string{`build_app with project "${svc.ws.relative(created)}"`},
+  }
+  if (defaultPassword) {
+    result["warning"] = "No TAMK_KEYSTORE_PASSWORD in the server environment: the signing key uses the well-known default password. Set the variable and recreate the key before publishing anything."
+  }
+  return result, null
+}
+
+func (svc: *Services) lockProject(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, _, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  var path, lockErr = svc.build.LockProject(ctx, projPath)
+  if (lockErr != null) {
+    return null, lockErr
+  }
+  return map[string]any{
+    "project": svc.ws.relative(projPath),
+    "lockfile": svc.ws.relative(path),
+  }, null
+}
+
+func (svc: *Services) checkLock(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, _, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  var checkErr = svc.build.CheckLock(ctx, projPath)
+  if (checkErr != null) {
+    return null, checkErr
+  }
+  return map[string]any{
+    "project": svc.ws.relative(projPath), "ok": true,
+  }, null
+}
+
+func (svc: *Services) listLibraries(): (any, error) {
+  var catalog, err = toolsUsecase.NewLibraryManager(svc.cfg).Catalog()
+  if (err != null) {
+    return null, err
+  }
+  return map[string]any{"libraries": catalog}, null
+}
+
+export { NewDependencies }

@@ -1833,3 +1833,16 @@ update-selection tests pin that a 2.0.0-beta.1 build selects
 it without downgrade; end-to-end self-update still needs a
 connection that is not rate-limited. Windows/macOS beta
 artifacts remain cross-built only.
+
+## MCP server parity (2026-12-28)
+
+The experimental line serves the same MCP surface as the
+official release: `tamk mcp` on stdio, protocol 2026-07-28
+stateless plus the legacy initialize handshake, 18 typed tools
+confined to a workspace root, password only from the server
+environment. The adapter lives in `gecko/src/mcp/` over the
+same use cases; it is not a port of the Go files line by line,
+but the wire protocol, catalog, schemas and error wording
+match, and the journey (create, signed build, analyze, doctor,
+list_devices) was proven against the beta binary. See
+documentation/MCP.md.
