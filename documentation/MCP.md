@@ -69,7 +69,23 @@ opencode mcp list
 ```
 
 `opencode mcp list` must show `tamk` connected before you ask
-the agent to use it. `TAMK_HOME` is only needed when tamk keeps
+the agent to use it. The command writes this equivalent
+`opencode.json` in that folder, which you may also write by
+hand:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "tamk": {
+        "type": "local",
+        "command": ["/path/to/tamk", "mcp", "--workspace", "/path/to/projects"],
+        "environment": { "TAMK_KEYSTORE_PASSWORD": "your-keystore-password" }
+      }
+    }
+  }
+}
+``` `TAMK_HOME` is only needed when tamk keeps
 its tools somewhere non-default (for example a test install
 beside the official one); drop that `--env` otherwise. The
 password stays in the host configuration, never in a tool
