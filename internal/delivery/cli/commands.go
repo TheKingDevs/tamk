@@ -874,3 +874,184 @@ func createFromCommunityTemplate(cmd *cobra.Command, cfg *config.Config, createU
 		name, ref, config.DisplayPath(projectPath), name)
 	return nil
 }
+
+// --- preview / scan ------------------------------------------------
+
+func newPreviewCmd() *cobra.Command {
+	var projectDir, output, theme, screen string
+	var width, height int
+	var allowNetwork, faithful, list, jsonOut bool
+	cmd := &cobra.Command{
+		Use:   "preview",
+		Short: "Render a PNG preview of the app without installing it",
+		Long: `Render one screen of the project to a PNG, without installing
+or running the app, so an agent or a human can see it first.
+
+Fidelity is honest per type: an internal WebApp is a real
+headless-Chromium screenshot of the local assets (network off
+unless --allow-network); a Compose @Preview renders faithfully
+when the Android CLI preview engine is installed; XML layouts,
+Compose screens without that engine and console apps render a
+labeled approximate wireframe drawn from the source — the result
+and the PNG itself say so. --faithful refuses the wireframe and
+names the setup step instead. --list shows the screens available.
+
+Results are cached by source hash under .tamk/preview-cache.`,
+		Args: noArgs(""),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projPath, err := resolveOptionalProject(projectDir)
+			if err != nil {
+				return err
+			}
+			if list {
+				catalog, err := usecase.ListPreviews(projPath)
+				if err != nil {
+					return err
+				}
+				if jsonOut {
+					return printJSON(cmd, catalog)
+				}
+				out := cmd.OutOrStdout()
+				for _, entry := range catalog.Entries {
+					fmt.Fprintf(out, "%s (%s, %s) %s\n", entry.Name, entry.Kind, entry.Fidelity, entry.Source)
+				}
+				return nil
+			}
+			result, err := usecase.RenderPreview(cmd.Context(), usecase.PreviewOptions{
+				ProjectPath: projPath, OutputPath: output,
+				Width: width, Height: height, Theme: theme, Screen: screen,
+				AllowNetwork: allowNetwork, Faithful: faithful,
+			})
+			if err != nil {
+				return err
+			}
+			if jsonOut {
+				return printJSON(cmd, result)
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Preview: %s\n", config.DisplayPath(result.Path))
+			fmt.Fprintf(out, "%s, %s screen, %s fidelity via %s, %dx%d, %s\n",
+				result.Project, result.Screen, result.Fidelity, result.Engine, result.Width, result.Height, humanSize(result.Size))
+			if result.Cached {
+				fmt.Fprintln(out, "Served from the source-hash cache (sources unchanged).")
+			}
+			for _, warning := range result.Warnings {
+				fmt.Fprintf(out, "warning: %s\n", warning)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&projectDir, "project", "p", "", "Project folder (default: current folder)")
+	cmd.Flags().StringVarP(&output, "output", "o", "", "PNG output path (default: <project>/.tamk/preview.png)")
+	cmd.Flags().IntVar(&width, "width", 412, "Preview width in pixels (240-1600)")
+	cmd.Flags().IntVar(&height, "height", 915, "Preview height in pixels (320-3200)")
+	cmd.Flags().StringVar(&theme, "theme", "light", "Theme: light or dark")
+	cmd.Flags().StringVar(&screen, "screen", "", "Screen name from 'tamk preview --list' (default: main screen)")
+	cmd.Flags().BoolVar(&allowNetwork, "allow-network", false, "Allow fetching an external WebApp URL (and remote assets)")
+	cmd.Flags().BoolVar(&faithful, "faithful", false, "Refuse the approximate wireframe; require a real rendering engine")
+	cmd.Flags().BoolVar(&list, "list", false, "List the screens preview can render")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Machine-readable JSON result (schemaVersion 1)")
+	return cmd
+}
+
+func newScanCmd(cfg *config.Config, toolMgr tools.ToolManager) *cobra.Command {
+	var deep, jsonOut bool
+	var output string
+	cmd := &cobra.Command{
+		Use:   "scan <file.apk|file.aab>",
+		Short: "Security-scan a built package (manifest, DEX, secrets, guard)",
+		Long: `Audit a built package you own or are authorized to inspect,
+without installing it and without uploading it anywhere.
+
+The embedded pass always runs: manifest components and exported
+surface, permissions, deep links, debuggable/backup/cleartext,
+network config, signature schemes, native libraries, DEX
+indicators (WebView bridges, dynamic loading, weak crypto, TLS
+bypass, SQL and shell patterns), secret-shaped values reported
+by fingerprint only, endpoints, source metadata, obfuscation
+coverage and the tamk signature guard. Severity and confidence
+are separate; there is no aggregate score.
+
+--deep additionally runs jadx (decompiled logic) and apktool
+(resources/smali) in an isolated scratch directory when they are
+installed (PATH, TAMK_JADX/TAMK_APKTOOL, or the managed tools
+directory). Absent tools are reported as skipped with the setup
+step; tamk never downloads them silently and never executes
+package code. The report ends with an ordered correction plan.`,
+		Args: exactArgs(1, "one .apk or .aab file, e.g. 'tamk scan MyApp-release.apk --deep'"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			report, err := usecase.ScanPackage(cmd.Context(), cfg, toolMgr, args[0], usecase.ScanOptions{Deep: deep})
+			if err != nil {
+				return err
+			}
+			if output != "" {
+				data, err := json.MarshalIndent(report, "", "  ")
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(output, append(data, '\n'), 0o600); err != nil {
+					return err
+				}
+			}
+			if jsonOut {
+				return printJSON(cmd, report)
+			}
+			out := cmd.OutOrStdout()
+			width := termWidth()
+			lines := []string{
+				fmt.Sprintf("%s (%s, %s) sha256 %s", report.File, strings.ToUpper(report.Kind), humanSize(report.Size), report.SHA256),
+			}
+			if report.Package != "" {
+				lines = append(lines, fmt.Sprintf("package %s, version %s, SDK %d-%d", report.Package, report.VersionName, report.MinSDK, report.TargetSDK))
+			}
+			summary := []string{}
+			for _, severity := range []string{"critical", "high", "medium", "low", "info"} {
+				if count := report.Summary[severity]; count > 0 {
+					summary = append(summary, fmt.Sprintf("%s %d", severity, count))
+				}
+			}
+			lines = append(lines, "findings: "+strings.Join(summary, ", "))
+			for _, tool := range report.Tools {
+				line := fmt.Sprintf("tool %s: %s", tool.Name, tool.Status)
+				if tool.Version != "" {
+					line += " " + tool.Version
+				}
+				if tool.Detail != "" {
+					line += " — " + tool.Detail
+				}
+				lines = append(lines, line)
+			}
+			for _, finding := range report.Findings {
+				lines = append(lines, fmt.Sprintf("[%s/%s] %s %s", finding.Severity, finding.Confidence, finding.ID, finding.Title))
+				lines = append(lines, "    evidence: "+finding.Evidence)
+				if finding.Location != "" {
+					lines = append(lines, "    at: "+finding.Location)
+				}
+				lines = append(lines, "    attack: "+finding.AttackPath)
+				lines = append(lines, "    fix ("+finding.Owner+"): "+finding.Remediation)
+			}
+			if len(report.Plan) > 0 {
+				lines = append(lines, "correction plan:")
+				for _, step := range report.Plan {
+					lines = append(lines, fmt.Sprintf("  %d. [%s] %s", step.Order, step.FindingID, step.Action))
+				}
+			}
+			for _, note := range report.Notes {
+				lines = append(lines, "note: "+note)
+			}
+			if output != "" {
+				lines = append(lines, "report written: "+config.DisplayPath(output))
+			}
+			for _, line := range lines {
+				for _, wrapped := range wrapDisplay(line, width) {
+					fmt.Fprintln(out, wrapped)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&deep, "deep", false, "Also run jadx and apktool when installed")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Machine-readable JSON report (schemaVersion 1)")
+	cmd.Flags().StringVarP(&output, "output", "o", "", "Also write the JSON report to this file")
+	return cmd
+}

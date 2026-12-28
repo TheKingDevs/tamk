@@ -18,6 +18,7 @@ package mcp
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -536,14 +537,27 @@ func (s *Server) callTool(ctx context.Context, params map[string]json.RawMessage
 	if err != nil {
 		return toolErrorResult(scrubError(err)), nil
 	}
+	var imagePNG []byte
+	if image, ok := structured.(imageToolResult); ok {
+		structured = image.Structured
+		imagePNG = image.PNG
+	}
 	if text == "" {
 		data, _ := json.Marshal(structured)
 		text = string(data)
 	}
+	content := []interface{}{
+		map[string]interface{}{keyType: "text", "text": text},
+	}
+	if len(imagePNG) > 0 {
+		content = append(content, map[string]interface{}{
+			keyType:    "image",
+			"data":     base64.StdEncoding.EncodeToString(imagePNG),
+			"mimeType": "image/png",
+		})
+	}
 	result := map[string]interface{}{
-		"content": []interface{}{
-			map[string]interface{}{keyType: "text", "text": text},
-		},
+		"content": content,
 		"isError": false,
 	}
 	if structured != nil {

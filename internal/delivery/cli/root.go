@@ -93,6 +93,8 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newLintCmd())
 	cmd.AddCommand(newTestCmd(cfg, toolMgr))
 	cmd.AddCommand(newAnalyzeCmd(cfg, toolMgr))
+	cmd.AddCommand(newPreviewCmd())
+	cmd.AddCommand(newScanCmd(cfg, toolMgr))
 	cmd.AddCommand(newLaunchCmd(cfg, buildUC, projRepo))
 	cmd.AddCommand(newExportCmd())
 	cmd.AddCommand(newImportCmd(cfg, createUC))

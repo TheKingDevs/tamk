@@ -121,8 +121,8 @@ func TestModernDiscoverAndToolsList(t *testing.T) {
 		t.Errorf("tools/list lacks cache hints: %v", list)
 	}
 	tools, _ := list["tools"].([]interface{})
-	if len(tools) != 18 {
-		t.Fatalf("tools/list returned %d tools, want 18", len(tools))
+	if len(tools) != 21 {
+		t.Fatalf("tools/list returned %d tools, want 21", len(tools))
 	}
 	names := []string{}
 	for _, raw := range tools {
@@ -142,7 +142,7 @@ func TestModernDiscoverAndToolsList(t *testing.T) {
 			t.Fatalf("tools not in deterministic name order: %v", names)
 		}
 	}
-	for _, want := range []string{"create_app", "build_app", "analyze_app", "list_apps", "list_templates", "install_app", "adb_connect", "list_devices"} {
+	for _, want := range []string{"create_app", "build_app", "analyze_app", "list_apps", "list_templates", "install_app", "adb_connect", "list_devices", "preview_app", "list_previews", "scan_app"} {
 		found := false
 		for _, name := range names {
 			if name == want {

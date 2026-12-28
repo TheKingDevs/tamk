@@ -8,6 +8,26 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **App preview without installing, and a full security scan**:
+  `tamk preview` renders one screen to PNG — a real
+  headless-Chromium screenshot for WebApps (network off unless
+  `--allow-network`), the Android CLI preview engine for Compose
+  `@Preview` when installed, and a labeled approximate wireframe
+  for XML layouts, Compose without that engine and console apps;
+  `--faithful` refuses the wireframe and names the setup step.
+  The counter template now ships a `@Preview` composable.
+  `tamk scan <apk|aab> [--deep]` audits a built package
+  (exported components, permissions, deep links, signature, DEX
+  indicators, redacted secrets, endpoints, obfuscation, guard)
+  with severity/confidence per finding and an ordered correction
+  plan; `--deep` adds jadx/apktool decompilation when installed
+  and reports them as skipped with the setup step when absent.
+  MCP gains `list_previews`, `preview_app` (PNG returned as image
+  content for the agent to show the user) and `scan_app`, for 21
+  tools. See documentation/MCP.md.
+
+### Added
+
 - **MCP server for AI clients**: `tamk mcp [--workspace <dir>]`
   serves the Model Context Protocol on stdio (revision
   2026-07-28 stateless with `server/discover`, plus the legacy

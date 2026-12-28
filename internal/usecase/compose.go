@@ -69,6 +69,7 @@ func composeRoots() []mavenCoordinate {
 		{Group: "androidx.compose.ui", Artifact: "ui", Version: composeVersion},
 		{Group: "androidx.compose.ui", Artifact: "ui-graphics", Version: composeVersion},
 		{Group: "androidx.compose.ui", Artifact: "ui-text", Version: composeVersion},
+		{Group: "androidx.compose.ui", Artifact: "ui-tooling-preview", Version: composeVersion},
 		{Group: "androidx.compose.runtime", Artifact: "runtime", Version: composeVersion},
 		{Group: "androidx.compose.animation", Artifact: "animation", Version: composeVersion},
 		{Group: "androidx.lifecycle", Artifact: "lifecycle-runtime-ktx", Version: lifecycleVersion},

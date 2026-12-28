@@ -116,15 +116,17 @@ tamk version
 | `tamk lint [--strict] [--json]` | Checa o projeto como escrito (regras do tamk, nao o Android Lint) |
 | `tamk test [--json]` | Testes unitarios JVM (JUnit 5) de `src/test/kotlin` |
 | `tamk analyze <app.apk\|app.aab>` | Inspeciona o pacote: permissoes, componentes, libs nativas, tamanhos, assinatura |
+| `tamk preview [-p projeto] [--list]` | PNG da tela sem instalar o app: screenshot real do WebApp (Chromium headless), Compose fiel com o Android CLI, wireframe aproximado rotulado para XML/console |
+| `tamk scan <app.apk\|app.aab> [--deep]` | Auditoria de seguranca do pacote: componentes exportados, permissoes, deep links, assinatura, indicadores no DEX, segredos redigidos, guard; `--deep` usa jadx/apktool quando instalados |
 | `tamk launch [--device id] [--no-logs]` | Builda, instala, abre o app e segue os logs num comando so |
 | `tamk export` / `tamk import <gradle>` | Ponte com Gradle/Android Studio: exporta projeto padrao; importa projeto simples sem executar o Gradle |
 | `tamk ci generate [--play-internal]` | Gera workflow do GitHub Actions do projeto (Play interno e experimental, nao executado pelo tamk) |
 | `tamk ota keygen\|pack\|verify` | OTA assinado so para assets do WebApp interno |
 | `tamk template keygen\|pack\|install\|list` | Templates da comunidade assinados, sem registro central; cria com `tamk create --template autor/nome@versao --name MeuApp` |
-| `tamk mcp [--workspace pasta]` | Servidor MCP (Model Context Protocol) em stdio para clientes de IA: ferramentas tipadas create_app/build_app/analyze_app/list_apps/list_templates/install_app/adb_connect/list_devices e outras, confinadas a um workspace, sem senha como argumento (ver documentation/MCP.md) |
+| `tamk mcp [--workspace pasta]` | Servidor MCP (Model Context Protocol) em stdio para clientes de IA: ferramentas tipadas create_app/build_app/analyze_app/preview_app/scan_app/list_apps/list_templates/install_app/adb_connect/list_devices e outras (21 no total; preview_app devolve o PNG como imagem para o agente mostrar ao usuario), confinadas a um workspace, sem senha como argumento (ver documentation/MCP.md) |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
-| `tamk shell` | Shell interativo com os mesmos comandos e flags da CLI (create, build, dev, install, logs, device, libs, templates, doctor, lock, lint, test, analyze, launch, export, import, ci, ota, template) mais `cd`, `pwd`, `history` e `help [topico]` (ex. `help device-use`) |
+| `tamk shell` | Shell interativo com os mesmos comandos e flags da CLI (create, build, dev, install, logs, device, libs, templates, doctor, lock, lint, test, analyze, preview, scan, launch, export, import, ci, ota, template) mais `cd`, `pwd`, `history` e `help [topico]` (ex. `help device-use`) |
 
 ### Flags Globais
 

@@ -152,6 +152,46 @@ func (s *Server) catalog() []toolDef {
 			run:         toolAnalyzeApp,
 		},
 		{
+			Name: "list_previews", Title: "List previewable screens",
+			Description: "List the screens preview_app can render for a project without installing the app: the WebApp entry, Compose @Preview functions, XML layouts or the console entry, each with its honest fidelity (faithful screenshot vs approximate wireframe). Read-only.",
+			inputSchema: objectSchema(map[string]interface{}{
+				keyProject: projectProp,
+			}),
+			annotations: readOnly(),
+			timeout:     toolTimeout("read"),
+			run:         toolListPreviews,
+		},
+		{
+			Name: "preview_app", Title: "Preview an app screen as PNG",
+			Description: "Render one screen of a project to a PNG and return it as image content, without installing or running the app — show it to the user before asking them to install anything. Internal WebApps are real headless-Chromium screenshots (network off unless allow_network); Compose @Preview is faithful when the Android CLI preview engine is installed; XML layouts, Compose without that engine and console apps return a labeled approximate wireframe — check the fidelity field and never present approximate as a screenshot. faithful=true refuses the wireframe and names the setup step.",
+			inputSchema: objectSchema(map[string]interface{}{
+				keyProject:      projectProp,
+				"screen":        stringProp("Screen name from list_previews (default: main screen)."),
+				"output":        stringProp("PNG output path inside the workspace (default: <project>/.tamk/preview.png)."),
+				"width":         intProp("Preview width in pixels (default 412, 240-1600).", 240, 1600),
+				"height":        intProp("Preview height in pixels (default 915, 320-3200).", 320, 3200),
+				"theme":         enumProp("Theme (default light).", "light", "dark"),
+				"allow_network": boolProp("Allow fetching an external WebApp URL and remote assets. Off by default."),
+				"faithful":      boolProp("Refuse the approximate wireframe; require a real rendering engine."),
+			}),
+			annotations: writes(false, true, true),
+			timeout:     toolTimeout("device"),
+			serial:      true,
+			run:         toolPreviewApp,
+		},
+		{
+			Name: "scan_app", Title: "Security-scan an APK/AAB",
+			Description: "Audit a built .apk or .aab inside the workspace without installing it or uploading it anywhere: exported components, permissions, deep links, debuggable/backup/cleartext, signature, DEX indicators (WebView bridges, dynamic loading, weak crypto, TLS bypass, SQL/shell patterns), secret-shaped values by fingerprint only, endpoints, obfuscation coverage and the tamk signature guard, ending in an ordered correction plan. deep=true also runs jadx and apktool when installed; absent tools are reported as skipped with the setup step. Read-only: scan never modifies the package or the project.",
+			inputSchema: objectSchema(map[string]interface{}{
+				"path": stringProp("Path to the .apk or .aab file, relative to the workspace root."),
+				"deep": boolProp("Also run jadx and apktool decompilation when available."),
+			}, "path"),
+			annotations: readOnly(),
+			timeout:     toolTimeout("build"),
+			serial:      true,
+			run:         toolScanApp,
+		},
+		{
 			Name: "lint_app", Title: "Lint a project",
 			Description: "Check a project as written with tamk's own rules (not Android Lint): manifest shape, exported components, debuggable/backup/cleartext flags, sensitive permissions, SDK levels, profile/OTA configuration and secret coverage. Read-only.",
 			inputSchema: objectSchema(map[string]interface{}{
@@ -896,4 +936,84 @@ func toolListLibraries(s *Server, ctx context.Context, args map[string]interface
 		return nil, "", err
 	}
 	return map[string]interface{}{"libraries": catalog}, "", nil
+}
+
+// imageToolResult carries a PNG beside the structured result;
+// the server turns it into MCP image content so the agent can
+// show the preview to the user.
+type imageToolResult struct {
+	Structured interface{}
+	PNG        []byte
+}
+
+const maxPreviewImageBytes = 4 << 20
+
+func toolListPreviews(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
+	path, _, err := s.resolveProject(argString(args, keyProject))
+	if err != nil {
+		return nil, "", err
+	}
+	catalog, err := usecase.ListPreviews(path)
+	if err != nil {
+		return nil, "", err
+	}
+	return catalog, "", nil
+}
+
+func toolPreviewApp(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
+	path, _, err := s.resolveProject(argString(args, keyProject))
+	if err != nil {
+		return nil, "", err
+	}
+	output := ""
+	if raw := argString(args, "output"); raw != "" {
+		output, err = s.workspace.resolve(raw)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	result, err := usecase.RenderPreview(ctx, usecase.PreviewOptions{
+		ProjectPath:  path,
+		OutputPath:   output,
+		Width:        argInt(args, "width", 0),
+		Height:       argInt(args, "height", 0),
+		Theme:        argString(args, "theme"),
+		Screen:       argString(args, "screen"),
+		AllowNetwork: argBool(args, "allow_network"),
+		Faithful:     argBool(args, "faithful"),
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	data, err := os.ReadFile(result.Path) // #nosec G304 -- preview output inside the workspace
+	if err != nil {
+		return nil, "", err
+	}
+	result.Path = s.workspace.rel(result.Path)
+	if len(data) > maxPreviewImageBytes {
+		result.Warnings = append(result.Warnings, "PNG is larger than the inline image limit; it was written to the workspace path but not attached")
+		return result, "", nil
+	}
+	text := fmt.Sprintf("Preview of %s (%s screen, %s fidelity via %s) at %s. Show the attached PNG to the user.", result.Project, result.Screen, result.Fidelity, result.Engine, result.Path)
+	return imageToolResult{Structured: result, PNG: data}, text, nil
+}
+
+func toolScanApp(s *Server, ctx context.Context, args map[string]interface{}) (interface{}, string, error) {
+	path, err := s.workspace.resolve(argString(args, "path"))
+	if err != nil {
+		return nil, "", err
+	}
+	// Deep-scan scratch stays inside the workspace boundary.
+	workDir := filepath.Join(s.workspace.root, ".tamk", "mcp-scan")
+	if err := os.MkdirAll(workDir, 0o750); err != nil {
+		return nil, "", err
+	}
+	report, err := usecase.ScanPackage(ctx, s.deps.Config, s.deps.ToolMgr, path, usecase.ScanOptions{
+		Deep:    argBool(args, "deep"),
+		WorkDir: workDir,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return report, "", nil
 }

@@ -48,7 +48,8 @@ func newShellCmd(
 		Args:  noArgs(""),
 		Long: `Open an interactive shell with the same commands as the CLI
 (create, build, dev, install, logs, device, libs, templates,
-doctor, lock, lint, test, analyze, launch, export, import, ci,
+doctor, lock, lint, test, analyze, preview, scan, launch, export,
+import, ci,
 ota, template, setup, update, run, version) plus cd, pwd,
 history and help.
 'help' lists them; 'help device-use' shows a command's full help,
@@ -129,7 +130,8 @@ func (s *shellState) run() error {
 var shellCommands = []string{
 	"help", "create", "templates", "build", "dev", "run", "install",
 	"logs", deviceCommandName, "libs", "doctor", "lock", "lint",
-	"test", "analyze", "launch", "export", "import", "ci", "ota",
+	"test", "analyze", "preview", "scan", "launch", "export", "import",
+	"ci", "ota",
 	"template", "setup", "update", "version",
 	"cd", "pwd", "history", "exit", "quit",
 }
@@ -212,6 +214,10 @@ func (s *shellState) exec(input string) error {
 		return s.delegate(newTestCmd(s.cfg, s.toolMgr), args)
 	case "analyze":
 		return s.delegate(newAnalyzeCmd(s.cfg, s.toolMgr), args)
+	case "preview":
+		return s.delegate(newPreviewCmd(), args)
+	case "scan":
+		return s.delegate(newScanCmd(s.cfg, s.toolMgr), args)
 	case "launch":
 		return s.delegate(newLaunchCmd(s.cfg, s.buildUC, s.projRepo), args)
 	case "export":
@@ -271,6 +277,8 @@ func (s *shellState) showHelp() error {
 		{"lint [--strict] [--json]", "Check the project as written (tamk rules)"},
 		{"test [--json]", "Run JVM unit tests from src/test/kotlin"},
 		{"analyze <file.apk|file.aab>", "Inspect a built package"},
+		{"preview [-p <project>] [--list]", "PNG preview without installing the app"},
+		{"scan <file.apk|file.aab> [--deep]", "Security-scan a built package"},
 		{"launch [--device <id>] [--no-logs]", "Build, install, open the app, follow logs"},
 		{"export [--format gradle]", "Export to Gradle / Android Studio"},
 		{"import <gradle-project>", "Import a simple Gradle project"},
