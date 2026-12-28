@@ -126,23 +126,33 @@ func (r *stubCheckRepo) FetchText(ctx context.Context, url string) (string, erro
 func (r *stubCheckRepo) GetCachePath() string                                      { return "" }
 func (r *stubCheckRepo) ClearCache() error                                         { return nil }
 
-// Check never surfaces a downgrade, the same version, or a
-// prerelease, even when the source (a stale cache) offers one.
-func TestUpdateCheckFiltersDowngradeAndPrerelease(t *testing.T) {
-	cfg := config.New()
-	for _, latest := range []string{"0.9.0", cfg.Version, "9.9.9-beta.1", "not-a-version"} {
+// Check applies the channel matrix even when the source (a
+// stale cache) offers something the release list would have
+// filtered out: stable never moves to a prerelease, beta moves
+// to the next beta or the stable after it, and a downgrade or
+// the same version never surfaces.
+func TestUpdateCheckChannelMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		current, latest string
+		want            bool
+	}{
+		{"1.8.0", "1.9.0", true},                // stable -> stable
+		{"1.9.0", "2.0.0-beta.3", false},        // stable -> prerelease
+		{"2.0.0-beta.2", "2.0.0-beta.3", true},  // beta -> next beta
+		{"2.0.0-beta.3", "2.0.0", true},         // beta -> stable
+		{"2.0.0-beta.3", "2.0.0-beta.3", false}, // same version
+		{"2.0.0-beta.3", "2.0.0-beta.2", false}, // downgrade
+		{"1.9.0", "1.8.0", false},               // downgrade
+		{"1.9.0", "not-a-version", false},
+	} {
+		cfg := config.New()
+		cfg.Version = tc.current
 		uc := NewUpdateUseCase(cfg, &stubCheckRepo{info: &entity.UpdateInfo{
-			CurrentVersion: cfg.Version, LatestVersion: latest, Level: entity.UpdateLevelPatch,
+			CurrentVersion: tc.current, LatestVersion: tc.latest, Level: entity.UpdateLevelPatch,
 		}})
 		info, err := uc.Check(context.Background())
-		if err != nil || info != nil {
-			t.Errorf("Check with latest %q = %v, %v; want no update", latest, info, err)
+		if err != nil || (info != nil) != tc.want {
+			t.Errorf("Check %s -> %s = %v, %v; want offered=%v", tc.current, tc.latest, info, err, tc.want)
 		}
-	}
-	uc := NewUpdateUseCase(cfg, &stubCheckRepo{info: &entity.UpdateInfo{
-		CurrentVersion: cfg.Version, LatestVersion: "9.9.9", Level: entity.UpdateLevelPatch,
-	}})
-	if info, err := uc.Check(context.Background()); err != nil || info == nil {
-		t.Errorf("Check with newer stable = %v, %v; want the update", info, err)
 	}
 }

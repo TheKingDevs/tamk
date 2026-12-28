@@ -153,7 +153,7 @@ func (s *Server) catalog() []toolDef {
 		},
 		{
 			Name: "list_previews", Title: "List previewable screens",
-			Description: "List the screens preview_app can render for a project without installing the app: the WebApp entry, Compose @Preview functions, XML layouts or the console entry, each with its honest fidelity (faithful screenshot vs approximate wireframe). Read-only.",
+			Description: "List the screens preview_app can render for a project without installing the app: the WebApp entry, Compose @Preview functions, XML layouts or the console entry, each with the fidelity and engine generation would deliver in this environment right now (faithful screenshot, approximate wireframe, or unavailable) and a warning naming the setup step when degraded. Read-only.",
 			inputSchema: objectSchema(map[string]interface{}{
 				keyProject: projectProp,
 			}),
@@ -163,7 +163,7 @@ func (s *Server) catalog() []toolDef {
 		},
 		{
 			Name: "preview_app", Title: "Preview an app screen as PNG",
-			Description: "Render one screen of a project to a PNG and return it as image content, without installing or running the app — show it to the user before asking them to install anything. Internal WebApps are real headless-Chromium screenshots (network off unless allow_network); Compose @Preview is faithful when the Android CLI preview engine is installed; XML layouts, Compose without that engine and console apps return a labeled approximate wireframe — check the fidelity field and never present approximate as a screenshot. faithful=true refuses the wireframe and names the setup step.",
+			Description: "Render one screen of a project to a PNG and return it as image content, without installing or running the app — show it to the user before asking them to install anything. Internal WebApps are real headless-Chromium screenshots when a browser is installed (network off unless allow_network), otherwise a labeled approximate wireframe from the local HTML; external WebApps need the browser plus allow_network and are never invented without them; Compose @Preview is faithful when the Android CLI preview engine is installed; XML layouts, Compose without that engine and console apps return a labeled approximate wireframe — check the fidelity field and never present approximate as a screenshot. faithful=true refuses the wireframe and names the setup step.",
 			inputSchema: objectSchema(map[string]interface{}{
 				keyProject:      projectProp,
 				"screen":        stringProp("Screen name from list_previews (default: main screen)."),

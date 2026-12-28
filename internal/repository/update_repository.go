@@ -66,6 +66,36 @@ func NewUpdateRepository() *UpdateRepository {
 	}
 }
 
+// selectBestRelease picks the newest release the running build
+// may move to: drafts never count, a prerelease counts only for
+// a prerelease build (the beta sees the next beta; a stable
+// build is never pushed onto a prerelease), and the same
+// version or a downgrade never counts.
+func selectBestRelease(releases []githubRelease, current valueobject.Version) *githubRelease {
+	var best *githubRelease
+	var bestVersion valueobject.Version
+	for i := range releases {
+		release := &releases[i]
+		if release.Draft || release.TagName == "" {
+			continue
+		}
+		v, err := valueobject.ParseVersion(strings.TrimPrefix(release.TagName, "v"))
+		if err != nil {
+			continue
+		}
+		if (release.Prerelease || v.Prerelease != "") && current.Prerelease == "" {
+			continue
+		}
+		if !v.GreaterThan(current) {
+			continue // never offer a downgrade or the same version
+		}
+		if best == nil || v.GreaterThan(bestVersion) {
+			best, bestVersion = release, v
+		}
+	}
+	return best
+}
+
 func (r *UpdateRepository) CheckForUpdates(ctx context.Context, currentVersion string) (*entity.UpdateInfo, error) {
 	if info, err := r.loadCache(); err == nil && info != nil {
 		if info.CurrentVersion == currentVersion {
@@ -104,21 +134,7 @@ func (r *UpdateRepository) CheckForUpdates(ctx context.Context, currentVersion s
 		return nil, fmt.Errorf("invalid current version: %w", err)
 	}
 
-	var best *githubRelease
-	var bestVersion valueobject.Version
-	for i := range releases {
-		release := &releases[i]
-		if release.Draft || release.Prerelease || release.TagName == "" {
-			continue
-		}
-		v, err := valueobject.ParseVersion(strings.TrimPrefix(release.TagName, "v"))
-		if err != nil || !v.GreaterThan(current) {
-			continue // never offer a downgrade or the same version
-		}
-		if best == nil || v.GreaterThan(bestVersion) {
-			best, bestVersion = release, v
-		}
-	}
+	best := selectBestRelease(releases, current)
 	if best == nil {
 		return nil, nil
 	}

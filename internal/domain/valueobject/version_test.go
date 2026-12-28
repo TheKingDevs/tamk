@@ -73,6 +73,13 @@ func TestVersion_GreaterThan(t *testing.T) {
 		{"1.0.1", "1.0.0", true},
 		{"1.0.0", "1.0.0", false},
 		{"1.0.0", "2.0.0", false},
+		{"2.0.0", "2.0.0-beta.3", true},
+		{"2.0.0-beta.3", "2.0.0-beta.2", true},
+		{"2.0.0-beta.2", "2.0.0-beta.3", false},
+		{"2.0.0-beta", "2.0.0-alpha", true},
+		{"2.0.0-beta.10", "2.0.0-beta.2", true},
+		{"2.0.0-rc.1", "2.0.0-beta.9", true},
+		{"2.0.0-beta.3", "2.0.0-beta.3", false},
 	}
 
 	for _, tt := range tests {
@@ -83,5 +90,21 @@ func TestVersion_GreaterThan(t *testing.T) {
 				t.Errorf("GreaterThan() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseVersion_Stamps(t *testing.T) {
+	for input, want := range map[string]string{
+		"2.0.0-beta.3":            "2.0.0-beta.3",
+		"2.0.0-beta-5-gabc1234":   "2.0.0-beta",
+		"1.0.0-55-g7f7cdd3":       "1.0.0",
+		"1.0.0-55-g7f7cdd3-dirty": "1.0.0",
+		"2.0.0-beta+build.7":      "2.0.0-beta",
+		"2.0.0-beta-2":            "2.0.0-beta-2",
+	} {
+		v, err := ParseVersion(input)
+		if err != nil || v.String() != want {
+			t.Errorf("ParseVersion(%q) = %s, %v; want %s", input, v, err, want)
+		}
 	}
 }

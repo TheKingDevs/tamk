@@ -46,24 +46,30 @@ func (uc *UpdateUseCase) Check(ctx context.Context) (*entity.UpdateInfo, error) 
 	}
 	if info != nil && !isInstallableUpdate(info) {
 		// Never offer a downgrade, the same version, or a
-		// prerelease, whatever the source said: a stale cache
-		// entry must not resurrect one the release list would
-		// have filtered out.
+		// prerelease to a stable build, whatever the source
+		// said: a stale cache entry must not resurrect one the
+		// release list would have filtered out.
 		logger.Debug(fmt.Sprintf("Ignoring non-installable update %s -> %s", info.CurrentVersion, info.LatestVersion))
 		return nil, nil
 	}
 	return info, nil
 }
 
-// isInstallableUpdate reports whether info is a strictly newer,
-// stable release than the running version.
+// isInstallableUpdate reports whether info is a strictly newer
+// release than the running version on the same channel: a
+// prerelease build updates to the next prerelease (or to the
+// stable release after it), while a stable build is never
+// pushed onto a prerelease.
 func isInstallableUpdate(info *entity.UpdateInfo) bool {
 	latest, err := valueobject.ParseVersion(strings.TrimPrefix(info.LatestVersion, "v"))
-	if err != nil || latest.Prerelease != "" {
+	if err != nil {
 		return false
 	}
 	current, err := valueobject.ParseVersion(strings.TrimPrefix(info.CurrentVersion, "v"))
 	if err != nil {
+		return false
+	}
+	if latest.Prerelease != "" && current.Prerelease == "" {
 		return false
 	}
 	return latest.GreaterThan(current)
