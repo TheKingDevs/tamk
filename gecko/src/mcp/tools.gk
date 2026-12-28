@@ -131,6 +131,47 @@ func (svc: *Services) catalog(): []ToolDef {
       },
     },
     {
+      name: "list_previews", title: "List previewable screens",
+      description: "List the screens preview_app can render for a project without installing the app: the WebApp entry, Compose @Preview functions, XML layouts or the console entry, each with its honest fidelity (faithful screenshot vs approximate wireframe). Read-only.",
+      inputSchema: schemaObject(map[string]any{
+          "project": projectProp,
+        }, null),
+      readOnly: true, idempotent: true, timeout: toolTimeout("read"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.listPreviews(ctx, args)
+      },
+    },
+    {
+      name: "preview_app", title: "Preview an app screen as PNG",
+      description: "Render one screen of a project to a PNG and return it as image content, without installing or running the app — show it to the user before asking them to install anything. Internal WebApps are real headless-Chromium screenshots (network off unless allow_network); Compose @Preview is faithful when the Android CLI preview engine is installed; XML layouts, Compose without that engine and console apps return a labeled approximate wireframe — check the fidelity field and never present approximate as a screenshot. faithful=true refuses the wireframe and names the setup step.",
+      inputSchema: schemaObject(map[string]any{
+          "project":       projectProp,
+          "screen":        schemaString("Screen name from list_previews (default: main screen)."),
+          "output":        schemaString("PNG output path inside the workspace (default: <project>/.tamk/preview.png)."),
+          "width":         schemaInt("Preview width in pixels (default 412, 240-1600).", 240, 1600),
+          "height":        schemaInt("Preview height in pixels (default 915, 320-3200).", 320, 3200),
+          "theme":         schemaStringEnum("Theme (default light).", []string{"light", "dark"}),
+          "allow_network": schemaBool("Allow fetching an external WebApp URL and remote assets. Off by default."),
+          "faithful":      schemaBool("Refuse the approximate wireframe; require a real rendering engine."),
+        }, null),
+      serial: true, timeout: toolTimeout("device"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.previewApp(ctx, args)
+      },
+    },
+    {
+      name: "scan_app", title: "Security-scan an APK/AAB",
+      description: "Audit a built .apk or .aab inside the workspace without installing it or uploading it anywhere: exported components, permissions, deep links, debuggable/backup/cleartext, signature, DEX indicators (WebView bridges, dynamic loading, weak crypto, TLS bypass, SQL/shell patterns), secret-shaped values by fingerprint only, endpoints, obfuscation coverage and the tamk signature guard, ending in an ordered correction plan. deep=true also runs jadx and apktool when installed; absent tools are reported as skipped with the setup step. Read-only: scan never modifies the package or the project.",
+      inputSchema: schemaObject(map[string]any{
+          "path": schemaString("Path to the .apk or .aab file, relative to the workspace root."),
+          "deep": schemaBool("Also run jadx and apktool decompilation when available."),
+        }, []string{"path"}),
+      readOnly: true, idempotent: true, serial: true, timeout: toolTimeout("build"),
+      handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+        return svc.scanApp(ctx, args)
+      },
+    },
+    {
       name: "lint_app", title: "Lint a project",
       description: "Check a project as written with tamk's own rules (not Android Lint): manifest shape, exported components, debuggable/backup/cleartext flags, sensitive permissions, SDK levels, profile/OTA configuration and secret coverage. Read-only.",
       inputSchema: schemaObject(map[string]any{
@@ -875,6 +916,80 @@ func (svc: *Services) listLibraries(): (any, error) {
     return null, err
   }
   return map[string]any{"libraries": catalog}, null
+}
+
+const maxPreviewImageBytes: int = 4 << 20
+
+func (svc: *Services) listPreviews(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, _, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  var catalog, listErr = toolsUsecase.ListPreviews(projPath)
+  if (listErr != null) {
+    return null, listErr
+  }
+  return catalog, null
+}
+
+func (svc: *Services) previewApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var projPath, _, err = svc.ws.resolveProject(ctx, argString(args, "project"))
+  if (err != null) {
+    return null, err
+  }
+  var output = ""
+  if (argString(args, "output") != "") {
+    var resolved, resolveErr = svc.ws.resolve(argString(args, "output"))
+    if (resolveErr != null) {
+      return null, resolveErr
+    }
+    output = resolved
+  }
+  var result, renderErr = toolsUsecase.RenderPreview(ctx, toolsUsecase.PreviewOptions{
+      ProjectPath:  projPath,
+      OutputPath:   output,
+      Width:        argInt(args, "width", 0),
+      Height:       argInt(args, "height", 0),
+      Theme:        argString(args, "theme"),
+      Screen:       argString(args, "screen"),
+      AllowNetwork: argBool(args, "allow_network"),
+      Faithful:     argBool(args, "faithful"),
+    })
+  if (renderErr != null) {
+    return null, renderErr
+  }
+  var data, readErr = toolsOs.ReadFile(result.Path)
+  if (readErr != null) {
+    return null, readErr
+  }
+  result.Path = svc.ws.relative(result.Path)
+  if (len(data) > maxPreviewImageBytes) {
+    result.Warnings = append(result.Warnings, "PNG is larger than the inline image limit; it was written to the workspace path but not attached")
+    return result, null
+  }
+  var text = `Preview of ${result.Project} (${result.Screen} screen, ${result.Fidelity} fidelity via ${result.Engine}) at ${result.Path}. Show the attached PNG to the user.`
+  return ImageResult{structured: result, text: text, png: data}, null
+}
+
+func (svc: *Services) scanApp(ctx: toolsContext.Context, args: map[string]any): (any, error) {
+  var path, err = svc.ws.resolve(argString(args, "path"))
+  if (err != null) {
+    return null, err
+  }
+  // Deep-scan scratch stays inside the workspace boundary.
+  var workDir = toolsFilepath.Join(svc.ws.Root(), ".tamk", "mcp-scan")
+  err = toolsOs.MkdirAll(workDir, 0o750)
+  if (err != null) {
+    return null, err
+  }
+  var report, scanErr = toolsUsecase.ScanPackage(ctx, svc.cfg, svc.toolMgr, path, toolsUsecase.ScanOptions{
+      Deep:    argBool(args, "deep"),
+      WorkDir: workDir,
+    })
+  if (scanErr != null) {
+    return null, scanErr
+  }
+  return report, null
 }
 
 export { NewDependencies }

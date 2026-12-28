@@ -90,6 +90,9 @@ resolution). Results report paths relative to the root.
 | `create_app` | write | Create a project by template or type; refuses to overwrite |
 | `build_app` | write | Signed APK/AAB, hardened by default; returns paths, sizes, SHA-256, duration |
 | `analyze_app` | read | Inspect an APK/AAB: package, permissions, components, sizes, signature |
+| `list_previews` | read | Screens `preview_app` can render, with honest fidelity per screen |
+| `preview_app` | write | Render a screen to PNG and return it as image content, without installing the app |
+| `scan_app` | read | Security audit of an APK/AAB with findings and an ordered correction plan; `deep` adds jadx/apktool |
 | `lint_app` | read | Tamk's own project rules (not Android Lint) |
 | `test_app` | write | Run JUnit 5 JVM tests from `src/test/kotlin` |
 | `doctor` | read | Machine/project diagnosis, changes nothing |
@@ -143,3 +146,56 @@ build use case's own ceiling).
 - The beta Gecko line serves the identical catalog; it remains
   experimental, without a race detector, exactly like the rest
   of that line.
+
+## Preview fidelity
+
+`preview_app` exists so the agent can show the user the app
+before asking them to install anything. The result carries the
+PNG as MCP image content plus structured metadata (path,
+dimensions, size, SHA-256, engine, fidelity). Fidelity is a
+contract, not decoration:
+
+| Project | Engine | Fidelity |
+| :--- | :--- | :--- |
+| WebApp internal | Headless Chromium screenshot of the local assets, network off by default | `faithful` |
+| WebApp external | Headless Chromium, only with `allow_network=true`; private/loopback/metadata targets refused | `faithful` |
+| Compose `@Preview` | Android CLI `android preview render` when installed (uses the exported Gradle bridge beside the project when present) | `faithful` |
+| Compose without that engine | Wireframe drawn from the composable source | `approximate` |
+| XML layout | Wireframe drawn from the layout tree, strings resolved | `approximate` |
+| Console | Wireframe of the printed lines | `approximate` |
+
+An approximate PNG says so in the image itself. `faithful=true`
+refuses the wireframe and names the setup step. Chromium is
+found on `PATH` or via `TAMK_CHROME`; the Android CLI on `PATH`
+or via `TAMK_ANDROID_CLI`. Tamk never downloads a browser or a
+preview engine silently. Previews are cached by source hash
+under `.tamk/preview-cache`, so a changed screen never serves a
+stale image. The same rendering is on the CLI:
+`tamk preview -p <project> [--list] [--screen <name>]`.
+
+## Security scan
+
+`scan_app` (CLI: `tamk scan <file> [--deep] [--json]`) is the
+audit counterpart of `analyze_app`'s inventory. The embedded
+pass always runs without executing package code or uploading the
+artifact: manifest components and exported surface, permissions,
+deep links, debuggable/backup/cleartext, network config,
+signature schemes, native libraries, DEX indicators (WebView
+bridges, dynamic loading, weak crypto, TLS bypass, SQL/shell
+patterns), secret-shaped values reported by fingerprint only,
+endpoints, source metadata, obfuscation coverage and the tamk
+signature guard. Severity and confidence are separate fields;
+there is no aggregate score to hide behind. The report ends
+with an ordered correction plan naming the owner of each fix
+(project, template, tamk, platform).
+
+`deep=true` additionally runs jadx (decompiled logic) and
+apktool (resources/smali) in an isolated scratch directory
+inside the workspace when they are installed (`PATH`,
+`TAMK_JADX`/`TAMK_APKTOOL`, or the managed tools directory).
+Absent tools are reported as `skipped` with the exact setup
+step; tamk never downloads them silently during a scan, and a
+rebuild/resign tamper test is never run without an explicit
+emulator/device target. Scan never modifies the package or the
+project: the agent executes the plan with the normal tools and
+rescans to prove closure.

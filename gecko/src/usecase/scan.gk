@@ -1,0 +1,1289 @@
+package usecase
+
+import scanZip from "archive/zip"
+import scanBytes from "bytes"
+import scanContext from "context"
+import scanSha256 from "crypto/sha256"
+import scanBinary from "encoding/binary"
+import scanHex from "encoding/hex"
+import scanIo from "io"
+import scanOs from "os"
+import scanExec from "os/exec"
+import scanFilepath from "path/filepath"
+import scanRegexp from "regexp"
+import scanSort from "sort"
+import scanStrconv from "strconv"
+import scanStrings from "strings"
+import scanTime from "time"
+import scanConfig from "tamk/config"
+import scanTools from "tamk/tools"
+
+// ScanFinding is one validated or candidate security observation.
+// Severity (impact if real) and confidence (how sure the scan is)
+// are separate on purpose: a decompiler guess about a critical
+// flaw is not the same as a manifest flag anyone can read.
+interface ScanFinding {
+  ID: string `json:"id"`
+  Severity: string `json:"severity"` // critical, high, medium, low, info
+  Confidence: string `json:"confidence"` // high, medium, low
+  Category: string `json:"category"`
+  Title: string `json:"title"`
+  Evidence: string `json:"evidence"`
+  Location: string `json:"location,omitempty"`
+  AttackPath: string `json:"attackPath"`
+  Remediation: string `json:"remediation"`
+  // Owner is where the fix belongs: project (the app's own
+  // code/config), template (a tamk starter), tamk (the
+  // generator/hardening), platform (Android ceiling) or unknown.
+  Owner: string `json:"owner"`
+}
+
+// ScanToolStatus records one external analysis tool: present and
+// used, present and failed, or absent with the exact setup step.
+// A skipped deep scan is reported, never silently implied.
+interface ScanToolStatus {
+  Name: string `json:"name"`
+  Status: string `json:"status"` // used, failed, skipped
+  Version: string `json:"version,omitempty"`
+  Detail: string `json:"detail,omitempty"`
+}
+
+// ScanPlanStep is one ordered correction an agent can execute
+// with the normal tools, plus how to prove it closed.
+interface ScanPlanStep {
+  Order: int `json:"order"`
+  FindingID: string `json:"findingId"`
+  Action: string `json:"action"`
+  Owner: string `json:"owner"`
+  Verify: string `json:"verify"`
+}
+
+// ScanReport is the versioned result of ScanPackage. There is no
+// aggregate score: a number would hide which finding matters.
+interface ScanReport {
+  SchemaVersion: int `json:"schemaVersion"`
+  File: string `json:"file"`
+  Kind: string `json:"kind"`
+  Size: int64 `json:"size"`
+  SHA256: string `json:"sha256"`
+  Package: string `json:"package,omitempty"`
+  VersionName: string `json:"versionName,omitempty"`
+  MinSDK: int `json:"minSdk,omitempty"`
+  TargetSDK: int `json:"targetSdk,omitempty"`
+  Debuggable: *bool `json:"debuggable,omitempty"`
+  Signature: string `json:"signature,omitempty"`
+  Deep: bool `json:"deep"`
+  Summary: map[string]int `json:"summary"`
+  Findings: []ScanFinding `json:"findings"`
+  ToolStatuses: []ScanToolStatus `json:"tools"`
+  Plan: []ScanPlanStep `json:"plan"`
+  Notes: []string `json:"notes,omitempty"`
+}
+
+// ScanOptions controls the deep pass. Tool paths come from the
+// environment (TAMK_JADX, TAMK_APKTOOL), a managed tools directory
+// or PATH; tamk never downloads them silently during a scan.
+interface ScanOptions {
+  Deep: bool
+  JadxPath: string
+  ApktoolPath: string
+  // WorkDir is the parent for the isolated deep-scan scratch
+  // directory. Empty uses the system temp directory. The MCP
+  // adapter passes a workspace-confined directory.
+  WorkDir: string
+  Timeout: scanTime.Duration
+}
+
+const (
+  scanSeverityCritical = "critical"
+  scanSeverityHigh     = "high"
+  scanSeverityMedium   = "medium"
+  scanSeverityLow      = "low"
+  scanSeverityInfo     = "info"
+  scanOwnerProject     = "project"
+  scanOwnerTemplate    = "template"
+  scanOwnerTamk        = "tamk"
+  scanOwnerPlatform    = "platform"
+  scanManifestName     = "AndroidManifest.xml"
+  scanCategoryManifest = "manifest"
+)
+
+const (
+  scanMaxEntries       = 20000
+  scanMaxEntryBytes    = 64 << 20
+  scanMaxTextBytes     = 4 << 20
+  scanMaxStringsPerDex = 200000
+)
+
+const (
+  componentApplication   = "application"
+  componentActivity      = "activity"
+  componentActivityAlias = "activity-alias"
+  componentService       = "service"
+  componentReceiver      = "receiver"
+  componentProvider      = "provider"
+)
+
+// ScanPackage audits an APK/AAB the owner built or is authorized
+// to inspect. The embedded pass always runs and never executes
+// package code or uploads the artifact anywhere. With Deep, jadx
+// (logic) and apktool (resources/smali) run in an isolated
+// scratch directory when available and their output is crossed
+// with the embedded findings; absence is reported with the setup
+// step, not hidden.
+func ScanPackage(ctx: scanContext.Context, cfg: *scanConfig.Config, manager: *scanTools.ToolManager, path: string, opts: ScanOptions): (ScanReport, error) {
+  var info, err = scanOs.Stat(path)
+  if (err != null) {
+    return ScanReport{}, err
+  }
+  var kind = scanStrings.ToLower(scanStrings.TrimPrefix(scanFilepath.Ext(path), "."))
+  if (kind != "apk" && kind != "aab") {
+    return ScanReport{}, error(`scan expects an .apk or .aab file, got ${scanFilepath.Base(path)}`)
+  }
+  if (opts.Timeout <= 0) {
+    opts.Timeout = 10 * scanTime.Minute
+  }
+  var report = ScanReport{
+    SchemaVersion: 1, File: scanFilepath.Base(path), Kind: kind,
+    Size: info.Size(), Deep: opts.Deep,
+    Summary:  map[string]int{},
+    Findings: []ScanFinding{}, ToolStatuses: []ScanToolStatus{}, Plan: []ScanPlanStep{},
+  }
+  var sum, errNext1 = hashFileSHA256(path)
+  err = errNext1
+  if (err == null) {
+    report.SHA256 = sum
+  }
+  var analyze, errNext2 = AnalyzePackage(ctx, cfg, manager, path)
+  err = errNext2
+  if (err != null) {
+    return ScanReport{}, err
+  }
+  report.Package = analyze.Package
+  report.VersionName = analyze.VersionName
+  report.MinSDK = analyze.MinSDK
+  report.TargetSDK = analyze.TargetSDK
+  report.Debuggable = analyze.Debuggable
+  report.Signature = analyze.Signature
+  var scan = &PackageScan{report: &report, analyze: analyze, kind: kind}
+  err = scan.embedded(path)
+  if (err != null) {
+    return ScanReport{}, err
+  }
+  if (kind == "aab") {
+    report.Notes = append(report.Notes, "AAB scan reads the bundle archive; the installed split APKs can differ, so scan a built APK for the full embedded pass")
+  }
+  if (opts.Deep) {
+    scan.deep(ctx, cfg, path, opts)
+  } else {
+    report.ToolStatuses = append(report.ToolStatuses,
+      ScanToolStatus{Name: "jadx", Status: "skipped", Detail: "deep scan not requested; pass --deep (CLI) or deep=true (MCP)"},
+      ScanToolStatus{Name: "apktool", Status: "skipped", Detail: "deep scan not requested; pass --deep (CLI) or deep=true (MCP)"})
+  }
+  scan.finish()
+  return report, null
+}
+
+interface PackageScan {
+  report: *ScanReport
+  analyze: AnalyzeReport
+  kind: string
+  seen: map[string]bool
+}
+
+func (s: *PackageScan) add(finding: ScanFinding) {
+  if (s.seen == null) {
+    s.seen = map[string]bool{}
+  }
+  var key = finding.ID + "|" + finding.Location + "|" + finding.Evidence
+  if (s.seen[key]) {
+    return
+  }
+  s.seen[key] = true
+  s.report.Findings = append(s.report.Findings, finding)
+}
+
+func hashFileSHA256(path: string): (string, error) {
+  var file, err = scanOs.Open(path) // #nosec G304 -- artifact the owner pointed scan at
+  if (err != null) {
+    return "", err
+  }
+  defer file.Close()
+  var h = scanSha256.New()
+  var _, errNext3 = scanIo.Copy(h, file)
+  err = errNext3
+  if (err != null) {
+    return "", err
+  }
+  return scanHex.EncodeToString(h.Sum(null)), null
+}
+
+// --- embedded pass -------------------------------------------------
+interface ManifestElement {
+  Name: string
+  Attrs: map[string]string
+  Children: []*ManifestElement
+}
+
+func (e: *ManifestElement) child(name: string): *ManifestElement {
+  for (var child of e.Children) {
+    if (child.Name == name) {
+      return child
+    }
+  }
+  return null
+}
+
+func (s: *PackageScan) embedded(path: string): error {
+  var reader, err = scanZip.OpenReader(path)
+  if (err != null) {
+    return error(`${scanFilepath.Base(path)} is not a readable package`, err)
+  }
+  defer reader.Close()
+  if (len(reader.File) > scanMaxEntries) {
+    return error(`package has ${len(reader.File):d} entries, above the scan limit`)
+  }
+  var manifestData: []byte
+  var dexStrings: []string
+  var textBlobs: []ScanTextBlob
+  var nativeLibs = []string{}
+  var abis = map[string]bool{}
+  for (var entry of reader.File) {
+    var name = entry.Name
+    if (entry.UncompressedSize64 > scanMaxEntryBytes && !scanStrings.HasSuffix(name, ".so")) {
+      s.add(ScanFinding{
+          ID: "package-oversized-entry", Severity: scanSeverityLow, Confidence: scanSeverityHigh, Category: "package",
+          Title: "Unusually large uncompressed entry", Evidence: `${name} expands to ${entry.UncompressedSize64:d} bytes`,
+          Location: name, AttackPath: "zip-bomb style entries exhaust disk/memory in naive extractors and scanners",
+          Remediation: "confirm the entry is intentional; keep extraction caps in tooling", Owner: scanOwnerProject,
+        })
+    }
+    switch () {
+      case name == scanManifestName && s.kind == "apk": {
+        manifestData = readZipEntry(entry, 8<<20)
+      }
+      case scanStrings.HasSuffix(name, ".dex") && (scanStrings.HasPrefix(scanFilepath.Base(name), "classes") || scanStrings.Contains(name, "/dex/")): {
+        var data = readZipEntry(entry, scanMaxEntryBytes)
+        dexStrings = append(dexStrings, extractDEXStrings(data)...)
+        s.scanSourceMetadata(name, data)
+      }
+      case scanStrings.HasSuffix(name, ".so"): {
+        nativeLibs = append(nativeLibs, name)
+        var parts = scanStrings.Split(name, "/")
+        for (var i, part of parts) {
+          if (part == "lib" && i+1 < len(parts)) {
+            abis[parts[i+1]] = true
+          }
+        }
+      }
+      case isScannableTextEntry(name): {
+        var data = readZipEntry(entry, scanMaxTextBytes)
+        if (len(data) > 0 && isMostlyText(data)) {
+          textBlobs = append(textBlobs, ScanTextBlob{location: name, text: string(data)})
+        }
+      }
+    }
+    if (scanStrings.HasSuffix(name, "mapping.txt")) {
+      s.add(ScanFinding{
+          ID: "r8-mapping-in-package", Severity: scanSeverityHigh, Confidence: scanSeverityHigh, Category: "obfuscation",
+          Title: "R8 mapping file inside the package", Evidence: name + " deobfuscates every renamed class",
+          Location: name, AttackPath: "anyone with the package reverses obfuscation name by name",
+          Remediation: "keep mapping.txt with the release record, never inside the APK/AAB; rebuild with tamk", Owner: scanOwnerTamk,
+        })
+    }
+    if (scanStrings.HasSuffix(name, ".keystore") || scanStrings.HasSuffix(name, ".jks") || scanStrings.HasSuffix(name, ".p12")) {
+      s.add(ScanFinding{
+          ID: "keystore-in-package", Severity: scanSeverityCritical, Confidence: scanSeverityHigh, Category: "secrets",
+          Title: "Signing keystore inside the package", Evidence: name,
+          Location: name, AttackPath: "anyone extracting the package can sign updates as the owner if the password is known or weak",
+          Remediation: "remove the keystore from the project assets, rotate the signing key if it shipped, and rebuild", Owner: scanOwnerProject,
+        })
+    }
+  }
+  if (manifestData != null) {
+    var root, err = parseManifestTree(manifestData)
+    if (err == null) {
+      s.scanManifest(root)
+    } else {
+      s.report.Notes = append(s.report.Notes, "binary manifest could not be parsed fully: "+err.Error())
+    }
+  }
+  s.scanPermissions()
+  s.scanSignature()
+  s.scanDEXIndicators(dexStrings)
+  for (var blob of textBlobs) {
+    s.scanTextSecrets(blob.location, blob.text)
+    s.scanTextEndpoints(blob.location, blob.text)
+  }
+  // DEX strings also carry endpoints and secret-shaped values.
+  s.scanTextSecrets("classes.dex strings", scanStrings.Join(dexStrings, "\n"))
+  s.scanTextEndpoints("classes.dex strings", scanStrings.Join(dexStrings, "\n"))
+  s.scanNativeLibs(nativeLibs, abis)
+  s.scanObfuscation(dexStrings)
+  return null
+}
+
+interface ScanTextBlob {
+  location: string
+  text: string
+}
+
+func isScannableTextEntry(name: string): bool {
+  if (scanStrings.HasPrefix(name, "META-INF/")) {
+    return false
+  }
+  for (var prefix of []string{"assets/", "res/raw/", "res/xml/", "base/assets/", "base/res/raw/", "base/res/xml/"}) {
+    if (scanStrings.HasPrefix(name, prefix)) {
+      return true
+    }
+  }
+  return scanStrings.HasSuffix(name, ".json") || scanStrings.HasSuffix(name, ".properties") || scanStrings.HasSuffix(name, ".txt")
+}
+
+func isMostlyText(data: []byte): bool {
+  if (len(data) == 0) {
+    return false
+  }
+  var sample = data
+  if (len(sample) > 4096) {
+    sample = sample[:4096]
+  }
+  var printable = 0
+  for (var b of sample) {
+    if (b == '\n' || b == '\r' || b == '\t' || (b >= 0x20 && b < 0x7f) || b >= 0x80) {
+      printable++
+    }
+  }
+  return printable*100/len(sample) > 90
+}
+
+// parseManifestTree reads binary Android XML into an element tree.
+// Bounds-checked like the analyze reader; malformed input errors.
+func parseManifestTree(data: []byte): (*ManifestElement, error) {
+  if (len(data) < 8 || scanBinary.LittleEndian.Uint16(data[0:2]) != 0x0003) {
+    return null, error(`not a binary AndroidManifest.xml`)
+  }
+  var pool: []string
+  var stack: []*ManifestElement
+  var root: *ManifestElement
+  var offset = 8
+  while (offset+8 <= len(data)) {
+    var chunkType = scanBinary.LittleEndian.Uint16(data[offset : offset+2])
+    var headerSize = int(scanBinary.LittleEndian.Uint16(data[offset+2 : offset+4]))
+    var chunkSize = int(scanBinary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+    if (chunkSize < 8 || offset+chunkSize > len(data)) {
+      return null, error(`corrupt chunk at offset ${offset:d}`)
+    }
+    var chunk = data[offset : offset+chunkSize]
+    switch (chunkType) {
+      case 0x0001: {
+        var parsed, err = parseStringPool(chunk, headerSize)
+        if (err != null) {
+          return null, err
+        }
+        pool = parsed
+      }
+      case 0x0102: {
+        // start element
+        var element = parseManifestElement(chunk, headerSize, pool)
+        if (element != null) {
+          if (len(stack) > 0) {
+            var parent = stack[len(stack)-1]
+            parent.Children = append(parent.Children, element)
+          } else if (root == null) {
+            root = element
+          }
+          stack = append(stack, element)
+        }
+      }
+      case 0x0103: {
+        // end element
+        if (len(stack) > 0) {
+          stack = stack[:len(stack)-1]
+        }
+      }
+    }
+    offset += chunkSize
+  }
+  if (root == null) {
+    return null, error(`no root element`)
+  }
+  return root, null
+}
+
+func parseManifestElement(chunk: []byte, headerSize: int, pool: []string): *ManifestElement {
+  if (len(chunk) < headerSize+20) {
+    return null
+  }
+  var ext = chunk[headerSize:]
+  var name = poolString(pool, scanBinary.LittleEndian.Uint32(ext[4:8]))
+  var attributeStart = int(scanBinary.LittleEndian.Uint16(ext[8:10]))
+  var attributeSize = int(scanBinary.LittleEndian.Uint16(ext[10:12]))
+  var attributeCount = int(scanBinary.LittleEndian.Uint16(ext[12:14]))
+  var element = &ManifestElement{Name: name, Attrs: map[string]string{}}
+  for (i = 0; i < attributeCount; i++) {
+    var at = headerSize + attributeStart + i*attributeSize
+    if (attributeSize < 20 || at+20 > len(chunk)) {
+      break
+    }
+    var attr = chunk[at : at+20]
+    var attrName = poolString(pool, scanBinary.LittleEndian.Uint32(attr[4:8]))
+    var rawValue = poolString(pool, scanBinary.LittleEndian.Uint32(attr[8:12]))
+    var dataType = attr[15]
+    var dataValue = scanBinary.LittleEndian.Uint32(attr[16:20])
+    var value = rawValue
+    if (value == "") {
+      switch (dataType) {
+        case 0x03: {
+          value = poolString(pool, dataValue)
+        }
+        case 0x10, 0x11: {
+          value = scanStrconv.Itoa(int(int32(dataValue))) // #nosec G115 -- manifest ints are signed 32-bit
+        }
+        case 0x12: {
+          if (dataValue != 0) {
+            value = attrTrue
+          } else {
+            value = attrFalse
+          }
+        }
+        case 0x01: {
+          value = `@${dataValue:08x}`
+        }
+      }
+    }
+    element.Attrs[attrName] = value
+  }
+  return element
+}
+
+func (s: *PackageScan) scanManifest(root: *ManifestElement) {
+  var pkg = root.Attrs["package"]
+  var app = root.child(componentApplication)
+  if (app == null) {
+    s.add(ScanFinding{
+        ID: "manifest-no-application", Severity: scanSeverityMedium, Confidence: scanSeverityHigh, Category: scanCategoryManifest,
+        Title: "Manifest declares no application element", Evidence: "no <application> in AndroidManifest.xml",
+        Location: scanManifestName, AttackPath: "broken or hand-crafted package; behavior is undefined",
+        Remediation: "rebuild from the project with tamk", Owner: scanOwnerProject,
+      })
+    return
+  }
+  var attrs = app.Attrs
+  if (attrs["debuggable"] == attrTrue) {
+    s.add(ScanFinding{
+        ID: "manifest-debuggable", Severity: scanSeverityHigh, Confidence: scanSeverityHigh, Category: scanCategoryManifest,
+        Title: "App is debuggable", Evidence: "android:debuggable=true",
+        Location: scanManifestName, AttackPath: "anyone with USB/adb access attaches a debugger, reads memory and bypasses checks at runtime",
+        Remediation: "ship a release build (tamk build without --debug); debuggable builds are for the owner's device only", Owner: scanOwnerProject,
+      })
+  }
+  if (attrs["allowBackup"] == attrTrue) {
+    s.add(ScanFinding{
+        ID: "manifest-allow-backup", Severity: scanSeverityMedium, Confidence: scanSeverityHigh, Category: scanCategoryManifest,
+        Title: "Backup extraction allowed", Evidence: "android:allowBackup=true",
+        Location: scanManifestName, AttackPath: "adb backup extracts app-private data without root on older Android versions",
+        Remediation: "set allowBackup=false or ship strict backup/data-extraction rules excluding sensitive data", Owner: scanOwnerProject,
+      })
+  }
+  if (attrs["usesCleartextTraffic"] == attrTrue) {
+    s.add(ScanFinding{
+        ID: "manifest-cleartext", Severity: scanSeverityMedium, Confidence: scanSeverityHigh, Category: "network",
+        Title: "Cleartext traffic enabled app-wide", Evidence: "android:usesCleartextTraffic=true",
+        Location: scanManifestName, AttackPath: "network observers read and modify http traffic, including tokens",
+        Remediation: "use https everywhere; scope any exception in a network security config", Owner: scanOwnerProject,
+      })
+  }
+  if (attrs["networkSecurityConfig"] == "" && s.analyze.TargetSDK >= 28) {
+    s.add(ScanFinding{
+        ID: "manifest-no-network-config", Severity: scanSeverityInfo, Confidence: scanSeverityMedium, Category: "network",
+        Title: "No network security config", Evidence: "no android:networkSecurityConfig; platform defaults apply (cleartext off for targetSdk 28+)",
+        Location: scanManifestName, AttackPath: "defaults are safe today; an explicit config pins intent against future edits",
+        Remediation: "ship an explicit network security config (tamk templates do)", Owner: scanOwnerTemplate,
+      })
+  }
+  if (attrs["requestLegacyExternalStorage"] == attrTrue) {
+    s.add(ScanFinding{
+        ID: "manifest-legacy-storage", Severity: scanSeverityLow, Confidence: scanSeverityHigh, Category: scanCategoryManifest,
+        Title: "Legacy external storage requested", Evidence: "android:requestLegacyExternalStorage=true",
+        Location: scanManifestName, AttackPath: "broad shared-storage access exposes files to other apps",
+        Remediation: "migrate to scoped storage / MediaStore", Owner: scanOwnerProject,
+      })
+  }
+  var guardFound = false
+  for (var child of app.Children) {
+    var name = child.Attrs["name"]
+    switch (child.Name) {
+      case componentActivity, componentActivityAlias, componentService, componentReceiver, componentProvider: {
+        var exported = child.Attrs["exported"]
+        var hasFilter = child.child("intent-filter") != null
+        var permission = child.Attrs["permission"]
+        var isLauncher = false
+        var deepLinks = []string{}
+        for (var filter of child.Children) {
+          if (filter.Name != "intent-filter") {
+            continue
+          }
+          for (var node of filter.Children) {
+            if (node.Name == "category" && scanStrings.HasSuffix(node.Attrs["name"], "LAUNCHER")) {
+              isLauncher = true
+            }
+            if (node.Name == "data" && node.Attrs["scheme"] != "") {
+              var link = node.Attrs["scheme"] + "://" + node.Attrs["host"] + node.Attrs["path"]
+              deepLinks = append(deepLinks, link)
+            }
+          }
+        }
+        if (exported == attrTrue && !isLauncher && permission == "") {
+          var severity = scanSeverityMedium
+          if (child.Name == componentProvider) {
+            severity = scanSeverityHigh
+          }
+          s.add(ScanFinding{
+              ID: "component-exported", Severity: severity, Confidence: scanSeverityHigh, Category: "components",
+              Title:       "Exported " + child.Name + " without a permission",
+              Evidence:    name + " is android:exported=true with no android:permission",
+              Location:    scanManifestName,
+              AttackPath:  "any installed app can invoke this component directly, bypassing the app's own UI flow and its checks",
+              Remediation: "export only what other apps must reach, guard it with a signature-level permission, and validate every intent extra", Owner: scanOwnerProject,
+            })
+        }
+        if (exported == "" && hasFilter && s.analyze.TargetSDK >= 31) {
+          s.add(ScanFinding{
+              ID: "component-exported-implicit", Severity: scanSeverityLow, Confidence: scanSeverityHigh, Category: "components",
+              Title:       "Component with intent-filter but no explicit exported flag",
+              Evidence:    name + " relies on platform defaults",
+              Location:    scanManifestName,
+              AttackPath:  "implicit export state surprises reviewers and differs across Android versions",
+              Remediation: "declare android:exported explicitly on every component with an intent-filter", Owner: scanOwnerProject,
+            })
+        }
+        for (var link of deepLinks) {
+          var autoVerify = ""
+          for (var filter of child.Children) {
+            if (filter.Attrs["autoVerify"] == attrTrue) {
+              autoVerify = " (autoVerify)"
+            }
+          }
+          s.add(ScanFinding{
+              ID: "deep-link", Severity: scanSeverityInfo, Confidence: scanSeverityHigh, Category: "components",
+              Title: "Deep link entry point", Evidence: link + autoVerify + " -> " + name,
+              Location:    scanManifestName,
+              AttackPath:  "any app or web page can open this link with attacker-chosen parameters; unvalidated parameters become actions",
+              Remediation: "validate and allowlist deep-link parameters; require confirmation for state-changing links", Owner: scanOwnerProject,
+            })
+        }
+        if (child.Name == componentProvider) {
+          var grant = child.Attrs["grantUriPermissions"]
+          if (grant == attrTrue) {
+            s.add(ScanFinding{
+                ID: "provider-grant-uri", Severity: scanSeverityMedium, Confidence: scanSeverityHigh, Category: "components",
+                Title: "FileProvider grants URI permissions", Evidence: name + " android:grantUriPermissions=true, authorities=" + child.Attrs["authorities"],
+                Location:    scanManifestName,
+                AttackPath:  "granted URIs hand other apps read/write access to shared files; broad provider paths widen the blast radius",
+                Remediation: "keep provider paths scoped to the exact shared directory and grant per-URI, time-boxed access", Owner: scanOwnerProject,
+              })
+          }
+          if (pkg != "" && isGuardClass(pkg, name)) {
+            guardFound = true
+          }
+        }
+        if (pkg != "" && isGuardClass(pkg, name)) {
+          guardFound = true
+        }
+      }
+    }
+  }
+  if (pkg != "" && (isGuardClass(pkg, attrs["name"]) || isGuardClass(pkg, attrs["appComponentFactory"]))) {
+    guardFound = true
+  }
+  if (s.kind == "apk" && s.analyze.Debuggable != null && !*s.analyze.Debuggable) {
+    if (guardFound) {
+      s.add(ScanFinding{
+          ID: "tamk-guard-present", Severity: scanSeverityInfo, Confidence: scanSeverityHigh, Category: "tamper",
+          Title: "tamk signature guard present", Evidence: "guard provider/application/factory declared with illegible names",
+          Location:    scanManifestName,
+          AttackPath:  "re-signing a modified copy changes the certificate; the guard detects it before app code runs, but an attacker with smali access can remove the guard declarations themselves",
+          Remediation: "keep the guard; treat it as tamper evidence that raises cost, not as DRM", Owner: scanOwnerPlatform,
+        })
+    } else {
+      s.add(ScanFinding{
+          ID: "tamk-guard-absent", Severity: scanSeverityMedium, Confidence: scanSeverityMedium, Category: "tamper",
+          Title: "No tamk signature guard in a release package", Evidence: "no guard provider/application/factory found in the manifest",
+          Location:    scanManifestName,
+          AttackPath:  "a modified, re-signed copy runs without any in-app tamper signal",
+          Remediation: "build distribution packages with tamk release hardening; if this package was not built by tamk, add an equivalent signature check", Owner: scanOwnerTamk,
+        })
+    }
+  }
+  if (s.analyze.MinSDK > 0 && s.analyze.MinSDK < 24) {
+    s.add(ScanFinding{
+        ID: "sdk-min-low", Severity: scanSeverityLow, Confidence: scanSeverityHigh, Category: scanOwnerPlatform,
+        Title: "Very old minimum SDK", Evidence: `minSdk ${s.analyze.MinSDK:d}`,
+        Location: scanManifestName, AttackPath: "old Android versions lack modern permission, backup and TLS behavior",
+        Remediation: "raise min_sdk to 24+ unless old devices are a deliberate market", Owner: scanOwnerProject,
+      })
+  }
+  if (s.analyze.TargetSDK > 0 && s.analyze.TargetSDK < 35) {
+    s.add(ScanFinding{
+        ID: "sdk-target-low", Severity: scanSeverityLow, Confidence: scanSeverityHigh, Category: scanOwnerPlatform,
+        Title: "Target SDK below current platform behavior", Evidence: `targetSdk ${s.analyze.TargetSDK:d}`,
+        Location: scanManifestName, AttackPath: "older target levels keep legacy storage, background and permission semantics",
+        Remediation: "raise target_sdk and retest edge-to-edge, permissions and background behavior", Owner: scanOwnerProject,
+      })
+  }
+}
+
+var dangerousPermissions = map[string]string{
+  "android.permission.READ_SMS":                   "reads SMS, including one-time codes",
+  "android.permission.SEND_SMS":                   "sends SMS at the user's cost",
+  "android.permission.RECEIVE_SMS":                "intercepts incoming SMS",
+  "android.permission.READ_CALL_LOG":              "reads call history",
+  "android.permission.RECORD_AUDIO":               "records the microphone",
+  "android.permission.CAMERA":                     "uses the camera",
+  "android.permission.ACCESS_FINE_LOCATION":       "precise location",
+  "android.permission.ACCESS_BACKGROUND_LOCATION": "background location",
+  "android.permission.READ_CONTACTS":              "reads contacts",
+  "android.permission.BIND_ACCESSIBILITY_SERVICE": "accessibility service can read and drive other apps",
+  "android.permission.SYSTEM_ALERT_WINDOW":        "draws over other apps (tapjacking surface)",
+  "android.permission.REQUEST_INSTALL_PACKAGES":   "installs other packages",
+  "android.permission.MANAGE_EXTERNAL_STORAGE":    "all-files access",
+  "android.permission.QUERY_ALL_PACKAGES":         "enumerates installed apps",
+}
+
+func (s: *PackageScan) scanPermissions() {
+  for (var permission of s.analyze.Permissions) {
+    var why, ok = dangerousPermissions[permission]
+    if (ok) {
+      s.add(ScanFinding{
+          ID: "permission-dangerous", Severity: scanSeverityMedium, Confidence: scanSeverityHigh, Category: "permissions",
+          Title: "Sensitive permission declared", Evidence: permission + " — " + why,
+          Location:    scanManifestName,
+          AttackPath:  "the permission widens what compromised or over-collecting code can reach; stores review these closely",
+          Remediation: "keep only permissions the app truly needs, request at the moment of use, and justify in store declarations", Owner: scanOwnerProject,
+        })
+    }
+  }
+}
+
+func (s: *PackageScan) scanSignature() {
+  var sig = s.analyze.Signature
+  switch () {
+    case scanStrings.Contains(sig, "does not verify"): {
+      s.add(ScanFinding{
+          ID: "signature-invalid", Severity: scanSeverityCritical, Confidence: scanSeverityHigh, Category: "signing",
+          Title: "Package signature does not verify", Evidence: sig,
+          Location: s.report.File, AttackPath: "the package was modified after signing or is corrupt; Android refuses or distrusts it",
+          Remediation: "rebuild and re-sign from source; never ship a package that fails verification", Owner: scanOwnerProject,
+        })
+    }
+    case sig == "" && s.kind == "apk": {
+      s.add(ScanFinding{
+          ID: "signature-unverified", Severity: scanSeverityInfo, Confidence: scanSeverityLow, Category: "signing",
+          Title: "Signature could not be verified here", Evidence: "signing tool unavailable in this environment",
+          Location: s.report.File, AttackPath: "unknown: run tamk setup so apksigner can verify schemes and certificate",
+          Remediation: "run 'tamk setup' and rescan", Owner: scanOwnerTamk,
+        })
+    }
+    case scanStrings.Contains(sig, "v1 scheme") && !scanStrings.Contains(sig, "v2 scheme") && !scanStrings.Contains(sig, "v3 scheme"): {
+      s.add(ScanFinding{
+          ID: "signature-v1-only", Severity: scanSeverityMedium, Confidence: scanSeverityHigh, Category: "signing",
+          Title: "Only JAR (v1) signing", Evidence: sig,
+          Location: s.report.File, AttackPath: "v1 does not cover the whole archive; entries can be altered in ways v2/v3 would catch (Janus-class issues on old Android)",
+          Remediation: "sign with v2+v3 schemes (tamk release builds do)", Owner: scanOwnerTamk,
+        })
+    }
+    default {
+      if (sig != "") {
+        s.add(ScanFinding{
+            ID: "signature-ok", Severity: scanSeverityInfo, Confidence: scanSeverityHigh, Category: "signing",
+            Title: "Signature verified", Evidence: sig,
+            Location: s.report.File, AttackPath: "modification after signing breaks verification; the remaining path is re-signing with a different key, which the guard and update rules detect",
+            Remediation: "protect the keystore; whoever holds it signs as the owner", Owner: scanOwnerPlatform,
+          })
+      }
+    }
+  }
+}
+
+// extractDEXStrings pulls printable ASCII/UTF-8 runs out of a DEX.
+// It is a string table approximation, bounded and allocation-safe
+// on hostile input.
+func extractDEXStrings(data: []byte): []string {
+  var out: []string
+  var start = -1
+  for (i = 0; i <= len(data); i++) {
+    var printable = i < len(data) && ((data[i] >= 0x20 && data[i] < 0x7f) || data[i] == '\t')
+    if (printable && start < 0) {
+      start = i
+    }
+    if (!printable && start >= 0) {
+      if (i-start >= 4 && i-start <= 512) {
+        out = append(out, string(data[start:i]))
+        if (len(out) >= scanMaxStringsPerDex) {
+          return out
+        }
+      }
+      start = -1
+    }
+  }
+  return out
+}
+
+func (s: *PackageScan) scanSourceMetadata(name: string, data: []byte) {
+  // SourceFile / line-number debug info survives as readable
+  // file names in the string table of unstripped DEX.
+  if (scanBytes.Contains(data, []byte(".kt")) || scanBytes.Contains(data, []byte(".java"))) {
+    s.add(ScanFinding{
+        ID: "dex-source-metadata", Severity: scanSeverityLow, Confidence: scanSeverityMedium, Category: "obfuscation",
+        Title: "Source file names present in DEX", Evidence: name + " string table contains .kt/.java source names",
+        Location: name, AttackPath: "source names map obfuscated classes back to the original file layout for a decompiler reader",
+        Remediation: "ship release builds with debug metadata stripped (tamk does); keep debug builds off distribution channels", Owner: scanOwnerTamk,
+      })
+  }
+}
+
+interface DexIndicator {
+  id: string
+  severity: string
+  confidence: string
+  category: string
+  title: string
+  attack: string
+  remediation: string
+  owner: string
+  patterns: []string
+}
+
+var dexIndicators = []DexIndicator{
+  {
+    id: "dex-webview-js-bridge", severity: scanSeverityHigh, confidence: scanSeverityMedium, category: "webview",
+    title:       "WebView JavaScript bridge surface",
+    attack:      "addJavascriptInterface exposes native methods to page JavaScript; any XSS or hostile page in the WebView reaches them",
+    remediation: "expose the smallest bridge possible, check the page origin on every call, and never load untrusted content into a bridged WebView",
+    owner:       scanOwnerProject,
+    patterns:    []string{"addJavascriptInterface", "JavascriptInterface"},
+  },
+  {
+    id: "dex-webview-js-enabled", severity: scanSeverityLow, confidence: scanSeverityMedium, category: "webview",
+    title:       "WebView JavaScript surface present",
+    attack:      "JavaScript in a WebView that loads remote or user content is an XSS-to-native path when combined with bridges or file access; the string table cannot tell whether file access was enabled or explicitly disabled",
+    remediation: "enable JavaScript only for trusted content; keep file/content access disabled unless required (deep scan confirms the values)",
+    owner:       scanOwnerProject,
+    patterns:    []string{"setJavaScriptEnabled"},
+  },
+  {
+    id: "dex-webview-file-access", severity: scanSeverityMedium, confidence: scanSeverityLow, category: "webview",
+    title:       "WebView file-access setters present",
+    attack:      "allowUniversalAccessFromFileURLs=true lets file-origin pages read any origin; presence of the setter does not prove it was enabled",
+    remediation: "confirm the value with a deep scan; keep allowFileAccess and universal access from file URLs disabled",
+    owner:       scanOwnerProject,
+    patterns:    []string{"setAllowUniversalAccessFromFileURLs", "setAllowFileAccessFromFileURLs"},
+  },
+  {
+    id: "dex-dynamic-loading", severity: scanSeverityMedium, confidence: scanSeverityMedium, category: "code-loading",
+    title:       "Dynamic code loading indicators",
+    attack:      "DexClassLoader/PathClassLoader can load code outside the signed package, bypassing review and signature guarantees",
+    remediation: "load only signed, hash-pinned code from app-private storage; prefer shipping code in the package",
+    owner:       scanOwnerProject,
+    patterns:    []string{"DexClassLoader", "PathClassLoader", "InMemoryDexClassLoader", "loadDex"},
+  },
+  {
+    id: "dex-reflection", severity: scanSeverityLow, confidence: scanSeverityMedium, category: "code-loading",
+    title:       "Reflection into platform internals",
+    attack:      "reflective access to hidden APIs breaks across Android versions and can reach privileged surfaces",
+    remediation: "use public APIs; where reflection is unavoidable, guard by SDK level and fail closed",
+    owner:       scanOwnerProject,
+    patterns:    []string{"setAccessible", "getDeclaredMethod", "getDeclaredField"},
+  },
+  {
+    id: "dex-weak-crypto", severity: scanSeverityMedium, confidence: scanSeverityMedium, category: "crypto",
+    title:       "Weak cryptography indicators",
+    attack:      "DES/RC4/ECB/MD5/SHA-1 in security roles are breakable or leak plaintext structure",
+    remediation: "use AES-GCM or ChaCha20-Poly1305 with AndroidKeyStore keys; SHA-256+ for integrity",
+    owner:       scanOwnerProject,
+    patterns:    []string{"DESede", "\"DES/", "RC4", "AES/ECB", "MessageDigest.getInstance(\"MD5\")", "\"MD5\"", "\"SHA-1\"", "\"SHA1\""},
+  },
+  {
+    id: "dex-tls-trust-all", severity: scanSeverityHigh, confidence: scanSeverityMedium, category: "network",
+    title:       "TLS verification bypass indicators",
+    attack:      "a trust-all TrustManager or permissive HostnameVerifier accepts any certificate, enabling man-in-the-middle on every connection",
+    remediation: "use platform TLS verification; pin certificates for first-party endpoints when warranted",
+    owner:       scanOwnerProject,
+    patterns:    []string{"X509TrustManager", "checkServerTrusted", "HostnameVerifier", "ALLOW_ALL_HOSTNAME_VERIFIER", "setHostnameVerifier"},
+  },
+  {
+    id: "dex-root-debug-checks", severity: scanSeverityInfo, confidence: scanSeverityMedium, category: "tamper",
+    title:       "Root/debug environment checks present",
+    attack:      "checks raise analysis cost but run on the attacker's device and can be hooked or patched out",
+    remediation: "keep checks as signals, never as the only control; enforce sensitive decisions server-side",
+    owner:       scanOwnerPlatform,
+    patterns:    []string{"/system/bin/su", "/system/xbin/su", "isDebuggerConnected", "test-keys", "magisk", "frida"},
+  },
+  {
+    id: "dex-sql-string-build", severity: scanSeverityMedium, confidence: scanSeverityLow, category: "storage",
+    title:       "SQL built from strings",
+    attack:      "rawQuery/execSQL with concatenated input is SQL injection into the app database",
+    remediation: "use bound parameters (selectionArgs) everywhere; never concatenate user input into SQL",
+    owner:       scanOwnerProject,
+    patterns:    []string{"rawQuery", "execSQL"},
+  },
+  {
+    id: "dex-runtime-exec", severity: scanSeverityMedium, confidence: scanSeverityMedium, category: "code-loading",
+    title:       "Shell command execution indicators",
+    attack:      "Runtime.exec/ProcessBuilder with attacker-influenced arguments is command injection",
+    remediation: "avoid shelling out; when unavoidable, use fixed argv without a shell and validate every argument",
+    owner:       scanOwnerProject,
+    patterns:    []string{"Runtime.getRuntime().exec", "ProcessBuilder", "/system/bin/sh"},
+  },
+  {
+    id: "dex-world-readable", severity: scanSeverityMedium, confidence: scanSeverityMedium, category: "storage",
+    title:       "World-readable/writable storage mode",
+    attack:      "MODE_WORLD_READABLE/WRITABLE shares app-private files with every app",
+    remediation: "use MODE_PRIVATE and share through a scoped FileProvider",
+    owner:       scanOwnerProject,
+    patterns:    []string{"MODE_WORLD_READABLE", "MODE_WORLD_WRITEABLE", "MODE_WORLD_WRITABLE"},
+  },
+}
+
+func (s: *PackageScan) scanDEXIndicators(dexStrings: []string) {
+  var joined = "\n" + scanStrings.Join(dexStrings, "\n") + "\n"
+  for (var indicator of dexIndicators) {
+    var hits: []string
+    for (var pattern of indicator.patterns) {
+      if (scanStrings.Contains(joined, pattern)) {
+        hits = append(hits, pattern)
+      }
+    }
+    if (len(hits) == 0) {
+      continue
+    }
+    s.add(ScanFinding{
+        ID: indicator.id, Severity: indicator.severity, Confidence: indicator.confidence,
+        Category: indicator.category, Title: indicator.title,
+        Evidence: "DEX strings contain: " + scanStrings.Join(hits, ", "),
+        Location: "classes.dex", AttackPath: indicator.attack,
+        Remediation: indicator.remediation, Owner: indicator.owner,
+      })
+  }
+}
+
+interface SecretPattern {
+  id: string
+  title: string
+  pattern: *scanRegexp.Regexp
+}
+
+var secretPatterns = []SecretPattern{
+  {"secret-private-key", "Private key material in the package", scanRegexp.MustCompile(`-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----`)},
+  {"secret-aws-key", "AWS access key id in the package", scanRegexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
+  {"secret-google-api-key", "Google API key in the package", scanRegexp.MustCompile(`AIza[0-9A-Za-z\-_]{35}`)},
+  {"secret-github-token", "GitHub token in the package", scanRegexp.MustCompile(`gh[pousr]_[0-9A-Za-z]{36,}`)},
+  {"secret-jwt", "JWT-shaped token in the package", scanRegexp.MustCompile(`eyJ[0-9A-Za-z\-_]{10,}\.eyJ[0-9A-Za-z\-_]{10,}\.[0-9A-Za-z\-_]{10,}`)},
+  {"secret-assignment", "Secret-looking assignment in the package", scanRegexp.MustCompile(`(?i)(api[_-]?key|secret|password|passwd|access[_-]?token|private[_-]?key)["\x27]?\s*[:=]\s*["'][^"'\s]{8,}["']`)},
+  {"secret-bearer", "Bearer token in the package", scanRegexp.MustCompile(`(?i)bearer\s+[0-9A-Za-z\-_\.]{20,}`)},
+}
+
+func secretFingerprint(value: string): string {
+  var sum = scanSha256.Sum256([]byte(value))
+  return "sha256:" + scanHex.EncodeToString(sum[:])[:12]
+}
+
+// scanTextSecrets reports secret-shaped values by fingerprint
+// only. The value itself never enters the report, so the report
+// is safe to hand to a model or attach to an issue.
+func (s: *PackageScan) scanTextSecrets(location: string, text: string) {
+  for (var rule of secretPatterns) {
+    for (var match of rule.pattern.FindAllString(text, 5)) {
+      s.add(ScanFinding{
+          ID: rule.id, Severity: scanSeverityHigh, Confidence: scanSeverityMedium, Category: "secrets",
+          Title:       rule.title,
+          Evidence:    "value redacted, fingerprint " + secretFingerprint(match) + ", length " + scanStrconv.Itoa(len(match)),
+          Location:    location,
+          AttackPath:  "anyone with the package extracts the value; a secret inside an APK is public",
+          Remediation: "rotate the credential now, move it server-side or to the environment, and rebuild; obfuscation does not protect embedded secrets",
+          Owner:       scanOwnerProject,
+        })
+    }
+  }
+}
+
+var endpointPattern = scanRegexp.MustCompile(`https?://[0-9A-Za-z\-\.]+(?::[0-9]+)?(?:/[0-9A-Za-z\-_\./]*)?`)
+
+func (s: *PackageScan) scanTextEndpoints(location: string, text: string) {
+  var seen = map[string]bool{}
+  var endpoints: []string
+  var cleartext = []string{}
+  for (var match of endpointPattern.FindAllString(text, 200)) {
+    var clean = redactURL(match)
+    if (seen[clean]) {
+      continue
+    }
+    seen[clean] = true
+    if (scanStrings.HasPrefix(clean, "http://") && !scanStrings.Contains(clean, "schemas.android.com") && !scanStrings.Contains(clean, "www.w3.org")) {
+      cleartext = append(cleartext, clean)
+    }
+    if (len(endpoints) < 20) {
+      endpoints = append(endpoints, clean)
+    }
+  }
+  if (len(cleartext) > 0) {
+    s.add(ScanFinding{
+        ID: "endpoint-cleartext", Severity: scanSeverityMedium, Confidence: scanSeverityHigh, Category: "network",
+        Title: "Cleartext http endpoints in the package", Evidence: scanStrings.Join(cleartext, ", "),
+        Location: location, AttackPath: "http traffic is readable and modifiable on the network path",
+        Remediation: "move endpoints to https; remove dead http URLs", Owner: scanOwnerProject,
+      })
+  }
+  if (len(endpoints) > 0) {
+    s.add(ScanFinding{
+        ID: "endpoint-inventory", Severity: scanSeverityInfo, Confidence: scanSeverityHigh, Category: "network",
+        Title: "Endpoints visible in the package", Evidence: scanStrings.Join(endpoints, ", "),
+        Location: location, AttackPath: "endpoint discovery is free for an attacker; security must not depend on URL secrecy",
+        Remediation: "authenticate and authorize every endpoint server-side", Owner: scanOwnerPlatform,
+      })
+  }
+}
+
+func (s: *PackageScan) scanNativeLibs(libs: []string, abis: map[string]bool) {
+  if (len(libs) == 0) {
+    return
+  }
+  var abiList = make([]string, 0, len(abis))
+  for (var abi in abis) {
+    abiList = append(abiList, abi)
+  }
+  scanSort.Strings(abiList)
+  s.add(ScanFinding{
+      ID: "native-libs", Severity: scanSeverityInfo, Confidence: scanSeverityHigh, Category: "native",
+      Title: "Native libraries shipped", Evidence: `${len(libs):d} .so files, ABIs: ${scanStrings.Join(abiList, ", ")}`,
+      Location: "lib/", AttackPath: "native code is disassemblable; symbols and strings in .so files leak logic and endpoints",
+      Remediation: "strip native symbols in release, keep secrets server-side, and audit exported JNI surface", Owner: scanOwnerProject,
+    })
+}
+
+func (s: *PackageScan) scanObfuscation(dexStrings: []string) {
+  if (len(dexStrings) == 0) {
+    return
+  }
+  var readable = 0
+  var total = 0
+  var classLike = scanRegexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
+  for (var value of dexStrings) {
+    if (scanStrings.Contains(value, "/") && !scanStrings.Contains(value, " ") && len(value) > 8) {
+      total++
+      var normalized = scanStrings.ReplaceAll(scanStrings.Trim(value, "L;"), "/", ".")
+      if (classLike.MatchString(normalized) && len(scanStrings.Split(normalized, ".")) >= 3) {
+        var parts = scanStrings.Split(normalized, ".")
+        var long = 0
+        for (var part of parts) {
+          if (len(part) >= 4) {
+            long++
+          }
+        }
+        if (long >= 2) {
+          readable++
+        }
+      }
+    }
+  }
+  if (total == 0) {
+    return
+  }
+  var percent = readable * 100 / total
+  var severity = scanSeverityInfo
+  var title = "Obfuscation coverage looks effective"
+  if (percent > 40) {
+    severity = scanSeverityMedium
+    title = "Many readable class paths survive in DEX"
+  }
+  s.add(ScanFinding{
+      ID: "obfuscation-coverage", Severity: severity, Confidence: scanSeverityMedium, Category: "obfuscation",
+      Title:       title,
+      Evidence:    `${percent:d}% of ${total:d} class-path strings keep readable multi-segment names`,
+      Location:    "classes.dex",
+      AttackPath:  "readable names turn decompilation into reading; obfuscation only slows analysis, it never creates secrecy",
+      Remediation: "ship R8-obfuscated release builds; keep real secrets and authorization server-side", Owner: scanOwnerTamk,
+    })
+}
+
+// --- deep pass: jadx + apktool -------------------------------------
+func findScanTool(explicit: string, envName: string, cfg: *scanConfig.Config, names: ...string): string {
+  if (explicit != "") {
+    var _, err = scanOs.Stat(explicit)
+    if (err == null) {
+      return explicit
+    }
+    return ""
+  }
+  var env = scanOs.Getenv(envName)
+  if (env != "") {
+    var _, err = scanOs.Stat(env)
+    if (err == null) {
+      return env
+    }
+    return ""
+  }
+  if (cfg != null) {
+    for (var name of names) {
+      var candidate = scanFilepath.Join(cfg.ToolsDir, name)
+      var _, err = scanOs.Stat(candidate)
+      if (err == null) {
+        return candidate
+      }
+    }
+  }
+  for (var name of names) {
+    var path, err = scanExec.LookPath(name)
+    if (err == null) {
+      return path
+    }
+  }
+  return ""
+}
+
+func scanToolVersion(ctx: scanContext.Context, argv: []string): string {
+  var runCtx, cancel = scanContext.WithTimeout(ctx, 30*scanTime.Second)
+  defer cancel()
+  var cmd = scanExec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved analysis tool
+  var out, _ = cmd.CombinedOutput()
+  var line = scanStrings.TrimSpace(scanStrings.SplitN(string(out), "\n", 2)[0])
+  if (len(line) > 80) {
+    line = line[:80]
+  }
+  return line
+}
+
+// toolArgvFor wraps a jar tool with the JDK when needed, matching
+// how the build tools are invoked elsewhere.
+func scanToolArgv(path: string): []string {
+  if (scanStrings.HasSuffix(scanStrings.ToLower(path), ".jar")) {
+    var java = "java"
+    var home = scanOs.Getenv("JAVA_HOME")
+    if (home != "") {
+      var candidate = scanFilepath.Join(home, "bin", "java")
+      var _, err = scanOs.Stat(candidate)
+      if (err == null) {
+        java = candidate
+      }
+    }
+    return []string{java, "-jar", path}
+  }
+  return []string{path}
+}
+
+func (s: *PackageScan) deep(ctx: scanContext.Context, cfg: *scanConfig.Config, path: string, opts: ScanOptions) {
+  if (s.kind != "apk") {
+    s.report.ToolStatuses = append(s.report.ToolStatuses,
+      ScanToolStatus{Name: "jadx", Status: "skipped", Detail: "deep scan needs an APK; build one with 'tamk build' and scan it"},
+      ScanToolStatus{Name: "apktool", Status: "skipped", Detail: "deep scan needs an APK; build one with 'tamk build' and scan it"})
+    return
+  }
+  var parent = opts.WorkDir
+  if (parent == "") {
+    parent = scanOs.TempDir()
+  }
+  var scratch, err = scanOs.MkdirTemp(parent, "tamk-scan-*")
+  if (err != null) {
+    s.report.Notes = append(s.report.Notes, "deep scan scratch could not be created: "+err.Error())
+    return
+  }
+  defer scanOs.RemoveAll(scratch)
+  var jadx = findScanTool(opts.JadxPath, "TAMK_JADX", cfg, "jadx", "jadx.bat")
+  if (jadx == "") {
+    s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{
+        Name: "jadx", Status: "skipped",
+        Detail: "jadx not found; install it from the official release and put it on PATH or set TAMK_JADX to its path, then rescan with --deep",
+      })
+  } else {
+    s.runJadx(ctx, jadx, path, scanFilepath.Join(scratch, "jadx"), opts.Timeout)
+  }
+  var apktool = findScanTool(opts.ApktoolPath, "TAMK_APKTOOL", cfg, "apktool", "apktool.jar")
+  if (apktool == "") {
+    s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{
+        Name: "apktool", Status: "skipped",
+        Detail: "apktool not found; install it from the official release and put it on PATH or set TAMK_APKTOOL to the jar/binary, then rescan with --deep",
+      })
+  } else {
+    s.runApktool(ctx, apktool, path, scanFilepath.Join(scratch, "apktool"), opts.Timeout)
+  }
+}
+
+func (s: *PackageScan) runJadx(ctx: scanContext.Context, jadx: string, apkPath: string, outDir: string, timeout: scanTime.Duration) {
+  var argv = append(scanToolArgv(jadx), "--no-res", "--no-imports", "-d", outDir, apkPath)
+  var runCtx, cancel = scanContext.WithTimeout(ctx, timeout)
+  defer cancel()
+  var cmd = scanExec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved jadx, fixed argv
+  var out, err = cmd.CombinedOutput()
+  var files = collectTextFiles(outDir, ".java", 4000)
+  if (len(files) == 0) {
+    var detail = scanStrings.TrimSpace(string(out))
+    if (len(detail) > 300) {
+      detail = detail[len(detail)-300:]
+    }
+    s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{Name: "jadx", Status: "failed", Detail: `${err:v} ${detail}`})
+    return
+  }
+  var version = scanToolVersion(ctx, append(scanToolArgv(jadx), "--version"))
+  s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{
+      Name: "jadx", Status: "used", Version: version,
+      Detail: `decompiled ${len(files):d} Java files; decompiler output is approximate around obfuscation, reflection and dynamic loading`,
+    })
+  s.scanDecompiled(files, "jadx")
+}
+
+func (s: *PackageScan) runApktool(ctx: scanContext.Context, apktool: string, apkPath: string, outDir: string, timeout: scanTime.Duration) {
+  var argv = append(scanToolArgv(apktool), "d", "-f", "-o", outDir, apkPath)
+  var runCtx, cancel = scanContext.WithTimeout(ctx, timeout)
+  defer cancel()
+  var cmd = scanExec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved apktool, fixed argv
+  var out, err = cmd.CombinedOutput()
+  var _, statErr = scanOs.Stat(scanFilepath.Join(outDir, scanManifestName))
+  if (statErr != null) {
+    var detail = scanStrings.TrimSpace(string(out))
+    if (len(detail) > 300) {
+      detail = detail[len(detail)-300:]
+    }
+    s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{Name: "apktool", Status: "failed", Detail: `${err:v} ${detail}`})
+    return
+  }
+  var version = scanToolVersion(ctx, append(scanToolArgv(apktool), "--version"))
+  s.report.ToolStatuses = append(s.report.ToolStatuses, ScanToolStatus{
+      Name: "apktool", Status: "used", Version: version,
+      Detail: "decoded manifest, resources and smali; a rebuild/resign tamper test needs an explicit emulator/device target and is not run by scan",
+    })
+  var files = collectTextFiles(outDir, ".smali", 4000)
+  files = append(files, collectTextFiles(scanFilepath.Join(outDir, "res"), ".xml", 1000)...)
+  var manifest, errNext4 = scanOs.ReadFile(scanFilepath.Join(outDir, scanManifestName))
+  err = errNext4
+  if (err == null) {
+    // #nosec G304 -- our scratch decode
+    s.scanTextSecrets("apktool AndroidManifest.xml", string(manifest))
+  }
+  s.scanDecompiled(files, "apktool")
+}
+
+func collectTextFiles(root: string, suffix: string, limit: int): []ScanTextBlob {
+  var files: []ScanTextBlob
+  var total: int64
+  _ = scanFilepath.WalkDir(root, func(path: string, entry: scanOs.DirEntry, err: error): error {
+      if (err != null || entry.IsDir() || !scanStrings.HasSuffix(path, suffix) || len(files) >= limit) {
+        return null
+      }
+      var info, infoErr = entry.Info()
+      if (infoErr != null || info.Size() > scanMaxTextBytes || total > 128<<20) {
+        return null
+      }
+      var data, errNext5 = scanOs.ReadFile(path) // #nosec G304 -- deep-scan scratch output
+      err = errNext5
+      if (err != null) {
+        return null
+      }
+      total += info.Size()
+      var rel, _ = scanFilepath.Rel(root, path)
+      files = append(files, ScanTextBlob{location: scanFilepath.ToSlash(rel), text: string(data)})
+      return null
+    })
+  return files
+}
+
+interface DecompiledRule {
+  id: string
+  severity: string
+  title: string
+  attack: string
+  remediation: string
+  pattern: *scanRegexp.Regexp
+}
+
+var decompiledRules = []DecompiledRule{
+  {"deep-webview-bridge-call", scanSeverityHigh, "JavaScript bridge registration in decompiled code",
+    "native methods exposed to page JavaScript are reachable from any XSS in the WebView",
+    "minimize the bridge, check origin per call, never bridge untrusted content",
+    scanRegexp.MustCompile(`addJavascriptInterface\s*\(`)},
+  {"deep-trust-all", scanSeverityHigh, "Trust-all certificate verifier in decompiled code",
+    "accepting every certificate enables man-in-the-middle on all connections",
+    "use platform TLS verification; remove the custom TrustManager",
+    scanRegexp.MustCompile(`checkServerTrusted[^{]*\{\s*\}`)},
+  {"deep-cleartext-url", scanSeverityMedium, "Cleartext URL in decompiled code",
+    "http traffic is readable and modifiable on the network path",
+    "move the endpoint to https",
+    scanRegexp.MustCompile(`"http://[^"]+"`)},
+  {"deep-webview-file-access-on", scanSeverityHigh, "WebView universal file access enabled in decompiled code",
+    "file-origin pages can read any origin, including app-private files reachable by URL",
+    "disable allowUniversalAccessFromFileURLs and allowFileAccessFromFileURLs",
+    scanRegexp.MustCompile(`(allowUniversalAccessFromFileURLs|allowFileAccessFromFileURLs)\s*=\s*true|setAllow(UniversalAccess|FileAccess)FromFileURLs\(true\)`)},
+  {"deep-dynamic-load", scanSeverityMedium, "Dynamic code loading in decompiled code",
+    "code loaded outside the signed package bypasses review and signature guarantees",
+    "ship code in the package or pin hash + signature of loaded code",
+    scanRegexp.MustCompile(`new (DexClassLoader|PathClassLoader|InMemoryDexClassLoader)\s*\(`)},
+  {"deep-sql-concat", scanSeverityMedium, "SQL string concatenation in decompiled code",
+    "concatenated SQL is injection into the app database",
+    "use bound parameters everywhere",
+    scanRegexp.MustCompile(`(rawQuery|execSQL)\s*\([^)]*\+`)},
+  {"deep-exec-concat", scanSeverityMedium, "Shell execution in decompiled code",
+    "command execution with influenced arguments is command injection",
+    "avoid shelling out; fixed argv, no shell, validated arguments",
+    scanRegexp.MustCompile(`(Runtime\.getRuntime\(\)\.exec|new ProcessBuilder)\s*\(`)},
+}
+
+func (s: *PackageScan) scanDecompiled(files: []ScanTextBlob, tool: string) {
+  for (var file of files) {
+    s.scanTextSecrets(tool+" "+file.location, file.text)
+    for (var rule of decompiledRules) {
+      var loc = rule.pattern.FindStringIndex(file.text)
+      if (loc != null && rule.id == "deep-cleartext-url" && (scanStrings.Contains(file.text[loc[0]:loc[1]], "schemas.android.com") || scanStrings.Contains(file.text[loc[0]:loc[1]], "www.w3.org"))) {
+        loc = null
+      }
+      if (loc != null) {
+        var line = 1 + scanStrings.Count(file.text[:loc[0]], "\n")
+        s.add(ScanFinding{
+            ID: rule.id, Severity: rule.severity, Confidence: scanSeverityMedium, Category: "deep",
+            Title:      rule.title,
+            Evidence:   tool + " output matches " + rule.pattern.String(),
+            Location:   `${file.location}:${line:d}`,
+            AttackPath: rule.attack, Remediation: rule.remediation, Owner: scanOwnerProject,
+          })
+      }
+    }
+  }
+}
+
+// finish sorts findings by severity then confidence, builds the
+// summary and the ordered correction plan. Info findings are
+// evidence, not plan steps.
+func (s: *PackageScan) finish() {
+  var severityRank = map[string]int{scanSeverityCritical: 0, scanSeverityHigh: 1, scanSeverityMedium: 2, scanSeverityLow: 3, scanSeverityInfo: 4}
+  var confidenceRank = map[string]int{scanSeverityHigh: 0, scanSeverityMedium: 1, scanSeverityLow: 2}
+  scanSort.SliceStable(s.report.Findings, func(i: int, j: int): bool {
+      var a, b = s.report.Findings[i], s.report.Findings[j]
+      if (severityRank[a.Severity] != severityRank[b.Severity]) {
+        return severityRank[a.Severity] < severityRank[b.Severity]
+      }
+      if (confidenceRank[a.Confidence] != confidenceRank[b.Confidence]) {
+        return confidenceRank[a.Confidence] < confidenceRank[b.Confidence]
+      }
+      return a.ID < b.ID
+    })
+  for (var finding of s.report.Findings) {
+    s.report.Summary[finding.Severity] += 1
+    if (finding.Severity == scanSeverityInfo) {
+      continue
+    }
+    s.report.Plan = append(s.report.Plan, ScanPlanStep{
+        Order:     len(s.report.Plan) + 1,
+        FindingID: finding.ID,
+        Action:    finding.Remediation,
+        Owner:     finding.Owner,
+        Verify:    "rebuild the package and rescan; finding " + finding.ID + " must be gone or explicitly accepted by the owner",
+      })
+  }
+  if (s.report.Findings == null) {
+    s.report.Findings = []ScanFinding{}
+  }
+  if (s.report.Plan == null) {
+    s.report.Plan = []ScanPlanStep{}
+  }
+}
+
+export { ScanFinding, ScanToolStatus, ScanPlanStep, ScanReport, ScanOptions, ScanPackage }
