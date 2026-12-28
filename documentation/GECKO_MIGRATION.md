@@ -1919,3 +1919,37 @@ download until that check is fixed on both lines.
 Windows/macOS beta artifacts remain cross-built only, and
 the deep-scan tools are proven on linux/amd64 only (apktool's
 embedded native `aapt2` may not run on Termux/arm64).
+
+## Termux validation findings fixed (2026-12-28)
+
+The real-device validation of v2.0.0-beta.3 with opencode over
+MCP found five defects, fixed on both lines in this slice.
+`list_previews` promised `faithful` for Compose and WebApp
+regardless of the environment while generation delivered a
+wireframe or an error on Termux: listing and generation now
+share one plan that probes Chromium (`PATH`/`TAMK_CHROME`) and
+the Android CLI (`PATH`/`TAMK_ANDROID_CLI`) and reports the
+fidelity, engine and setup warning generation will actually
+deliver here. An internal WebApp without a browser falls back
+to a labeled approximate wireframe drawn statically from the
+local HTML (no JavaScript, nothing fetched); an external
+WebApp without a browser lists `unavailable` and refuses
+instead of inventing a picture. The wireframe footer label
+was clipped at the bottom edge (descenders cut, and too wide
+at narrow sizes); it now fits every supported size, proven by
+pixel bounds in tests. `documentation/MCP.md` documents the
+opencode registration proven on the device. And
+`tamk update` is channel-aware on both lines: the beta
+installable check no longer rejects a prerelease target for a
+prerelease build, the official line gained the same channel
+selection plus full semver prerelease ordering, and the
+matrix (stable->stable, stable->prerelease refused,
+beta->beta, beta->stable, same version, downgrade, draft) is
+pinned in tests on both lines. A proof binary stamped
+v2.0.0-beta.2 with the fix updated itself to the real
+published v2.0.0-beta.3 artifact (checksum verified, atomic
+swap, 21s); a stable-stamped proof binary was offered
+nothing. The fix takes effect for users from the next
+publication of each line; already-published binaries need one
+last manual download. No new release was published in this
+slice. Beta suite: 635/635.

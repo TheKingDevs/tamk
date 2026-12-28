@@ -8,6 +8,7 @@ import previewScanTestRuntime from "runtime"
 import previewScanTestFilepath from "path/filepath"
 import previewScanTestStrings from "strings"
 import previewScanTestConfig from "tamk/config"
+import previewScanTestEntity from "tamk/entity"
 import previewScanTestTools from "tamk/tools"
 
 func writePreviewProject(t: *TestT, config: string, files: map[string]string): string {
@@ -94,6 +95,10 @@ import androidx.compose.ui.tooling.preview.Preview
 @Composable fun HomeScreenPreview() { HomeScreen() }
 `,
     })
+  // Listing must report the fidelity generation delivers in
+  // this environment: without the Android CLI that is the
+  // approximate wireframe, never a faithful promise.
+  t.Setenv("TAMK_ANDROID_CLI", previewScanTestFilepath.Join(dir, "missing-android-cli"))
   var catalog, err = ListPreviews(dir)
   if (err != null) {
     t.Fatal(err)
@@ -101,14 +106,16 @@ import androidx.compose.ui.tooling.preview.Preview
   if (len(catalog.Entries) != 1 || catalog.Entries[0].Name != "HomeScreenPreview" || catalog.Entries[0].Kind != "compose-preview") {
     t.Fatalf("catalog = %+v", catalog)
   }
-  t.Setenv("TAMK_ANDROID_CLI", previewScanTestFilepath.Join(dir, "missing-android-cli"))
+  if (catalog.Entries[0].Fidelity != PreviewApproximate || catalog.Entries[0].Engine != "tamk-wireframe" || !previewScanTestStrings.Contains(catalog.Entries[0].Warning, "Android CLI")) {
+    t.Fatalf("catalog must promise only what generation delivers here: %+v", catalog.Entries[0])
+  }
   var result, errNext6 = RenderPreview(previewScanTestContext.Background(), PreviewOptions{ProjectPath: dir})
   err = errNext6
   if (err != null) {
     t.Fatal(err)
   }
-  if (result.Fidelity != PreviewApproximate) {
-    t.Fatalf("without the Android CLI, fidelity must be approximate: %+v", result)
+  if (result.Fidelity != PreviewApproximate || len(result.Warnings) == 0 || !previewScanTestStrings.Contains(result.Warnings[0], "Android CLI")) {
+    t.Fatalf("without the Android CLI, fidelity must be approximate with the setup step: %+v", result)
   }
   var _, errNext7 = RenderPreview(previewScanTestContext.Background(), PreviewOptions{ProjectPath: dir, Faithful: true})
   err = errNext7
@@ -137,6 +144,10 @@ func TestPreviewAndroidCLIFakeEngine() {
     t.Fatal(err)
   }
   t.Setenv("TAMK_ANDROID_CLI", fake)
+  var catalog, catalogErr = ListPreviews(dir)
+  if (catalogErr != null || len(catalog.Entries) != 1 || catalog.Entries[0].Fidelity != PreviewFaithful || catalog.Entries[0].Engine != "android-cli-preview") {
+    t.Fatalf("with the engine present the catalog must say faithful: %v %+v", catalogErr, catalog)
+  }
   var result, errNext8 = RenderPreview(previewScanTestContext.Background(), PreviewOptions{ProjectPath: dir, Faithful: true})
   err = errNext8
   if (err != null) {
@@ -150,7 +161,15 @@ func TestPreviewAndroidCLIFakeEngine() {
 func TestPreviewWebExternalNeedsOptIn() {
   var t = newTestT()
   defer t.finish()
+  if (previewScanTestRuntime.GOOS == "windows") {
+    t.Skip("fake browser is a POSIX shell script")
+  }
   var dir = writePreviewProject(t, `{"type":"webapp","name":"WebLab","version":"1.0.0","company":"Developer","package":"com.developer.weblab","web_mode":"external","web_url":"https://example.com/","min_sdk":24,"target_sdk":36}`, null)
+  t.Setenv("TAMK_CHROME", writeFakeChrome(t, dir))
+  var catalog, catalogErr = ListPreviews(dir)
+  if (catalogErr != null || len(catalog.Entries) != 1 || catalog.Entries[0].Fidelity != PreviewFaithful || !previewScanTestStrings.Contains(catalog.Entries[0].Warning, "allow_network")) {
+    t.Fatalf("external catalog must say faithful plus the opt-in: %v %+v", catalogErr, catalog)
+  }
   var _, err = RenderPreview(previewScanTestContext.Background(), PreviewOptions{ProjectPath: dir})
   if (err == null || !previewScanTestStrings.Contains(err.Error(), "allow-network")) {
     t.Fatalf("external preview without opt-in must refuse, got %v", err)
@@ -177,6 +196,145 @@ func TestPreviewConsole() {
   }
   if (result.Fidelity != PreviewApproximate || result.Size == 0) {
     t.Fatalf("result = %+v", result)
+  }
+}
+
+// writeFakeChrome installs a boundary fake: it writes a PNG to
+// the --screenshot path without fetching anything.
+func writeFakeChrome(t: *TestT, dir: string): string {
+  t.Helper()
+  var script = "#!/bin/sh\nfor arg in \"$@\"; do case \"$arg\" in --screenshot=*) printf '\\211PNG\\r\\n\\032\\n' > \"${arg#--screenshot=}\";; esac; done\n"
+  var fake = previewScanTestFilepath.Join(dir, "chrome")
+  var err = previewScanTestOs.WriteFile(fake, []byte(script), 0o700)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  return fake
+}
+
+func TestPreviewWebInternalFallbackWithoutBrowser() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writePreviewProject(t, `{"type":"webapp","name":"WebLab","version":"1.0.0","company":"Developer","package":"com.developer.weblab","web_mode":"internal","min_sdk":24,"target_sdk":36}`, map[string]string{
+      "src/main/assets/index.html": `<!doctype html><html><head><title>WebLab</title><script>alert(1)</script></head>
+<body><h1>Playground</h1><p>Test the bridge</p><button>Share</button>
+<input placeholder="Message"><img alt="Logo"></body></html>`,
+    })
+  t.Setenv("TAMK_CHROME", previewScanTestFilepath.Join(dir, "missing-chrome"))
+  var catalog, err = ListPreviews(dir)
+  if (err != null || len(catalog.Entries) != 1) {
+    t.Fatalf("catalog: %v %+v", err, catalog)
+  }
+  var entry = catalog.Entries[0]
+  if (entry.Fidelity != PreviewApproximate || entry.Engine != "tamk-wireframe" || !previewScanTestStrings.Contains(entry.Warning, "TAMK_CHROME")) {
+    t.Fatalf("catalog must promise the wireframe generation delivers here: %+v", entry)
+  }
+  var result, errNext = RenderPreview(previewScanTestContext.Background(), PreviewOptions{ProjectPath: dir})
+  err = errNext
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (result.Fidelity != PreviewApproximate || result.Engine != "tamk-wireframe" || len(result.Warnings) == 0 || !previewScanTestStrings.Contains(result.Warnings[0], "Chromium")) {
+    t.Fatalf("fallback must be a labeled wireframe naming the setup: %+v", result)
+  }
+  var data, readErr = previewScanTestOs.ReadFile(result.Path)
+  if (readErr != null || !isPNG(data)) {
+    t.Fatalf("fallback png invalid: %v", readErr)
+  }
+  var _, faithfulErr = RenderPreview(previewScanTestContext.Background(), PreviewOptions{ProjectPath: dir, Faithful: true})
+  if (faithfulErr == null || !previewScanTestStrings.Contains(faithfulErr.Error(), "Chromium")) {
+    t.Fatalf("faithful without a browser must name the setup, got %v", faithfulErr)
+  }
+}
+
+func TestPreviewWebInternalFaithfulWithBrowser() {
+  var t = newTestT()
+  defer t.finish()
+  if (previewScanTestRuntime.GOOS == "windows") {
+    t.Skip("fake browser is a POSIX shell script")
+  }
+  var dir = writePreviewProject(t, `{"type":"webapp","name":"WebLab","version":"1.0.0","company":"Developer","package":"com.developer.weblab","web_mode":"internal","min_sdk":24,"target_sdk":36}`, map[string]string{
+      "src/main/assets/index.html": `<!doctype html><html><body><h1>Playground</h1></body></html>`,
+    })
+  t.Setenv("TAMK_CHROME", writeFakeChrome(t, dir))
+  var catalog, err = ListPreviews(dir)
+  if (err != null || len(catalog.Entries) != 1 || catalog.Entries[0].Fidelity != PreviewFaithful || catalog.Entries[0].Engine != "chromium-headless") {
+    t.Fatalf("with a browser the catalog must say faithful: %v %+v", err, catalog)
+  }
+  var result, errNext = RenderPreview(previewScanTestContext.Background(), PreviewOptions{ProjectPath: dir, Faithful: true})
+  err = errNext
+  if (err != null || result.Fidelity != PreviewFaithful || result.Engine != "chromium-headless") {
+    t.Fatalf("result: %v %+v", err, result)
+  }
+}
+
+func TestPreviewWebExternalUnavailableWithoutBrowser() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = writePreviewProject(t, `{"type":"webapp","name":"WebLab","version":"1.0.0","company":"Developer","package":"com.developer.weblab","web_mode":"external","web_url":"https://example.com/","min_sdk":24,"target_sdk":36}`, null)
+  t.Setenv("TAMK_CHROME", previewScanTestFilepath.Join(dir, "missing-chrome"))
+  var catalog, err = ListPreviews(dir)
+  if (err != null || len(catalog.Entries) != 1) {
+    t.Fatalf("catalog: %v %+v", err, catalog)
+  }
+  var entry = catalog.Entries[0]
+  if (entry.Fidelity != PreviewUnavailable || entry.Engine != "none" || !previewScanTestStrings.Contains(entry.Warning, "TAMK_CHROME")) {
+    t.Fatalf("external without a browser must list unavailable: %+v", entry)
+  }
+  // No invented picture of a site tamk has not seen, with or
+  // without the network opt-in.
+  for (var opts of []PreviewOptions{
+    PreviewOptions{ProjectPath: dir},
+    PreviewOptions{ProjectPath: dir, AllowNetwork: true},
+    PreviewOptions{ProjectPath: dir, Faithful: true, AllowNetwork: true},
+  }) {
+    var _, renderErr = RenderPreview(previewScanTestContext.Background(), opts)
+    if (renderErr == null || !previewScanTestStrings.Contains(renderErr.Error(), "Chromium")) {
+      t.Fatalf("opts %+v must refuse naming the browser setup, got %v", opts, renderErr)
+    }
+  }
+}
+
+func TestWireframeFooterFitsEverySize() {
+  var t = newTestT()
+  defer t.finish()
+  var root = &WireNode{Kind: "screen", Text: "notify", Children: []*WireNode{
+      &WireNode{Kind: "Text", Text: "Hello preview"},
+      &WireNode{Kind: "Button", Text: "Send"},
+    }}
+  for (var size of [][]int{[]int{412, 915}, []int{360, 640}, []int{240, 320}, []int{1600, 3200}}) {
+    var width = size[0]
+    var height = size[1]
+    var lines, footerHeight = wireframeFooter(width)
+    for (var line of lines) {
+      if (textWidth(line, 12)+32 > width) {
+        t.Fatalf("%dx%d footer line %q is %dpx wide", width, height, line, textWidth(line, 12))
+      }
+    }
+    var img = drawWireframe(PreviewOptions{Width: width, Height: height, Theme: "light"}, &previewScanTestEntity.Project{Name: "notify"}, PreviewEntry{Name: "activity_main", Kind: "layout"}, root)
+    // The muted footer text must sit inside the footer band
+    // with margin below the descenders, never on the edge.
+    var minY = height
+    var maxY = -1
+    for (var y = height - footerHeight; y < height; y++) {
+      for (var x = 0; x < width; x++) {
+        var r, g, b, _ = img.At(x, y).RGBA()
+        if (r>>8 == 107 && g>>8 == 114 && b>>8 == 128) {
+          if (y < minY) {
+            minY = y
+          }
+          if (y > maxY) {
+            maxY = y
+          }
+        }
+      }
+    }
+    if (maxY < 0) {
+      t.Fatalf("%dx%d footer text missing", width, height)
+    }
+    if (minY < height-footerHeight+4 || maxY > height-5) {
+      t.Fatalf("%dx%d footer text rows %d..%d escape the band %d..%d", width, height, minY, maxY, height-footerHeight, height)
+    }
   }
 }
 

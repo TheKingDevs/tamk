@@ -42,25 +42,31 @@ func (uc: *UpdateUseCase) Check(ctx: updateContext.Context): (*updateEntity.Upda
   }
   if (info != null && !isInstallableUpdate(info)) {
     // Never offer a downgrade, the same version, or a
-    // prerelease, whatever the source said: a stale cache
-    // entry must not resurrect one the release list would
-    // have filtered out.
+    // prerelease to a stable build, whatever the source
+    // said: a stale cache entry must not resurrect one the
+    // release list would have filtered out.
     updateLogger.Debug(`Ignoring non-installable update ${info.CurrentVersion} -> ${info.LatestVersion}`)
     return null, null
   }
   return info, null
 }
 
-// isInstallableUpdate reports whether info is a strictly newer,
-// stable release than the running version.
+// isInstallableUpdate reports whether info is a strictly newer
+// release than the running version on the same channel: a
+// prerelease build updates to the next prerelease (or to the
+// stable release after it), while a stable build is never
+// pushed onto a prerelease.
 func isInstallableUpdate(info: *updateEntity.UpdateInfo): bool {
   var latest, err = updateValueobject.ParseVersion(updateStrings.TrimPrefix(info.LatestVersion, "v"))
-  if (err != null || latest.Prerelease != "") {
+  if (err != null) {
     return false
   }
   var current, errNext1 = updateValueobject.ParseVersion(updateStrings.TrimPrefix(info.CurrentVersion, "v"))
   err = errNext1
   if (err != null) {
+    return false
+  }
+  if (latest.Prerelease != "" && current.Prerelease == "") {
     return false
   }
   return latest.GreaterThan(current)

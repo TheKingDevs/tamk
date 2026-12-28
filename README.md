@@ -87,10 +87,11 @@
 >   WebApp ficaram fora; o build real do projeto Gradle exportado
 >   e macOS/Docker ainda não têm prova em sistema real.
 > - **`tamk update`** enxerga prereleases só em build prerelease e
->   nunca oferece downgrade nem reinstalação; entre
->   prereleases o auto-update ainda recusa a versão nova
->   (provado beta.2 → beta.3), então atualizar é baixar o
->   artefato novo manualmente por enquanto. A beta.3 foi buildada com a toolchain Gecko
+>   nunca oferece downgrade nem reinstalação; o auto-update
+>   entre prereleases foi corrigido no código (provado o
+>   defeito beta.2 → beta.3) e passa a valer a partir da
+>   próxima publicação — binário já publicado ainda precisa
+>   de um último download manual. A beta.3 foi buildada com a toolchain Gecko
 >   master `e4c53d66e` de árvore limpa, sem strip, para panic
 >   manter nomes de símbolo.
 >

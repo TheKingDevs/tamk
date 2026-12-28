@@ -934,14 +934,20 @@ func newPreviewCmd(): *commandsCobra.Command {
     Long: `Render one screen of the project to a PNG, without installing
 or running the app, so an agent or a human can see it first.
 
-Fidelity is honest per type: an internal WebApp is a real
-headless-Chromium screenshot of the local assets (network off
-unless --allow-network); a Compose @Preview renders faithfully
-when the Android CLI preview engine is installed; XML layouts,
-Compose screens without that engine and console apps render a
-labeled approximate wireframe drawn from the source — the result
-and the PNG itself say so. --faithful refuses the wireframe and
-names the setup step instead. --list shows the screens available.
+Fidelity is honest per type and per environment: an internal
+WebApp is a real headless-Chromium screenshot of the local
+assets when a browser is installed (network off unless
+--allow-network), otherwise a labeled approximate wireframe
+drawn from the local HTML; an external WebApp needs the browser
+and --allow-network and is never invented without them; a
+Compose @Preview renders faithfully when the Android CLI
+preview engine is installed; XML layouts, Compose screens
+without that engine and console apps render a labeled
+approximate wireframe drawn from the source — the result and
+the PNG itself say so. --faithful refuses the wireframe and
+names the setup step instead. --list shows the screens
+available with the engine and fidelity generation would
+deliver in this environment right now.
 
 Results are cached by source hash under .tamk/preview-cache.`,
     Args: noArgs(""),
@@ -959,7 +965,10 @@ Results are cached by source hash under .tamk/preview-cache.`,
           return printJSON(cmd, catalog)
         }
         for (entry of catalog.Entries) {
-          printHuman(cmd.OutOrStdout(), `${entry.Name} (${entry.Kind}, ${entry.Fidelity}) ${entry.Source}`)
+          printHuman(cmd.OutOrStdout(), `${entry.Name} (${entry.Kind}, ${entry.Fidelity} via ${entry.Engine}) ${entry.Source}`)
+          if (entry.Warning != "") {
+            printHuman(cmd.OutOrStdout(), `  warning: ${entry.Warning}`)
+          }
         }
         return null
       }

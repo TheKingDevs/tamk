@@ -107,10 +107,15 @@ the binary says `(experimental)`.
 - **Windows and macOS binaries are cross-built, not yet run
   on real Windows/macOS systems.** Linux and Android/Termux
   are proven on real systems.
-- **Faithful Compose preview needs the Android CLI preview
-  engine** (and its Gradle workspace) installed; without it
-  the preview is the labeled approximate wireframe. XML and
-  console previews are approximate by design.
+- **Faithful preview needs its engine installed**: Compose
+  needs the Android CLI preview engine (and its Gradle
+  workspace), WebApps need a headless Chromium. Without them
+  the preview is the labeled approximate wireframe (internal
+  WebApp drawn statically from the local HTML; external
+  WebApp without a browser is `unavailable`, never invented),
+  and `list_previews` reports that degraded fidelity up front
+  with the setup step. XML and console previews are
+  approximate by design.
 - **Deep scan tools are proven on linux/amd64.** apktool
   embeds a native `aapt2` for resource decoding that may not
   run on Termux/arm64; manifest and smali decoding should
@@ -121,12 +126,15 @@ the binary says `(experimental)`.
   camera/files/biometrics are not included. A real Gradle
   build of an exported project, macOS and Docker still lack
   proof on real systems.
-- **`tamk update` does not self-update between prereleases
-  yet**: proven on the published artifacts, a v2.0.0-beta.2
-  binary sees v2.0.0-beta.3 in the release list but refuses
-  it as non-installable, so updating means downloading the
-  new artifact manually for now. It never offers a downgrade
-  or reinstall.
+- **`tamk update` between prereleases is fixed in source, not
+  yet in a published binary**: a v2.0.0-beta.2 binary sees
+  v2.0.0-beta.3 in the release list but refuses it as
+  non-installable. The channel-aware check (prerelease builds
+  update to the next prerelease or the stable after it; stable
+  builds are never pushed onto a prerelease; drafts,
+  same-version and downgrades never offered) lands with the
+  next publication, so already-published binaries need one
+  last manual download.
 - **Toolchain cache invalidation** is a named residue: a
   stale Gecko build cache once produced a spurious
   undefined-method error while building Gecko itself, cured
