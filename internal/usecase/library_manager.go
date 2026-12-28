@@ -166,49 +166,80 @@ func paintLib(code, text string) string {
 	return code + text + logger.AnsiReset
 }
 
-func (m *LibraryManager) ListLibraries() error {
+// LibraryCatalogEntry is one catalog library with its install
+// state on this machine: the structured form behind both the
+// human `tamk libs list` rendering and the MCP list_libraries
+// tool, so the two surfaces cannot drift.
+type LibraryCatalogEntry struct {
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Group       string `json:"group"`
+	Artifact    string `json:"artifact"`
+	Version     string `json:"version"`
+	Category    string `json:"category"`
+	Description string `json:"description"`
+	Installed   bool   `json:"installed"`
+}
+
+// Catalog returns every library in the registry, sorted by
+// category then key, with real install state. Read-only.
+func (m *LibraryManager) Catalog() ([]LibraryCatalogEntry, error) {
 	if err := m.loadRegistry(); err != nil {
+		return nil, err
+	}
+	entries := make([]LibraryCatalogEntry, 0, len(m.registry.Libraries))
+	for key, lib := range m.registry.Libraries {
+		category := m.registry.Categories[lib.Category]
+		if category == "" {
+			category = lib.Category
+		}
+		entries = append(entries, LibraryCatalogEntry{
+			Key:         key,
+			Name:        lib.Name,
+			Group:       lib.Group,
+			Artifact:    lib.Artifact,
+			Version:     lib.Version,
+			Category:    category,
+			Description: lib.Description,
+			Installed:   m.isInstalled(lib.Artifact),
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Category != entries[j].Category {
+			return entries[i].Category < entries[j].Category
+		}
+		return entries[i].Key < entries[j].Key
+	})
+	return entries, nil
+}
+
+func (m *LibraryManager) ListLibraries() error {
+	catalog, err := m.Catalog()
+	if err != nil {
 		return err
 	}
-
-	type entry struct {
-		key string
-		lib *LibraryInfo
-	}
-	categories := make(map[string][]entry)
-	for key, lib := range m.registry.Libraries {
-		categories[lib.Category] = append(categories[lib.Category], entry{key: key, lib: lib})
-	}
-	for cat := range categories {
-		sort.Slice(categories[cat], func(i, j int) bool { return categories[cat][i].key < categories[cat][j].key })
-	}
-
-	sortedCats := make([]string, 0, len(categories))
-	for cat := range categories {
-		sortedCats = append(sortedCats, cat)
-	}
-	sort.Strings(sortedCats)
 
 	fmt.Println()
 	fmt.Println("  Available libraries:")
 	fmt.Println()
 
-	for _, cat := range sortedCats {
-		catName := m.registry.Categories[cat]
-		if catName == "" {
-			catName = cat
-		}
-		fmt.Printf("  %s\n", paintLib(logger.AnsiYellow+logger.AnsiBold, catName))
-		for _, e := range categories[cat] {
-			lib := e.lib
-			installed := m.isInstalled(lib.Artifact)
-			status := paintLib(logger.AnsiGray, "[not installed]")
-			if installed {
-				status = paintLib(logger.AnsiGreen, "[installed]")
+	category := ""
+	for _, entry := range catalog {
+		if entry.Category != category {
+			if category != "" {
+				fmt.Println()
 			}
-			fmt.Printf("    %s %s %s\n", paintLib(logger.AnsiCyan, fmt.Sprintf("%-30s", e.key)), lib.Version, status)
-			fmt.Printf("      %s\n", lib.Description)
+			category = entry.Category
+			fmt.Printf("  %s\n", paintLib(logger.AnsiYellow+logger.AnsiBold, category))
 		}
+		status := paintLib(logger.AnsiGray, "[not installed]")
+		if entry.Installed {
+			status = paintLib(logger.AnsiGreen, "[installed]")
+		}
+		fmt.Printf("    %s %s %s\n", paintLib(logger.AnsiCyan, fmt.Sprintf("%-30s", entry.Key)), entry.Version, status)
+		fmt.Printf("      %s\n", entry.Description)
+	}
+	if len(catalog) > 0 {
 		fmt.Println()
 	}
 

@@ -8,6 +8,24 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **MCP server for AI clients**: `tamk mcp [--workspace <dir>]`
+  serves the Model Context Protocol on stdio (revision
+  2026-07-28 stateless with `server/discover`, plus the legacy
+  `initialize` handshake back to 2024-11-05) with 18 typed tools
+  over the same use cases as the CLI: `list_templates`,
+  `list_apps`, `create_app`, `build_app`, `analyze_app`,
+  `lint_app`, `test_app`, `doctor`, `list_devices`,
+  `adb_connect`, `install_app`, `launch_app`, `get_logs`,
+  `export_gradle`, `import_gradle`, `lock_project`,
+  `check_lock` and `list_libraries`. Tools are confined to the
+  workspace root after symlink resolution, the keystore password
+  comes only from `TAMK_KEYSTORE_PASSWORD` in the server
+  environment (never a tool argument), pairing codes are not
+  accepted, and stdout carries JSON-RPC only. No HTTP transport,
+  no shell tool, no silent downloads. See documentation/MCP.md.
+
+### Added
+
 - **Doctor, profiles, lockfile, quality commands, Gradle bridge,
   launch, generated CI, OTA and community templates**:
   `tamk doctor [--json]` measures the machine (tools, versions,
