@@ -438,13 +438,13 @@ func (svc: *Services) buildApp(ctx: toolsContext.Context, args: map[string]any):
     targets = append(targets, toolsEntity.BuildTarget(name))
   }
   var debug = argBool(args, "debug")
-  var preflightErr = svc.build.PreflightBuildToolsFor(ctx, debug, targets)
-  if (preflightErr != null) {
-    return null, error(`${preflightErr}. MCP never downloads tools silently; run 'tamk setup' once, then retry`)
-  }
   var password = keystorePasswordFromEnv()
   if (password == "") {
     return null, error("keystore password required: set TAMK_KEYSTORE_PASSWORD in the MCP server environment (never as a tool argument), then retry")
+  }
+  var preflightErr = svc.build.PreflightBuildToolsFor(ctx, debug, targets)
+  if (preflightErr != null) {
+    return null, error(`${preflightErr}. MCP never downloads tools silently; run 'tamk setup' once, then retry`)
   }
   var started = toolsTime.Now()
   var result, buildErr = svc.build.FullBuild(ctx, toolsUsecase.BuildInput{
