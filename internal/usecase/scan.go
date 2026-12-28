@@ -1125,7 +1125,7 @@ func collectTextFiles(root, suffix string, limit int) []scanTextBlob {
 		if err != nil || info.Size() > scanMaxTextBytes || total > 128<<20 {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- deep-scan scratch output
+		data, err := os.ReadFile(path) // #nosec G304 G122 -- deep-scan scratch output in our isolated directory
 		if err != nil {
 			return nil
 		}

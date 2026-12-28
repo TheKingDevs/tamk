@@ -163,7 +163,7 @@ func discoverComposePreviews(projectPath string) []PreviewEntry {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".kt") {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- project sources the owner pointed preview at
+		data, err := os.ReadFile(path) // #nosec G304 G122 -- project sources the owner pointed preview at; walk stays in that tree the owner pointed preview at
 		if err != nil {
 			return nil
 		}
@@ -367,7 +367,7 @@ func hashPreviewSources(h hash.Hash, projectPath string, project *entity.Project
 		}
 		rel, _ := filepath.Rel(projectPath, file)
 		fmt.Fprintf(h, "%s\n", filepath.ToSlash(rel))
-		f, err := os.Open(file) // #nosec G304 -- project sources
+		f, err := os.Open(file) // #nosec G304 G122 -- project sources the owner pointed preview at; walk stays in that tree
 		if err != nil {
 			continue
 		}
@@ -739,7 +739,7 @@ func composeWireNode(projectPath string, project *entity.Project, entry PreviewE
 		if err != nil || e.IsDir() || !strings.HasSuffix(path, ".kt") {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- project sources
+		data, err := os.ReadFile(path) // #nosec G304 G122 -- project sources the owner pointed preview at; walk stays in that tree
 		if err != nil {
 			return nil
 		}
@@ -764,7 +764,7 @@ func consoleWireNode(projectPath string, project *entity.Project) *wireNode {
 		if err != nil || e.IsDir() || !strings.HasSuffix(path, ".kt") {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- project sources
+		data, err := os.ReadFile(path) // #nosec G304 G122 -- project sources the owner pointed preview at; walk stays in that tree
 		if err != nil {
 			return nil
 		}

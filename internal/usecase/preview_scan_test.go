@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -101,6 +102,9 @@ import androidx.compose.ui.tooling.preview.Preview
 }
 
 func TestPreviewAndroidCLIFakeEngine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake engine is a POSIX shell script")
+	}
 	dir := writePreviewProject(t, `{"type":"ui_apk","name":"Counter","version":"1.0.0","company":"Developer","package":"com.developer.counter","ui_framework":"compose","min_sdk":24,"target_sdk":36}`, map[string]string{
 		"src/main/kotlin/com/developer/counter/MainActivity.kt": "package com.developer.counter\n@Preview\n@Composable fun HomeScreenPreview() {}\n",
 	})
@@ -230,6 +234,9 @@ func TestScanDeepToolsAbsentReported(t *testing.T) {
 }
 
 func TestScanDeepFakeTools(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake tools are POSIX shell scripts")
+	}
 	path := writeScanAPK(t, map[string]string{"classes.dex": "dex\n035\x00 hello world strings here"})
 	dir := t.TempDir()
 	jadx := filepath.Join(dir, "jadx")
