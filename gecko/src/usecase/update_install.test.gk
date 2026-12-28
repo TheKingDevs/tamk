@@ -181,28 +181,27 @@ class StubCheckRepo extends UpdateContract {
   }
 }
 
-// Check never surfaces a downgrade, the same version, or a
-// prerelease, even when the source (a stale cache) offers one.
-func TestUpdateCheckFiltersDowngradeAndPrerelease() {
+// Check applies the channel matrix even when the source (a
+// stale cache) offers something the release list would have
+// filtered out: stable never moves to a prerelease, beta moves
+// to the next beta or the stable after it, and a downgrade or
+// the same version never surfaces.
+func TestUpdateCheckChannelMatrix() {
   var t = newTestT()
   defer t.finish()
-  var cfg = updateInstallTestConfig.New()
-  for (var latest of []string{"0.9.0", cfg.Version, "9.9.9-beta.1", "not-a-version"}) {
+  var currents = []string{"1.8.0", "1.9.0", "2.0.0-beta.2", "2.0.0-beta.3", "2.0.0-beta.3", "2.0.0-beta.3", "1.9.0", "1.9.0"}
+  var latests = []string{"1.9.0", "2.0.0-beta.3", "2.0.0-beta.3", "2.0.0", "2.0.0-beta.3", "2.0.0-beta.2", "1.8.0", "not-a-version"}
+  var wants = []bool{true, false, true, true, false, false, false, false}
+  var cases = []int{0, 1, 2, 3, 4, 5, 6, 7}
+  for (var i of cases) {
+    var cfg = updateInstallTestConfig.New()
+    cfg.Version = currents[i]
     var uc = NewUpdateUseCase(cfg, new StubCheckRepo(&updateInstallTestEntity.UpdateInfo{
-          CurrentVersion: cfg.Version, LatestVersion: latest, Level: updateInstallTestEntity.UpdateLevelPatch,
+          CurrentVersion: currents[i], LatestVersion: latests[i], Level: updateInstallTestEntity.UpdateLevelPatch,
         }))
     var info, err = uc.Check(updateInstallTestContext.Background())
-    if (err != null || info != null) {
-      t.Errorf("Check with latest %q = %v, %v; want no update", latest, info, err)
-    }
-  }
-  var uc = NewUpdateUseCase(cfg, new StubCheckRepo(&updateInstallTestEntity.UpdateInfo{
-        CurrentVersion: cfg.Version, LatestVersion: "9.9.9", Level: updateInstallTestEntity.UpdateLevelPatch,
-      }))
-  {
-    var info, err = uc.Check(updateInstallTestContext.Background())
-    if (err != null || info == null) {
-      t.Errorf("Check with newer stable = %v, %v; want the update", info, err)
+    if (err != null || (info != null) != wants[i]) {
+      t.Errorf("Check %s -> %s = %v, %v; want offered=%v", currents[i], latests[i], info, err, wants[i])
     }
   }
 }

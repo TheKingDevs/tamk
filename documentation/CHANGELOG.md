@@ -6,6 +6,33 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Fixed
+
+- **Preview fidelity tells the truth about this environment, and
+  update respects its channel** (official and experimental Gecko
+  lines): `list_previews`/`tamk preview --list` now probe for a
+  headless Chromium (`PATH`/`TAMK_CHROME`) and the Android CLI
+  (`PATH`/`TAMK_ANDROID_CLI`) and report the fidelity and engine
+  generation would actually deliver here, with a warning naming
+  the setup step when degraded — listing and generation share one
+  plan, so a Termux without those engines no longer hears
+  `faithful` and receives a wireframe or an error. An internal
+  WebApp without a browser falls back to a labeled approximate
+  wireframe drawn statically from the local HTML (no JavaScript,
+  nothing fetched); an external WebApp without a browser is
+  `unavailable` instead of an invented picture. The wireframe
+  footer label now fits every supported size, descenders
+  included. `documentation/MCP.md` documents the opencode setup
+  proven on a real Termux device. `tamk update` is channel-aware:
+  a prerelease build updates to the next prerelease or the stable
+  after it, a stable build is never pushed onto a prerelease,
+  drafts/same-version/downgrades are never offered, and version
+  ordering is full semver including prereleases — effective from
+  the next publication of each line, so already-published
+  binaries that refused prerelease targets need one last manual
+  download.
+
+
 ### Changed
 
 - **Experimental Gecko beta v2.0.0-beta.3 prerelease**: MCP

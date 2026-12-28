@@ -53,6 +53,44 @@ Shared storage (`/sdcard`) works as a workspace but degrades
 chmod/exec/rename, the same limitation projects there already
 have.
 
+### opencode
+
+With [opencode](https://opencode.ai) (proven on a real Termux
+device), register the server from the folder that should hold
+the configuration — a project folder keeps it scoped to that
+project instead of your global opencode config:
+
+```sh
+opencode mcp add tamk \
+  --env TAMK_HOME=/path/to/tamk-home \
+  --env TAMK_KEYSTORE_PASSWORD=your-keystore-password \
+  -- /path/to/tamk mcp --workspace /path/to/projects
+opencode mcp list
+```
+
+`opencode mcp list` must show `tamk` connected before you ask
+the agent to use it. The command writes this equivalent
+`opencode.json` in that folder, which you may also write by
+hand:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "tamk": {
+        "type": "local",
+        "command": ["/path/to/tamk", "mcp", "--workspace", "/path/to/projects"],
+        "environment": { "TAMK_KEYSTORE_PASSWORD": "your-keystore-password" }
+      }
+    }
+  }
+}
+``` `TAMK_HOME` is only needed when tamk keeps
+its tools somewhere non-default (for example a test install
+beside the official one); drop that `--env` otherwise. The
+password stays in the host configuration, never in a tool
+argument.
+
 ## Protocol
 
 - Revision **2026-07-28** (stateless): every request carries
@@ -90,7 +128,7 @@ resolution). Results report paths relative to the root.
 | `create_app` | write | Create a project by template or type; refuses to overwrite |
 | `build_app` | write | Signed APK/AAB, hardened by default; returns paths, sizes, SHA-256, duration |
 | `analyze_app` | read | Inspect an APK/AAB: package, permissions, components, sizes, signature |
-| `list_previews` | read | Screens `preview_app` can render, with honest fidelity per screen |
+| `list_previews` | read | Screens `preview_app` can render, with the fidelity and engine generation would deliver in this environment right now, plus the setup step when degraded |
 | `preview_app` | write | Render a screen to PNG and return it as image content, without installing the app |
 | `scan_app` | read | Security audit of an APK/AAB with findings and an ordered correction plan; `deep` adds jadx/apktool |
 | `lint_app` | read | Tamk's own project rules (not Android Lint) |
@@ -157,15 +195,23 @@ contract, not decoration:
 
 | Project | Engine | Fidelity |
 | :--- | :--- | :--- |
-| WebApp internal | Headless Chromium screenshot of the local assets, network off by default | `faithful` |
-| WebApp external | Headless Chromium, only with `allow_network=true`; private/loopback/metadata targets refused | `faithful` |
-| Compose `@Preview` | Android CLI `android preview render` when installed (uses the exported Gradle bridge beside the project when present) | `faithful` |
+| WebApp internal, browser installed | Headless Chromium screenshot of the local assets, network off by default | `faithful` |
+| WebApp internal, no browser | Wireframe drawn statically from the local HTML (no JavaScript runs, nothing is fetched) | `approximate` |
+| WebApp external, browser installed | Headless Chromium, only with `allow_network=true`; private/loopback/metadata targets refused | `faithful` |
+| WebApp external, no browser | No image: tamk will not invent a picture of a site it has not seen | `unavailable` |
+| Compose `@Preview`, Android CLI installed | Android CLI `android preview render` (uses the exported Gradle bridge beside the project when present) | `faithful` |
 | Compose without that engine | Wireframe drawn from the composable source | `approximate` |
 | XML layout | Wireframe drawn from the layout tree, strings resolved | `approximate` |
 | Console | Wireframe of the printed lines | `approximate` |
 
-An approximate PNG says so in the image itself. `faithful=true`
-refuses the wireframe and names the setup step. Chromium is
+`list_previews` probes the environment and reports the same
+plan `preview_app` executes — fidelity, engine and, when
+degraded, a warning naming the setup step — so the listing
+never promises a screenshot the machine cannot produce (on
+Termux without Chromium/Android CLI that means `approximate`
+for internal WebApps and Compose, `unavailable` for external
+WebApps). An approximate PNG says so in the image itself.
+`faithful=true` refuses the wireframe and names the setup step. Chromium is
 found on `PATH` or via `TAMK_CHROME`; the Android CLI on `PATH`
 or via `TAMK_ANDROID_CLI`. Tamk never downloads a browser or a
 preview engine silently. Previews are cached by source hash
@@ -192,14 +238,15 @@ with an ordered correction plan naming the owner of each fix
 `deep=true` additionally runs jadx (decompiled logic) and
 apktool (resources/smali) in an isolated scratch directory
 inside the workspace when they are installed. Resolution
-precedence: explicit path, `TAMK_JADX`/`TAMK_APKTOOL`, the
-pinned managed copy, then `PATH`; the report names each
-tool's version and origin. Absent tools are reported as
-`skipped` naming the human command that provisions the
-pinned copies, `tamk setup --scan-tools` (jadx 1.5.7 and
-apktool 3.0.3, SHA-256-pinned, about 90 MB together); there
-is deliberately no MCP setup/download tool, and tamk never
-downloads them silently during a scan, and a
+precedence is the same everywhere: an explicit path, the
+`TAMK_JADX`/`TAMK_APKTOOL` environment override, the managed
+pinned copy under `$TAMK_HOME/tools/scan/`, then `PATH`; the
+report names the origin each copy came from. The pinned copies
+(jadx 1.5.7, apktool 3.0.3, SHA-256 verified) are provisioned
+only by the human running `tamk setup --scan-tools` — there is
+deliberately no MCP setup/download tool. Absent tools are
+reported as `skipped` naming that command; tamk never downloads
+them silently during a scan, and a
 rebuild/resign tamper test is never run without an explicit
 emulator/device target. Scan never modifies the package or the
 project: the agent executes the plan with the normal tools and

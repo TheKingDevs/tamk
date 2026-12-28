@@ -5,6 +5,7 @@ import previewSha256 from "crypto/sha256"
 import previewHex from "encoding/hex"
 import previewXml from "encoding/xml"
 import previewHash from "hash"
+import previewHtml from "html"
 import previewImage from "image"
 import previewColor from "image/color"
 import previewDraw from "image/draw"
@@ -35,6 +36,10 @@ import previewFilesystem from "tamk/filesystem"
 const (
   PreviewFaithful    = "faithful"
   PreviewApproximate = "approximate"
+  // PreviewUnavailable means no image can be produced in this
+  // environment (an external WebApp without a browser: tamk
+  // will not invent a picture of a site it has not seen).
+  PreviewUnavailable = "unavailable"
 )
 
 // PreviewOptions selects one screen of one project to render.
@@ -79,6 +84,13 @@ interface PreviewEntry {
   Kind: string `json:"kind"` // webapp, compose-preview, compose-screen, layout, console
   Source: string `json:"source"`
   Fidelity: string `json:"fidelity"`
+  // Engine is the renderer generation would use right now in
+  // this environment, and Warning explains a degraded or
+  // unavailable plan with the setup step that fixes it. Both
+  // come from the same plan RenderPreview executes, so listing
+  // never promises a fidelity generation cannot deliver here.
+  Engine: string `json:"engine"`
+  Warning: string `json:"warning,omitempty"`
 }
 
 // PreviewCatalog lists what preview_app can render for a project.
@@ -147,6 +159,12 @@ func ListPreviews(projectPath: string): (PreviewCatalog, error) {
         }
       }
     }
+  }
+  for (var i = 0; i < len(catalog.Entries); i++) {
+    var plan = previewPlanFor(project, catalog.Entries[i], PreviewOptions{})
+    catalog.Entries[i].Fidelity = plan.Fidelity
+    catalog.Entries[i].Engine = plan.Engine
+    catalog.Entries[i].Warning = plan.Warning
   }
   return catalog, null
 }
@@ -218,9 +236,14 @@ func RenderPreview(ctx: previewContext.Context, opts: PreviewOptions): (PreviewR
   if (!previewStrings.HasSuffix(previewStrings.ToLower(output), ".png")) {
     return PreviewResult{}, error(`preview output must be a .png file, got ${previewFilepath.Base(output)}`)
   }
-  var engine, fidelity = previewEngineFor(project, entry, opts)
+  var plan = previewPlanFor(project, entry, opts)
+  var engine = plan.Engine
+  var fidelity = plan.Fidelity
+  if (fidelity == PreviewUnavailable) {
+    return PreviewResult{}, error(`${plan.Warning}`)
+  }
   if (opts.Faithful && fidelity != PreviewFaithful) {
-    return PreviewResult{}, faithfulUnavailableError(project, entry)
+    return PreviewResult{}, faithfulUnavailableError(plan)
   }
   var cacheKey = previewCacheKey(opts, project, entry, engine)
   var cacheDir = previewFilepath.Join(opts.ProjectPath, ".tamk", "preview-cache")
@@ -240,6 +263,9 @@ func RenderPreview(ctx: previewContext.Context, opts: PreviewOptions): (PreviewR
       return PreviewResult{}, err
     }
     result.Cached = true
+    if (plan.Warning != "") {
+      result.Warnings = []string{plan.Warning}
+    }
     return finishPreviewResult(result, data), null
   }
   var dataNext4, actualFidelity, warnings, errNext5 = renderPreviewPNG(ctx, opts, project, entry, engine)
@@ -252,13 +278,21 @@ func RenderPreview(ctx: previewContext.Context, opts: PreviewOptions): (PreviewR
   if (actualFidelity == PreviewApproximate && engine != "tamk-wireframe") {
     result.Engine = "tamk-wireframe"
   }
+  if (plan.Warning != "") {
+    warnings = append([]string{plan.Warning}, warnings...)
+  }
   result.Warnings = warnings
   err = writePreviewFile(output, data)
   if (err != null) {
     return PreviewResult{}, err
   }
-  _ = previewOs.MkdirAll(cacheDir, 0o750)
-  _ = previewOs.WriteFile(cacheFile, data, 0o600)
+  // Only cache what the plan promised: a present-but-failing
+  // engine that degraded to a wireframe must not be served
+  // later under the faithful engine's cache key.
+  if (actualFidelity == fidelity) {
+    _ = previewOs.MkdirAll(cacheDir, 0o750)
+    _ = previewOs.WriteFile(cacheFile, data, 0o600)
+  }
   return finishPreviewResult(result, data), null
 }
 
@@ -288,28 +322,52 @@ func pickPreviewEntry(catalog: PreviewCatalog, screen: string, project: *preview
   return PreviewEntry{}, error(`no previewable screen found in ${project.Name}`)
 }
 
-// previewEngineFor names the engine that will render and the
-// fidelity it honestly delivers in this environment.
-func previewEngineFor(project: *previewEntity.Project, entry: PreviewEntry, opts: PreviewOptions): (string, string) {
+// previewPlan is the single decision list and generation share:
+// which engine renders this screen in this environment, the
+// fidelity it honestly delivers, and why it is degraded when a
+// faithful engine exists but is not installed here.
+interface PreviewPlan {
+  Engine: string
+  Fidelity: string
+  Warning: string
+}
+
+func previewPlanFor(project: *previewEntity.Project, entry: PreviewEntry, opts: PreviewOptions): PreviewPlan {
   switch (project.Type) {
     case previewEntity.ProjectTypeWebApp: {
-      return "chromium-headless", PreviewFaithful
+      if (findChromium() != "") {
+        var plan = PreviewPlan{Engine: "chromium-headless", Fidelity: PreviewFaithful}
+        if (project.WebMode == previewEntity.WebContentExternal && !opts.AllowNetwork) {
+          plan.Warning = "external WebApp preview fetches the configured URL over the network; pass --allow-network (CLI) or allow_network=true (MCP) to opt in"
+        }
+        return plan
+      }
+      if (project.WebMode == previewEntity.WebContentExternal) {
+        return PreviewPlan{Engine: "none", Fidelity: PreviewUnavailable, Warning: "no headless Chromium found for the external WebApp preview: install Chromium/Chrome or set TAMK_CHROME to its path (on Termux: pkg install chromium); tamk does not download a browser silently and will not invent a picture of a site it has not seen"}
+      }
+      return PreviewPlan{Engine: "tamk-wireframe", Fidelity: PreviewApproximate, Warning: "no headless Chromium found, so this is a labeled approximate wireframe drawn from the local HTML assets; install Chromium/Chrome or set TAMK_CHROME to its path (on Termux: pkg install chromium) for a faithful screenshot; tamk does not download a browser silently"}
     }
     case previewEntity.ProjectTypeConsole: {
-      return "tamk-wireframe", PreviewApproximate
+      return PreviewPlan{Engine: "tamk-wireframe", Fidelity: PreviewApproximate}
     }
     default {
-      if (project.UIFramework == previewEntity.UIFrameworkCompose && androidPreviewCLI() != "") {
-        return "android-cli-preview", PreviewFaithful
+      if (project.UIFramework == previewEntity.UIFrameworkCompose) {
+        if (entry.Kind == "compose-preview" && androidPreviewCLI() != "") {
+          return PreviewPlan{Engine: "android-cli-preview", Fidelity: PreviewFaithful}
+        }
+        if (entry.Kind == "compose-preview") {
+          return PreviewPlan{Engine: "tamk-wireframe", Fidelity: PreviewApproximate, Warning: "no faithful Compose preview engine is available here, so this is a labeled approximate wireframe; install the Android CLI (its 'android preview render' renders @Preview composables to PNG without a device) or set TAMK_ANDROID_CLI to its path for a faithful preview"}
+        }
+        return PreviewPlan{Engine: "tamk-wireframe", Fidelity: PreviewApproximate, Warning: "no @Preview composable found, so this is a labeled approximate wireframe; add a @Preview function and install the Android CLI (or set TAMK_ANDROID_CLI) for a faithful preview"}
       }
-      return "tamk-wireframe", PreviewApproximate
+      return PreviewPlan{Engine: "tamk-wireframe", Fidelity: PreviewApproximate}
     }
   }
 }
 
-func faithfulUnavailableError(project: *previewEntity.Project, entry: PreviewEntry): error {
-  if (project.UIFramework == previewEntity.UIFrameworkCompose) {
-    return error(`no faithful Compose preview engine is available here: install the Android CLI (its 'android preview render' renders @Preview composables to PNG without a device) or set TAMK_ANDROID_CLI to its path; without it, preview returns a labeled approximate wireframe`)
+func faithfulUnavailableError(plan: PreviewPlan): error {
+  if (plan.Warning != "") {
+    return error(`${plan.Warning}`)
   }
   return error(`no faithful preview engine is available for this project type here; preview returns a labeled approximate wireframe, or install the app to see the real screen`)
 }
@@ -340,7 +398,7 @@ func writePreviewFile(path: string, data: []byte): error {
 func previewCacheKey(opts: PreviewOptions, project: *previewEntity.Project, entry: PreviewEntry, engine: string): string {
   var h = previewSha256.New()
   print(h, `${project.Type}|${project.UIFramework}|${entry.Name}|${opts.Width:d}x${opts.Height:d}|${opts.Theme}|${opts.AllowNetwork:t}|${opts.Faithful:t}\n`)
-  print(h, `engine=${engine}\n`)
+  print(h, `preview-v2 engine=${engine}\n`)
   hashPreviewSources(h, opts.ProjectPath, project)
   return previewHex.EncodeToString(h.Sum(null))[:32]
 }
@@ -389,7 +447,18 @@ func renderPreviewPNG(ctx: previewContext.Context, opts: PreviewOptions, project
   switch (engine) {
     case "chromium-headless": {
       var data, warnings, err = renderWebPreview(ctx, opts, project)
-      return data, PreviewFaithful, warnings, err
+      if (err == null) {
+        return data, PreviewFaithful, warnings, null
+      }
+      if (opts.Faithful || project.WebMode == previewEntity.WebContentExternal) {
+        return null, "", null, err
+      }
+      // A present-but-failing browser degrades like a failing
+      // Android CLI: labeled wireframe plus the reason, never a
+      // silent screenshot substitute. External sites get no
+      // wireframe: tamk has not seen the page.
+      var wireData, wireErr = renderWireframePreview(opts, project, entry)
+      return wireData, PreviewApproximate, []string{"headless Chromium failed (" + err.Error() + "); showing a labeled approximate wireframe drawn from the local HTML assets instead"}, wireErr
     }
     case "android-cli-preview": {
       var data, err = renderAndroidCLIPreview(ctx, opts, project, entry)
@@ -648,6 +717,9 @@ interface WireNode {
 func renderWireframePreview(opts: PreviewOptions, project: *previewEntity.Project, entry: PreviewEntry): ([]byte, error) {
   var root: *WireNode
   switch () {
+    case project.Type == previewEntity.ProjectTypeWebApp: {
+      root = webWireNode(opts.ProjectPath, project)
+    }
     case project.Type == previewEntity.ProjectTypeConsole: {
       root = consoleWireNode(opts.ProjectPath, project)
     }
@@ -807,6 +879,72 @@ func composeWireNode(projectPath: string, project: *previewEntity.Project, entry
   return root
 }
 
+// webWireNode draws the approximate fallback for an internal
+// WebApp without a browser: headings, text, buttons, inputs and
+// images read statically from index.html. No JavaScript runs and
+// nothing is fetched; the PNG is labeled approximate like every
+// other wireframe.
+var webScriptStylePattern = previewRegexp.MustCompile(`(?is)<(script|style)\b[^>]*>.*?</(script|style)>`)
+var webElementPattern = previewRegexp.MustCompile(`(?is)<(h[1-6]|p|button|a|li|label|title)\b[^>]*>(.*?)</(h[1-6]|p|button|a|li|label|title)>|<(input|img)\b([^>]*)>`)
+var webTagPattern = previewRegexp.MustCompile(`(?s)<[^>]+>`)
+var webAttrPattern = previewRegexp.MustCompile(`(?i)(placeholder|value|alt)\s*=\s*"([^"]*)"|(placeholder|value|alt)\s*=\s*'([^']*)'`)
+
+func webWireNode(projectPath: string, project: *previewEntity.Project): *WireNode {
+  var root = &WireNode{Kind: "screen", Text: project.Name}
+  var index = previewFilepath.Join(projectPath, "src", "main", "assets", "index.html")
+  var data, err = previewOs.ReadFile(index) // #nosec G304 -- project assets the owner pointed preview at
+  if (err != null) {
+    root.Children = append(root.Children, &WireNode{Kind: "Text", Text: "index.html"})
+    return root
+  }
+  if (len(data) > 512<<10) {
+    data = data[:512<<10]
+  }
+  var source = webScriptStylePattern.ReplaceAllString(string(data), " ")
+  var seen = map[string]bool{}
+  var add = func(kind: string, text: string) {
+    var clean = previewStrings.Join(previewStrings.Fields(previewHtml.UnescapeString(webTagPattern.ReplaceAllString(text, " "))), " ")
+    if (clean == "" || len(root.Children) >= 24) {
+      return
+    }
+    var key = kind + "|" + clean
+    if (seen[key]) {
+      return
+    }
+    seen[key] = true
+    root.Children = append(root.Children, &WireNode{Kind: kind, Text: truncateRunes(clean, 120)})
+  }
+  for (var match of webElementPattern.FindAllStringSubmatch(source, -1)) {
+    if (match[1] != "") {
+      var kind = "Text"
+      if (match[1] == "button" || match[1] == "a") {
+        kind = "Button"
+      }
+      add(kind, match[2])
+      continue
+    }
+    var attrs = map[string]string{}
+    for (var attr of webAttrPattern.FindAllStringSubmatch(match[5], -1)) {
+      var name = attr[1]
+      var value = attr[2]
+      if (name == "") {
+        name = attr[3]
+        value = attr[4]
+      }
+      attrs[previewStrings.ToLower(name)] = value
+    }
+    if (match[4] == "img") {
+      add("Image", firstNonEmpty(attrs["alt"], "Image"))
+    } else {
+      add("EditText", firstNonEmpty(attrs["placeholder"], attrs["value"], "Input"))
+    }
+  }
+  if (len(root.Children) == 0) {
+    root.Children = append(root.Children, &WireNode{Kind: "Text", Text: project.Name})
+  }
+  return root
+}
+
 func consoleWireNode(projectPath: string, project: *previewEntity.Project): *WireNode {
   var root = &WireNode{Kind: "console", Text: project.Name}
   var printlnPattern = previewRegexp.MustCompile(`println\(\s*"([^"]{1,80})"`)
@@ -858,10 +996,15 @@ func drawWireframe(opts: PreviewOptions, project: *previewEntity.Project, entry:
   y += 26
   drawText(img, 24, y, truncateRunes(entry.Name+" - approximate wireframe", 40), 14, muted, false)
   y += 22
-  _ = drawWireChildren(img, root, 24, y, opts.Width-48, opts.Height-70, WirePalette{surface, ink, muted, accent, border})
-  // Footer label.
-  fillRect(img, 0, opts.Height-34, opts.Width, 34, surface)
-  drawText(img, 16, opts.Height-16, "APPROXIMATE PREVIEW - not a screenshot", 12, muted, true)
+  var footerLines, footerHeight = wireframeFooter(opts.Width)
+  _ = drawWireChildren(img, root, 24, y, opts.Width-48, opts.Height-footerHeight-12, WirePalette{surface, ink, muted, accent, border})
+  // Footer label, fully inside the image at every supported
+  // size: one line when it fits, two when it does not.
+  fillRect(img, 0, opts.Height-footerHeight, opts.Width, footerHeight, surface)
+  for (var i, line of footerLines) {
+    var baseline = opts.Height - footerHeight + 22 + i*18
+    drawText(img, 16, baseline, line, 12, muted, true)
+  }
   return img
 }
 
@@ -871,6 +1014,16 @@ interface WirePalette {
   muted: previewColor.RGBA
   accent: previewColor.RGBA
   border: previewColor.RGBA
+}
+
+// wireframeFooter lays out the approximation label so the whole
+// text fits the image width with margin on both sides.
+func wireframeFooter(width: int): ([]string, int) {
+  var label = "APPROXIMATE PREVIEW - not a screenshot"
+  if (textWidth(label, 12)+32 <= width) {
+    return []string{label}, 34
+  }
+  return []string{"APPROXIMATE PREVIEW", "not a screenshot"}, 52
 }
 
 func drawWireChildren(img: *previewImage.RGBA, node: *WireNode, x: int, y: int, width: int, maxY: int, pal: WirePalette): int {
@@ -1015,7 +1168,9 @@ func drawText(img: *previewImage.RGBA, x: int, y: int, text: string, size: int, 
   if (width <= 0) {
     return
   }
-  var small = previewImage.NewRGBA(previewImage.Rect(0, 0, width, 13))
+  // Taller than the 13px face so descenders (p, g) are not
+  // clipped at the bottom of the glyph canvas.
+  var small = previewImage.NewRGBA(previewImage.Rect(0, 0, width, 16))
   var drawer = &previewFont.Drawer{Dst: small, Src: &previewImage.Uniform{c}, Face: face, Dot: previewFixed.P(0, 11)}
   drawer.DrawString(text)
   if (bold) {
@@ -1027,11 +1182,13 @@ func drawText(img: *previewImage.RGBA, x: int, y: int, text: string, size: int, 
     scale = 0.8
   }
   var scaledW = int(float64(width) * scale)
-  var scaledH = int(13 * scale)
+  var scaledH = int(16 * scale)
   if (scaledW <= 0 || scaledH <= 0) {
     return
   }
-  var dst = previewImage.Rect(x, y-scaledH+int(2*scale), x+scaledW, y+int(2*scale))
+  // y is the baseline: 11px of the canvas sits above it, the
+  // remaining 5 below carry descenders inside the image.
+  var dst = previewImage.Rect(x, y-int(11*scale), x+scaledW, y-int(11*scale)+scaledH)
   previewXdraw.NearestNeighbor.Scale(img, dst, small, small.Bounds(), previewXdraw.Over, null)
 }
 
@@ -1072,4 +1229,4 @@ func drawTextCentered(img: *previewImage.RGBA, center: int, y: int, text: string
   drawText(img, center-textWidth(text, size)/2, y, text, size, c, bold)
 }
 
-export { PreviewFaithful, PreviewApproximate, PreviewOptions, PreviewResult, PreviewEntry, PreviewCatalog, ListPreviews, RenderPreview }
+export { PreviewFaithful, PreviewApproximate, PreviewUnavailable, PreviewOptions, PreviewResult, PreviewEntry, PreviewCatalog, ListPreviews, RenderPreview }
