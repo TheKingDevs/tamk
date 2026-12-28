@@ -393,17 +393,30 @@ func newDevCmd(uc *usecase.DevModeUseCase, projRepo *repoFS.ProjectRepository, c
 }
 
 func newSetupCmd(uc *usecase.SetupEnvironmentUseCase) *cobra.Command {
-	return &cobra.Command{
+	var scanTools, force bool
+	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Download the build tools, prepare the Android platform, and create the debug signing key",
 		Long: `Download the pinned build tools tamk was tested with, prepare
 the Android platform jar that ships inside tamk, and create the
 debug signing key. Tools already on this device at a supported
 version are left alone; missing or outdated ones are provisioned
-so builds use the pinned copies.`,
+so builds use the pinned copies.
+
+With --scan-tools, setup instead provisions only the optional
+deep-scan tools (jadx and apktool, about 90 MB together) that
+'tamk scan --deep' uses; they are never downloaded by the default
+setup or by a scan. --force re-downloads them even when the
+pinned copies are already installed and intact.`,
 		Args: noArgs(""),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			if scanTools {
+				return uc.ExecuteScanTools(ctx, force)
+			}
+			if force {
+				return fmt.Errorf("--force only applies to 'tamk setup --scan-tools'")
+			}
 			// On an interactive Termux terminal, offer the pkg
 			// install for the native tools (and the JDK) before
 			// setup proper; the jars download inside Execute.
@@ -419,6 +432,9 @@ so builds use the pinned copies.`,
 			return uc.Execute(ctx)
 		},
 	}
+	cmd.Flags().BoolVar(&scanTools, "scan-tools", false, "Install only the optional deep-scan tools (jadx and apktool) for 'tamk scan --deep'")
+	cmd.Flags().BoolVar(&force, "force", false, "With --scan-tools, re-download the pinned copies even when intact")
+	return cmd
 }
 
 func newRunCmd(tools tools.ToolManager) *cobra.Command {

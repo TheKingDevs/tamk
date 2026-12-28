@@ -58,6 +58,12 @@ const (
 	toolD8         = "d8"
 	toolR8         = "r8"
 	toolBundletool = "bundletool"
+	// ToolJadx and ToolApktool are the optional deep-scan tools.
+	// They are not build tools: `tamk setup --scan-tools` provisions
+	// their pinned copies, and a plain `tamk setup` never downloads
+	// them (together they are about 90 MB).
+	ToolJadx    = "jadx"
+	ToolApktool = "apktool"
 )
 
 // unknownVersion is what a version probe reports when a tool does

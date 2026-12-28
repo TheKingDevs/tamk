@@ -8,6 +8,26 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 
+- **Pinned deep-scan tools in setup**: `tamk setup --scan-tools`
+  downloads the official jadx 1.5.7 and apktool 3.0.3 releases
+  (about 90 MB together, so the default setup never fetches them),
+  verifies each artifact against its pinned SHA-256 before
+  extracting or running anything, installs atomically under
+  `$TAMK_HOME/tools/scan/`, and probes the staged copies before
+  they land. Re-running is idempotent (a healthy pinned copy
+  downloads nothing), a corrupt copy is repaired, and `--force`
+  re-downloads. Both run as jars through the resolved JDK, so the
+  same layout works on Termux, Linux, macOS and Windows with no
+  shell wrapper. Resolution precedence for `scan --deep` and
+  `doctor` is explicit path, `TAMK_JADX`/`TAMK_APKTOOL`, the
+  managed pinned copy, then `PATH`; absence is doctor `info`,
+  never a build-environment failure, and a skipped deep scan
+  names `tamk setup --scan-tools`. No MCP setup/download tool was
+  added: `scan_app` deep simply uses the managed copies when
+  installed.
+
+### Added
+
 - **App preview without installing, and a full security scan**:
   `tamk preview` renders one screen to PNG — a real
   headless-Chromium screenshot for WebApps (network off unless

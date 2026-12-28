@@ -49,6 +49,7 @@ type ScanToolStatus struct {
 	Name    string `json:"name"`
 	Status  string `json:"status"` // used, failed, skipped
 	Version string `json:"version,omitempty"`
+	Origin  string `json:"origin,omitempty"` // explicit, environment, managed, path
 	Detail  string `json:"detail,omitempty"`
 }
 
@@ -969,35 +970,6 @@ func (s *packageScan) scanObfuscation(dexStrings []string) {
 
 // --- deep pass: jadx + apktool -------------------------------------
 
-func findScanTool(explicit, envName string, cfg *config.Config, names ...string) string {
-	if explicit != "" {
-		if _, err := os.Stat(explicit); err == nil {
-			return explicit
-		}
-		return ""
-	}
-	if env := os.Getenv(envName); env != "" {
-		if _, err := os.Stat(env); err == nil {
-			return env
-		}
-		return ""
-	}
-	if cfg != nil {
-		for _, name := range names {
-			candidate := filepath.Join(cfg.ToolsDir, name)
-			if _, err := os.Stat(candidate); err == nil {
-				return candidate
-			}
-		}
-	}
-	for _, name := range names {
-		if path, err := exec.LookPath(name); err == nil {
-			return path
-		}
-	}
-	return ""
-}
-
 func scanToolVersion(ctx context.Context, argv []string) string {
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -1008,22 +980,6 @@ func scanToolVersion(ctx context.Context, argv []string) string {
 		line = line[:80]
 	}
 	return line
-}
-
-// toolArgvFor wraps a jar tool with the JDK when needed, matching
-// how the build tools are invoked elsewhere.
-func scanToolArgv(path string) []string {
-	if strings.HasSuffix(strings.ToLower(path), ".jar") {
-		java := "java"
-		if home := os.Getenv("JAVA_HOME"); home != "" {
-			candidate := filepath.Join(home, "bin", "java")
-			if _, err := os.Stat(candidate); err == nil {
-				java = candidate
-			}
-		}
-		return []string{java, "-jar", path}
-	}
-	return []string{path}
 }
 
 func (s *packageScan) deep(ctx context.Context, cfg *config.Config, path string, opts ScanOptions) {
@@ -1044,28 +1000,32 @@ func (s *packageScan) deep(ctx context.Context, cfg *config.Config, path string,
 	}
 	defer os.RemoveAll(scratch)
 
-	jadx := findScanTool(opts.JadxPath, "TAMK_JADX", cfg, "jadx", "jadx.bat")
-	if jadx == "" {
+	toolsDir := ""
+	if cfg != nil {
+		toolsDir = cfg.ToolsDir
+	}
+	jadx, jadxOK := tools.ResolveScanTool(toolsDir, tools.ToolJadx, opts.JadxPath)
+	if !jadxOK {
 		s.report.Tools = append(s.report.Tools, ScanToolStatus{
 			Name: "jadx", Status: "skipped",
-			Detail: "jadx not found; install it from the official release and put it on PATH or set TAMK_JADX to its path, then rescan with --deep",
+			Detail: "jadx not found; run 'tamk setup --scan-tools' to download the pinned copy, then rescan with --deep",
 		})
 	} else {
 		s.runJadx(ctx, jadx, path, filepath.Join(scratch, "jadx"), opts.Timeout)
 	}
-	apktool := findScanTool(opts.ApktoolPath, "TAMK_APKTOOL", cfg, "apktool", "apktool.jar")
-	if apktool == "" {
+	apktool, apktoolOK := tools.ResolveScanTool(toolsDir, tools.ToolApktool, opts.ApktoolPath)
+	if !apktoolOK {
 		s.report.Tools = append(s.report.Tools, ScanToolStatus{
 			Name: "apktool", Status: "skipped",
-			Detail: "apktool not found; install it from the official release and put it on PATH or set TAMK_APKTOOL to the jar/binary, then rescan with --deep",
+			Detail: "apktool not found; run 'tamk setup --scan-tools' to download the pinned copy, then rescan with --deep",
 		})
 	} else {
 		s.runApktool(ctx, apktool, path, filepath.Join(scratch, "apktool"), opts.Timeout)
 	}
 }
 
-func (s *packageScan) runJadx(ctx context.Context, jadx, apkPath, outDir string, timeout time.Duration) {
-	argv := append(scanToolArgv(jadx), "--no-res", "--no-imports", "-d", outDir, apkPath)
+func (s *packageScan) runJadx(ctx context.Context, jadx tools.ScanToolResolution, apkPath, outDir string, timeout time.Duration) {
+	argv := append(append([]string(nil), jadx.Argv...), "--no-res", "--no-imports", "-d", outDir, apkPath)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved jadx, fixed argv
@@ -1076,19 +1036,19 @@ func (s *packageScan) runJadx(ctx context.Context, jadx, apkPath, outDir string,
 		if len(detail) > 300 {
 			detail = detail[len(detail)-300:]
 		}
-		s.report.Tools = append(s.report.Tools, ScanToolStatus{Name: "jadx", Status: "failed", Detail: fmt.Sprintf("%v %s", err, detail)})
+		s.report.Tools = append(s.report.Tools, ScanToolStatus{Name: "jadx", Status: "failed", Origin: jadx.Origin, Detail: fmt.Sprintf("%v %s", err, detail)})
 		return
 	}
-	version := scanToolVersion(ctx, append(scanToolArgv(jadx), "--version"))
+	version := scanToolVersion(ctx, append(append([]string(nil), jadx.Argv...), "--version"))
 	s.report.Tools = append(s.report.Tools, ScanToolStatus{
-		Name: "jadx", Status: "used", Version: version,
+		Name: "jadx", Status: "used", Version: version, Origin: jadx.Origin,
 		Detail: fmt.Sprintf("decompiled %d Java files; decompiler output is approximate around obfuscation, reflection and dynamic loading", len(files)),
 	})
 	s.scanDecompiled(files, "jadx")
 }
 
-func (s *packageScan) runApktool(ctx context.Context, apktool, apkPath, outDir string, timeout time.Duration) {
-	argv := append(scanToolArgv(apktool), "d", "-f", "-o", outDir, apkPath)
+func (s *packageScan) runApktool(ctx context.Context, apktool tools.ScanToolResolution, apkPath, outDir string, timeout time.Duration) {
+	argv := append(append([]string(nil), apktool.Argv...), "d", "-f", "-o", outDir, apkPath)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved apktool, fixed argv
@@ -1098,12 +1058,12 @@ func (s *packageScan) runApktool(ctx context.Context, apktool, apkPath, outDir s
 		if len(detail) > 300 {
 			detail = detail[len(detail)-300:]
 		}
-		s.report.Tools = append(s.report.Tools, ScanToolStatus{Name: "apktool", Status: "failed", Detail: fmt.Sprintf("%v %s", err, detail)})
+		s.report.Tools = append(s.report.Tools, ScanToolStatus{Name: "apktool", Status: "failed", Origin: apktool.Origin, Detail: fmt.Sprintf("%v %s", err, detail)})
 		return
 	}
-	version := scanToolVersion(ctx, append(scanToolArgv(apktool), "--version"))
+	version := scanToolVersion(ctx, append(append([]string(nil), apktool.Argv...), "--version"))
 	s.report.Tools = append(s.report.Tools, ScanToolStatus{
-		Name: "apktool", Status: "used", Version: version,
+		Name: "apktool", Status: "used", Version: version, Origin: apktool.Origin,
 		Detail: "decoded manifest, resources and smali; a rebuild/resign tamper test needs an explicit emulator/device target and is not run by scan",
 	})
 	files := collectTextFiles(outDir, ".smali", 4000)

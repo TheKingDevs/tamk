@@ -39,6 +39,8 @@ const (
 	toolD8         = "d8"
 	toolR8         = "r8"
 	toolBundletool = "bundletool"
+	toolJadx       = tools.ToolJadx
+	toolApktool    = tools.ToolApktool
 )
 
 // DoctorCheck is one measured fact about this machine. Status is
@@ -166,6 +168,9 @@ func (uc *DoctorUseCase) RunWithOptions(ctx context.Context, opts DoctorOptions)
 	for _, name := range doctorToolNames {
 		add(uc.toolCheck(ctx, name, opts.NoProbe))
 	}
+	for _, name := range tools.ScanToolNames {
+		add(uc.scanToolCheck(ctx, name, opts.NoProbe))
+	}
 	add(uc.androidJarCheck())
 	add(uc.deviceCheck(ctx))
 	if opts.ProjectPath != "" {
@@ -209,6 +214,47 @@ func (uc *DoctorUseCase) toolCheck(ctx context.Context, name string, noProbe boo
 		return check
 	}
 	if version != "" && version != "unknown" {
+		check.Detail = origin + ", version " + version
+	}
+	return check
+}
+
+// scanToolCheck reports one optional deep-scan tool. Absence is
+// info, never a failure: building apps does not need jadx or
+// apktool, only `tamk scan --deep` does, and the fix names the
+// explicit setup group that provisions the pinned copies.
+func (uc *DoctorUseCase) scanToolCheck(ctx context.Context, name string, noProbe bool) DoctorCheck {
+	resolution, ok := tools.ResolveScanTool(uc.cfg.ToolsDir, name, "")
+	if !ok {
+		return DoctorCheck{
+			ID: "tool." + name, Name: name, Status: doctorStatusInfo,
+			Detail: "not installed; only needed for the deep security scan",
+			Fix:    "run 'tamk setup --scan-tools' to download the pinned copy",
+		}
+	}
+	origin := map[string]string{
+		"environment": "environment override",
+		"managed":     "pinned copy",
+		"path":        "system copy",
+	}[resolution.Origin]
+	check := DoctorCheck{ID: "tool." + name, Name: name, Status: doctorStatusOK, Path: resolution.Path, Detail: origin}
+	if noProbe {
+		check.Detail = origin + "; version not probed (--no-probe)"
+		return check
+	}
+	version := tools.ProbeVersion(ctx, append(resolution.Argv, "--version"))
+	check.Version = version
+	switch {
+	case version == "unknown":
+		check.Status = doctorStatusWarn
+		check.Detail = origin + ", but its version could not be read; it may not run"
+		check.Fix = "run 'tamk setup --scan-tools --force' to repair the pinned copy"
+	case tools.BelowMinimum(name, version):
+		minimum, _ := tools.MinimumVersion(name)
+		check.Status = doctorStatusWarn
+		check.Detail = fmt.Sprintf("%s, version %s is below the supported minimum %s", origin, version, minimum)
+		check.Fix = "run 'tamk setup --scan-tools' to provision the pinned copy"
+	default:
 		check.Detail = origin + ", version " + version
 	}
 	return check

@@ -9,6 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/internal/tools"
 )
 
 func writePreviewProject(t *testing.T, config string, files map[string]string) string {
@@ -227,7 +230,7 @@ func TestScanDeepToolsAbsentReported(t *testing.T) {
 		t.Fatalf("tools = %+v", report.Tools)
 	}
 	for _, tool := range report.Tools {
-		if tool.Status != "skipped" || !strings.Contains(tool.Detail, "not found") {
+		if tool.Status != "skipped" || !strings.Contains(tool.Detail, "tamk setup --scan-tools") {
 			t.Fatalf("absent tool must be skipped with setup step: %+v", tool)
 		}
 	}
@@ -269,5 +272,49 @@ func TestScanDeepFakeTools(t *testing.T) {
 	}
 	if used != 2 || !found {
 		t.Fatalf("used=%d found=%v report=%+v", used, found, report)
+	}
+}
+
+func TestDoctorScanToolsOptional(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("TAMK_HOME", home)
+	t.Setenv("TAMK_JADX", "")
+	t.Setenv("TAMK_APKTOOL", "")
+	t.Setenv("PATH", t.TempDir())
+	cfg := config.New()
+	uc := NewDoctorUseCase(cfg, tools.New(tools.ConfigFor(cfg)))
+	report := uc.RunWithOptions(context.Background(), DoctorOptions{NoProbe: true})
+	byID := map[string]DoctorCheck{}
+	for _, check := range report.Checks {
+		byID[check.ID] = check
+	}
+	for _, name := range []string{"jadx", "apktool"} {
+		check, ok := byID["tool."+name]
+		if !ok {
+			t.Fatalf("doctor missing tool.%s check", name)
+		}
+		if check.Status != doctorStatusInfo {
+			t.Errorf("absent %s status = %s, want info (optional)", name, check.Status)
+		}
+		if !strings.Contains(check.Fix, "tamk setup --scan-tools") {
+			t.Errorf("absent %s fix = %q", name, check.Fix)
+		}
+	}
+
+	// A managed copy reports as the pinned copy, still ok.
+	jar := filepath.Join(cfg.ToolsDir, "scan", "jadx-1.5.7", "lib", "jadx-1.5.7-all.jar")
+	if err := os.MkdirAll(filepath.Dir(jar), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jar, []byte("jar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report = uc.RunWithOptions(context.Background(), DoctorOptions{NoProbe: true})
+	for _, check := range report.Checks {
+		if check.ID == "tool.jadx" {
+			if check.Status != doctorStatusOK || !strings.Contains(check.Detail, "pinned copy") {
+				t.Errorf("managed jadx check = %+v", check)
+			}
+		}
 	}
 }

@@ -106,7 +106,7 @@ tamk version
 | `tamk templates` | Lista os templates nomeados (nome, app padrao, tipo, descricao) |
 | `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
-| `tamk setup` | Baixa as ferramentas de build, prepara a plataforma Android embutida e cria a chave de assinatura de debug |
+| `tamk setup` | Baixa as ferramentas de build, prepara a plataforma Android embutida e cria a chave de assinatura de debug; `tamk setup --scan-tools` baixa so as ferramentas opcionais do scan profundo (jadx 1.5.7 e apktool 3.0.3 pinados, cerca de 90 MB), que o setup padrao nunca baixa |
 | `tamk install [porta] [-p projeto]` | Instala o APK: pagina QR na rede local (padrao), ou direto no aparelho conectado com `--adb`/`--device id-ou-serial-ou-host:porta`/`--method usb\|wifi\|emulator\|local` |
 | `tamk logs [-p projeto]` | Logs do app instalado: so linhas do app por padrao (`--all` alarga para processo + sistema), seguir em tempo real, filtro por nivel/tag, crash com stack (`--source file`, `--device id-ou-serial-ou-host:porta`, `--method usb\|wifi\|emulator\|local`; sem `--device`, usa o aparelho lembrado; ver documentation/APP_LOGS.md) |
 | `tamk device` | Aparelhos conhecidos e conexao, uma forma por acao: sem flag mostra o status, `--list` (ids e estados reais), `--connect` (fluxo guiado Wi-Fi com as duas portas, ou `--connect <endereco|id>`, `--connect --method usb|emulator`), `--remove <id>`, e os subcomandos `pair` (codigo so no prompt mascarado; `pair --from-connected` pede o codigo ao aparelho ja conectado, com adb novo, e cai no manual sem ele), `disconnect`, `use`, `methods` (matriz metodo x sistema); metodo nao suportado no sistema informa o recomendado (ver documentation/DEVICE_CONNECTION.md) |
@@ -117,7 +117,7 @@ tamk version
 | `tamk test [--json]` | Testes unitarios JVM (JUnit 5) de `src/test/kotlin` |
 | `tamk analyze <app.apk\|app.aab>` | Inspeciona o pacote: permissoes, componentes, libs nativas, tamanhos, assinatura |
 | `tamk preview [-p projeto] [--list]` | PNG da tela sem instalar o app: screenshot real do WebApp (Chromium headless), Compose fiel com o Android CLI, wireframe aproximado rotulado para XML/console |
-| `tamk scan <app.apk\|app.aab> [--deep]` | Auditoria de seguranca do pacote: componentes exportados, permissoes, deep links, assinatura, indicadores no DEX, segredos redigidos, guard; `--deep` usa jadx/apktool quando instalados |
+| `tamk scan <app.apk\|app.aab> [--deep]` | Auditoria de seguranca do pacote: componentes exportados, permissoes, deep links, assinatura, indicadores no DEX, segredos redigidos, guard; `--deep` usa jadx/apktool (copias pinadas de `tamk setup --scan-tools`, ou `TAMK_JADX`/`TAMK_APKTOOL`/PATH) e reporta os ausentes como pulados nomeando esse comando, sem download silencioso |
 | `tamk launch [--device id] [--no-logs]` | Builda, instala, abre o app e segue os logs num comando so |
 | `tamk export` / `tamk import <gradle>` | Ponte com Gradle/Android Studio: exporta projeto padrao; importa projeto simples sem executar o Gradle |
 | `tamk ci generate [--play-internal]` | Gera workflow do GitHub Actions do projeto (Play interno e experimental, nao executado pelo tamk) |
