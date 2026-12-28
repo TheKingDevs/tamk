@@ -121,6 +121,7 @@ tamk version
 | `tamk ci generate [--play-internal]` | Gera workflow do GitHub Actions do projeto (Play interno e experimental, nao executado pelo tamk) |
 | `tamk ota keygen\|pack\|verify` | OTA assinado so para assets do WebApp interno |
 | `tamk template keygen\|pack\|install\|list` | Templates da comunidade assinados, sem registro central; cria com `tamk create --template autor/nome@versao --name MeuApp` |
+| `tamk mcp [--workspace pasta]` | Servidor MCP (Model Context Protocol) em stdio para clientes de IA: ferramentas tipadas create_app/build_app/analyze_app/list_apps/list_templates/install_app/adb_connect/list_devices e outras, confinadas a um workspace, sem senha como argumento (ver documentation/MCP.md) |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
 | `tamk shell` | Shell interativo com os mesmos comandos e flags da CLI (create, build, dev, install, logs, device, libs, templates, doctor, lock, lint, test, analyze, launch, export, import, ci, ota, template) mais `cd`, `pwd`, `history` e `help [topico]` (ex. `help device-use`) |
@@ -368,6 +369,7 @@ CLI (Cobra) → Use Cases → Domain Entities → Templates → Projeto Gerado
 | [documentation/HMR_SYSTEM.md](documentation/HMR_SYSTEM.md) | Documentacao HMR |
 | [documentation/UPDATE_SYSTEM.md](documentation/UPDATE_SYSTEM.md) | Sistema de atualizacoes |
 | [documentation/SELF_CONTAINED_BINARY.md](documentation/SELF_CONTAINED_BINARY.md) | Binario autossuficiente, overrides e instalacao global |
+| [documentation/MCP.md](documentation/MCP.md) | Servidor MCP para clientes de IA: ferramentas, workspace, seguranca |
 | [PRD/workflow.md](PRD/workflow.md) | Product Requirements Document |
 
 ---

@@ -99,6 +99,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newCICmd())
 	cmd.AddCommand(newOTACmd())
 	cmd.AddCommand(newTemplateCmd(cfg, createUC))
+	cmd.AddCommand(newMCPCmd(cfg))
 	cmd.AddCommand(newCompletionCmd())
 
 	return cmd
