@@ -137,6 +137,24 @@ Status: `done` = proven on `test` and promoted to `beta`;
 | 10 | `internal/usecase`, in pieces | done | The whole monolith as one Gecko package, pieces below; build pipeline and hardening last, with a signed-APK proof. 227 ported cases pass (475 total in the beta), a real template project and a real WebApp project were created and release-built by the beta binary itself, and the android/arm64 beta ran on the owner's Termux listing his known device. The beta consumer gained `create` (flag form), `build` and `device --list`; the interactive wizard and the guided device flows stay for the CLI slice. |
 | 11 | `internal/delivery/cli` | done | Whole command line on cobra/pflag via `gpm` (decision measured below): every command and flag of the official surface, canonical device forms, hyphen help, humanized errors, staged wizard with asterisk-masked password, shell delegating to the same commands, completions for bash/zsh/fish/powershell. 29 new Gecko tests, 504 total pass; the beta created a project, release-built a signed APK, ran the wizard in a 44-column pseudo-terminal, and the android/arm64 beta listed the owner's known device on his Termux. The beta-only subset commands of earlier slices are gone: the surface is the official one, plus the experimental warning. |
 
+## Post-migration parity: preview + scan (2026-12-28)
+
+`tamk preview` (PNG without installing: faithful WebApp
+screenshot via headless Chromium, faithful Compose via the
+Android CLI preview engine when installed, labeled approximate
+wireframe otherwise) and `tamk scan` (embedded security audit
+plus optional jadx/apktool deep pass) landed on the official Go
+line and were mirrored here with the same CLI flags, MCP tools
+(`list_previews`, `preview_app` returning PNG image content,
+`scan_app`; 21 tools total), JSON schema and finding ids. The
+Gecko port needed three named adaptations, none visible in the
+wire format: the scan report field is `ToolStatuses` in Gecko
+(`Tools` collides with lowercase `tools` fields in the package;
+JSON stays `tools`), the recursive XML wireframe converter is a
+named function (Gecko null analysis rejects the recursive
+closure), and map-index `++` is written as `+= 1`. Preview/scan
+tests: 8 new cases, all passing; MCP catalog test updated to 21.
+
 ## Friction found in slice 1
 
 - Two files of the same package cannot import the same module

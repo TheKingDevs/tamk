@@ -1,5 +1,6 @@
 package mcp
 
+import serverBase64 from "encoding/base64"
 import serverBufio from "bufio"
 import serverContext from "context"
 import serverJson from "encoding/json"
@@ -59,6 +60,15 @@ interface Dependencies {
 interface TextResult {
   structured: any
   text: string
+}
+
+// ImageResult carries a PNG beside the structured result; the
+// server turns it into MCP image content so the agent can show
+// the preview to the user.
+interface ImageResult {
+  structured: any
+  text: string
+  png: []byte
 }
 
 interface ToolDef {
@@ -525,7 +535,12 @@ func (s: *Server) callTool(ctx: serverContext.Context, req: RpcRequest, modern: 
       })
   }
   var text = ""
-  if (var withText, ok = value.(TextResult); ok) {
+  var imagePNG: []byte
+  if (var withImage, ok = value.(ImageResult); ok) {
+    text = withImage.text
+    value = withImage.structured
+    imagePNG = withImage.png
+  } else if (var withText, ok = value.(TextResult); ok) {
     text = withText.text
     value = withText.structured
   } else {
@@ -538,8 +553,16 @@ func (s: *Server) callTool(ctx: serverContext.Context, req: RpcRequest, modern: 
     }
     text = string(data)
   }
+  var content = []any{map[string]any{"type": "text", "text": text}}
+  if (len(imagePNG) > 0) {
+    content = append(content, map[string]any{
+        "type":     "image",
+        "data":     serverBase64.StdEncoding.EncodeToString(imagePNG),
+        "mimeType": "image/png",
+      })
+  }
   return s.result(req, modern, map[string]any{
-      "content":           []any{map[string]any{"type": "text", "text": text}},
+      "content":           content,
       "structuredContent": value,
       "isError":           false,
     })

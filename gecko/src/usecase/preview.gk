@@ -1,0 +1,1075 @@
+package usecase
+
+import previewContext from "context"
+import previewSha256 from "crypto/sha256"
+import previewHex from "encoding/hex"
+import previewXml from "encoding/xml"
+import previewHash from "hash"
+import previewImage from "image"
+import previewColor from "image/color"
+import previewDraw from "image/draw"
+import previewPng from "image/png"
+import previewIo from "io"
+import previewNet from "net"
+import previewUrl from "net/url"
+import previewOs from "os"
+import previewExec from "os/exec"
+import previewFilepath from "path/filepath"
+import previewRegexp from "regexp"
+import previewSort from "sort"
+import previewStrings from "strings"
+import previewTime from "time"
+import previewXdraw from "golang.org/x/image/draw"
+import previewFont from "golang.org/x/image/font"
+import previewBasicfont from "golang.org/x/image/font/basicfont"
+import previewFixed from "golang.org/x/image/math/fixed"
+import previewEntity from "tamk/entity"
+import previewFilesystem from "tamk/filesystem"
+
+// Preview fidelity levels. A faithful preview is rendered by the
+// same engine family the app runs on (headless Chromium for a
+// WebApp, the Android preview renderer for Compose). An
+// approximate preview is a wireframe drawn from the source tree;
+// it is labeled as such in the result and in the PNG itself so an
+// agent never presents it as a screenshot.
+const (
+  PreviewFaithful    = "faithful"
+  PreviewApproximate = "approximate"
+)
+
+// PreviewOptions selects one screen of one project to render.
+interface PreviewOptions {
+  ProjectPath: string
+  OutputPath: string // empty: <project>/.tamk/preview.png
+  Width: int // default 412
+  Height: int // default 915
+  Theme: string // "light" (default) or "dark"
+  Screen: string // entry name from ListPreviews; empty: main screen
+  // AllowNetwork permits rendering an external WebApp URL. It is
+  // off by default: a preview must never fetch the network
+  // because a model asked for a picture.
+  AllowNetwork: bool
+  // Faithful refuses the approximate wireframe fallback: when no
+  // real engine is available the preview fails naming the setup
+  // step instead of returning a drawing.
+  Faithful: bool
+}
+
+// PreviewResult describes one rendered PNG.
+interface PreviewResult {
+  SchemaVersion: int `json:"schemaVersion"`
+  Project: string `json:"project"`
+  Type: string `json:"type"`
+  Framework: string `json:"framework,omitempty"`
+  Screen: string `json:"screen"`
+  Engine: string `json:"engine"`
+  Fidelity: string `json:"fidelity"`
+  Path: string `json:"path"`
+  Width: int `json:"width"`
+  Height: int `json:"height"`
+  Size: int64 `json:"size"`
+  SHA256: string `json:"sha256"`
+  Cached: bool `json:"cached"`
+  Warnings: []string `json:"warnings,omitempty"`
+}
+
+// PreviewEntry is one renderable screen discovered in a project.
+interface PreviewEntry {
+  Name: string `json:"name"`
+  Kind: string `json:"kind"` // webapp, compose-preview, compose-screen, layout, console
+  Source: string `json:"source"`
+  Fidelity: string `json:"fidelity"`
+}
+
+// PreviewCatalog lists what preview_app can render for a project.
+interface PreviewCatalog {
+  SchemaVersion: int `json:"schemaVersion"`
+  Project: string `json:"project"`
+  Type: string `json:"type"`
+  Framework: string `json:"framework,omitempty"`
+  Entries: []PreviewEntry `json:"entries"`
+}
+
+func loadPreviewProject(projectPath: string): (*previewEntity.Project, error) {
+  var repo = previewFilesystem.ProjectRepositoryAsContract()
+  var project, err = repo.Load(previewContext.Background(), projectPath)
+  if (err != null) {
+    return null, error(`no tamk project at ${projectPath} (no readable tamk.config)`)
+  }
+  return project, null
+}
+
+// ListPreviews discovers the screens preview can render without
+// executing project code: the WebApp entry, @Preview composables
+// and the main Compose screen, XML layouts, or the console entry.
+func ListPreviews(projectPath: string): (PreviewCatalog, error) {
+  var project, err = loadPreviewProject(projectPath)
+  if (err != null) {
+    return PreviewCatalog{}, err
+  }
+  var catalog = PreviewCatalog{
+    SchemaVersion: 1,
+    Project:       project.Name,
+    Type:          string(project.Type),
+    Framework:     string(project.UIFramework),
+    Entries:       []PreviewEntry{},
+  }
+  switch (project.Type) {
+    case previewEntity.ProjectTypeWebApp: {
+      var source = "src/main/assets/index.html"
+      if (project.WebMode == previewEntity.WebContentExternal) {
+        source = "web_url in tamk.config"
+      }
+      catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "webapp", Source: source, Fidelity: PreviewFaithful})
+    }
+    case previewEntity.ProjectTypeConsole: {
+      catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "console", Source: "src/main/kotlin", Fidelity: PreviewApproximate})
+    }
+    case previewEntity.ProjectTypeUIAPK: {
+      if (project.UIFramework == previewEntity.UIFrameworkCompose) {
+        catalog.Entries = append(catalog.Entries, discoverComposePreviews(projectPath)...)
+        if (len(catalog.Entries) == 0) {
+          catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "compose-screen", Source: "src/main/kotlin", Fidelity: PreviewApproximate})
+        }
+      } else {
+        var layouts, _ = previewFilepath.Glob(previewFilepath.Join(projectPath, "res", "layout", "*.xml"))
+        previewSort.Strings(layouts)
+        for (var layout of layouts) {
+          var name = previewStrings.TrimSuffix(previewFilepath.Base(layout), ".xml")
+          catalog.Entries = append(catalog.Entries, PreviewEntry{
+              Name: name, Kind: "layout",
+              Source:   "res/layout/" + previewFilepath.Base(layout),
+              Fidelity: PreviewApproximate,
+            })
+        }
+        if (len(catalog.Entries) == 0) {
+          catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "layout", Source: "res/layout", Fidelity: PreviewApproximate})
+        }
+      }
+    }
+  }
+  return catalog, null
+}
+
+var composePreviewPattern = previewRegexp.MustCompile(`(?s)@Preview(?:\([^)]*\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*(?:private\s+|internal\s+)?fun\s+(\w+)\s*\(`)
+
+func discoverComposePreviews(projectPath: string): []PreviewEntry {
+  var entries: []PreviewEntry
+  var root = previewFilepath.Join(projectPath, "src", "main", "kotlin")
+  _ = previewFilepath.WalkDir(root, func(path: string, entry: previewOs.DirEntry, err: error): error {
+      if (err != null || entry.IsDir() || !previewStrings.HasSuffix(path, ".kt")) {
+        return null
+      }
+      var data, readErr = previewOs.ReadFile(path) // #nosec G304 -- project sources the owner pointed preview at
+      if (readErr != null) {
+        return null
+      }
+      var rel, _ = previewFilepath.Rel(projectPath, path)
+      for (var match of composePreviewPattern.FindAllStringSubmatch(string(data), -1)) {
+        entries = append(entries, PreviewEntry{
+            Name: match[1], Kind: "compose-preview",
+            Source: previewFilepath.ToSlash(rel), Fidelity: PreviewFaithful,
+          })
+      }
+      return null
+    })
+  previewSort.Slice(entries, func(i: int, j: int): bool { return entries[i].Name < entries[j].Name })
+  return entries
+}
+
+// RenderPreview renders one screen to a PNG without installing or
+// running the app. Results are cached under <project>/.tamk by a
+// hash of the sources, options and engine, so a changed screen
+// never serves a stale image.
+func RenderPreview(ctx: previewContext.Context, opts: PreviewOptions): (PreviewResult, error) {
+  if (opts.Width == 0) {
+    opts.Width = 412
+  }
+  if (opts.Height == 0) {
+    opts.Height = 915
+  }
+  if (opts.Width < 240 || opts.Width > 1600 || opts.Height < 320 || opts.Height > 3200) {
+    return PreviewResult{}, error(`preview size ${opts.Width:d}x${opts.Height:d} is out of range (width 240-1600, height 320-3200)`)
+  }
+  if (opts.Theme == "") {
+    opts.Theme = "light"
+  }
+  if (opts.Theme != "light" && opts.Theme != "dark") {
+    return PreviewResult{}, error(`preview theme must be light or dark, got ${quote(opts.Theme)}`)
+  }
+  var project, err = loadPreviewProject(opts.ProjectPath)
+  if (err != null) {
+    return PreviewResult{}, err
+  }
+  var catalog, errNext1 = ListPreviews(opts.ProjectPath)
+  err = errNext1
+  if (err != null) {
+    return PreviewResult{}, err
+  }
+  var entry, errNext2 = pickPreviewEntry(catalog, opts.Screen, project)
+  err = errNext2
+  if (err != null) {
+    return PreviewResult{}, err
+  }
+  var output = opts.OutputPath
+  if (output == "") {
+    output = previewFilepath.Join(opts.ProjectPath, ".tamk", "preview.png")
+  }
+  if (!previewStrings.HasSuffix(previewStrings.ToLower(output), ".png")) {
+    return PreviewResult{}, error(`preview output must be a .png file, got ${previewFilepath.Base(output)}`)
+  }
+  var engine, fidelity = previewEngineFor(project, entry, opts)
+  if (opts.Faithful && fidelity != PreviewFaithful) {
+    return PreviewResult{}, faithfulUnavailableError(project, entry)
+  }
+  var cacheKey = previewCacheKey(opts, project, entry, engine)
+  var cacheDir = previewFilepath.Join(opts.ProjectPath, ".tamk", "preview-cache")
+  var cacheFile = previewFilepath.Join(cacheDir, cacheKey+".png")
+  var result = PreviewResult{
+    SchemaVersion: 1, Project: project.Name, Type: string(project.Type),
+    Framework: string(project.UIFramework), Screen: entry.Name,
+    Engine: engine, Fidelity: fidelity, Path: output,
+    Width: opts.Width, Height: opts.Height,
+  }
+  var data, errNext3 = previewOs.ReadFile(cacheFile)
+  err = errNext3
+  if (err == null && isPNG(data)) {
+    // #nosec G304 -- cache inside the project
+    var err = writePreviewFile(output, data)
+    if (err != null) {
+      return PreviewResult{}, err
+    }
+    result.Cached = true
+    return finishPreviewResult(result, data), null
+  }
+  var dataNext4, actualFidelity, warnings, errNext5 = renderPreviewPNG(ctx, opts, project, entry, engine)
+  data = dataNext4
+  err = errNext5
+  if (err != null) {
+    return PreviewResult{}, err
+  }
+  result.Fidelity = actualFidelity
+  if (actualFidelity == PreviewApproximate && engine != "tamk-wireframe") {
+    result.Engine = "tamk-wireframe"
+  }
+  result.Warnings = warnings
+  err = writePreviewFile(output, data)
+  if (err != null) {
+    return PreviewResult{}, err
+  }
+  _ = previewOs.MkdirAll(cacheDir, 0o750)
+  _ = previewOs.WriteFile(cacheFile, data, 0o600)
+  return finishPreviewResult(result, data), null
+}
+
+func pickPreviewEntry(catalog: PreviewCatalog, screen: string, project: *previewEntity.Project): (PreviewEntry, error) {
+  if (screen != "") {
+    for (var entry of catalog.Entries) {
+      if (entry.Name == screen) {
+        return entry, null
+      }
+    }
+    var names = make([]string, 0, len(catalog.Entries))
+    for (var entry of catalog.Entries) {
+      names = append(names, entry.Name)
+    }
+    return PreviewEntry{}, error(`no preview screen ${quote(screen)} in ${project.Name}; available: ${previewStrings.Join(names, ", ")}`)
+  }
+  // Default: the main screen. For XML that is activity_main; for
+  // Compose the first @Preview; otherwise the first entry.
+  for (var entry of catalog.Entries) {
+    if (entry.Name == "activity_main" || entry.Name == "main") {
+      return entry, null
+    }
+  }
+  if (len(catalog.Entries) > 0) {
+    return catalog.Entries[0], null
+  }
+  return PreviewEntry{}, error(`no previewable screen found in ${project.Name}`)
+}
+
+// previewEngineFor names the engine that will render and the
+// fidelity it honestly delivers in this environment.
+func previewEngineFor(project: *previewEntity.Project, entry: PreviewEntry, opts: PreviewOptions): (string, string) {
+  switch (project.Type) {
+    case previewEntity.ProjectTypeWebApp: {
+      return "chromium-headless", PreviewFaithful
+    }
+    case previewEntity.ProjectTypeConsole: {
+      return "tamk-wireframe", PreviewApproximate
+    }
+    default {
+      if (project.UIFramework == previewEntity.UIFrameworkCompose && androidPreviewCLI() != "") {
+        return "android-cli-preview", PreviewFaithful
+      }
+      return "tamk-wireframe", PreviewApproximate
+    }
+  }
+}
+
+func faithfulUnavailableError(project: *previewEntity.Project, entry: PreviewEntry): error {
+  if (project.UIFramework == previewEntity.UIFrameworkCompose) {
+    return error(`no faithful Compose preview engine is available here: install the Android CLI (its 'android preview render' renders @Preview composables to PNG without a device) or set TAMK_ANDROID_CLI to its path; without it, preview returns a labeled approximate wireframe`)
+  }
+  return error(`no faithful preview engine is available for this project type here; preview returns a labeled approximate wireframe, or install the app to see the real screen`)
+}
+
+func finishPreviewResult(result: PreviewResult, data: []byte): PreviewResult {
+  var sum = previewSha256.Sum256(data)
+  result.Size = int64(len(data))
+  result.SHA256 = previewHex.EncodeToString(sum[:])
+  var cfg, _, err = previewImage.DecodeConfig(previewStrings.NewReader(string(data)))
+  if (err == null) {
+    result.Width, result.Height = cfg.Width, cfg.Height
+  }
+  return result
+}
+
+func isPNG(data: []byte): bool {
+  return len(data) >= 8 && string(data[1:4]) == "PNG"
+}
+
+func writePreviewFile(path: string, data: []byte): error {
+  var err = previewOs.MkdirAll(previewFilepath.Dir(path), 0o750)
+  if (err != null) {
+    return err
+  }
+  return previewOs.WriteFile(path, data, 0o600)
+}
+
+func previewCacheKey(opts: PreviewOptions, project: *previewEntity.Project, entry: PreviewEntry, engine: string): string {
+  var h = previewSha256.New()
+  print(h, `${project.Type}|${project.UIFramework}|${entry.Name}|${opts.Width:d}x${opts.Height:d}|${opts.Theme}|${opts.AllowNetwork:t}|${opts.Faithful:t}\n`)
+  print(h, `engine=${engine}\n`)
+  hashPreviewSources(h, opts.ProjectPath, project)
+  return previewHex.EncodeToString(h.Sum(null))[:32]
+}
+
+// hashPreviewSources folds the files a preview can show into the
+// cache key. Bounded: at most 2000 files, 64 MiB hashed.
+func hashPreviewSources(h: previewHash.Hash, projectPath: string, project: *previewEntity.Project) {
+  var roots = []string{"tamk.config", "res", "src/main/kotlin", "src/main/assets"}
+  var files: []string
+  for (var root of roots) {
+    var full = previewFilepath.Join(projectPath, previewFilepath.FromSlash(root))
+    var info, err = previewOs.Stat(full)
+    if (err != null) {
+      continue
+    }
+    if (!info.IsDir()) {
+      files = append(files, full)
+      continue
+    }
+    _ = previewFilepath.WalkDir(full, func(path: string, entry: previewOs.DirEntry, err: error): error {
+        if (err == null && !entry.IsDir() && entry.Type()&previewOs.ModeSymlink == 0) {
+          files = append(files, path)
+        }
+        return null
+      })
+  }
+  previewSort.Strings(files)
+  var hashed: int64
+  for (var i, file of files) {
+    if (i >= 2000 || hashed > 64<<20) {
+      break
+    }
+    var rel, _ = previewFilepath.Rel(projectPath, file)
+    print(h, `${previewFilepath.ToSlash(rel)}\n`)
+    var f, err = previewOs.Open(file) // #nosec G304 -- project sources
+    if (err != null) {
+      continue
+    }
+    var n, _ = previewIo.Copy(h, previewIo.LimitReader(f, 8<<20))
+    hashed += n
+    _ = f.Close()
+  }
+}
+
+func renderPreviewPNG(ctx: previewContext.Context, opts: PreviewOptions, project: *previewEntity.Project, entry: PreviewEntry, engine: string): ([]byte, string, []string, error) {
+  switch (engine) {
+    case "chromium-headless": {
+      var data, warnings, err = renderWebPreview(ctx, opts, project)
+      return data, PreviewFaithful, warnings, err
+    }
+    case "android-cli-preview": {
+      var data, err = renderAndroidCLIPreview(ctx, opts, project, entry)
+      if (err == null) {
+        return data, PreviewFaithful, null, null
+      }
+      if (opts.Faithful) {
+        return null, "", null, err
+      }
+      // A present-but-failing engine must not silently become a
+      // wireframe the agent mistakes for the real screen; the
+      // warning travels with the result.
+      var dataNext6, wireErr = renderWireframePreview(opts, project, entry)
+      data = dataNext6
+      return data, PreviewApproximate, []string{"android preview engine failed (" + err.Error() + "); showing a labeled approximate wireframe instead"}, wireErr
+    }
+    default {
+      var data, err = renderWireframePreview(opts, project, entry)
+      return data, PreviewApproximate, null, err
+    }
+  }
+}
+
+// --- WebApp: headless Chromium ------------------------------------
+func findChromium(): string {
+  var env = previewOs.Getenv("TAMK_CHROME")
+  if (env != "") {
+    var _, err = previewOs.Stat(env)
+    if (err == null) {
+      return env
+    }
+    return ""
+  }
+  for (var name of []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome", "chrome-headless-shell", "microsoft-edge"}) {
+    var path, err = previewExec.LookPath(name)
+    if (err == null) {
+      return path
+    }
+  }
+  for (var path of []string{
+    "/usr/bin/chromium", "/usr/bin/google-chrome",
+    "/opt/google/chrome/chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  }) {
+    var _, err = previewOs.Stat(path)
+    if (err == null) {
+      return path
+    }
+  }
+  return ""
+}
+
+func renderWebPreview(ctx: previewContext.Context, opts: PreviewOptions, project: *previewEntity.Project): ([]byte, []string, error) {
+  var target: string
+  var warnings: []string
+  if (project.WebMode == previewEntity.WebContentExternal) {
+    if (!opts.AllowNetwork) {
+      return null, null, error(`external WebApp preview fetches ${redactURL(project.WebURL)} over the network; pass --allow-network (CLI) or allow_network=true (MCP) to opt in`)
+    }
+    var err = validatePreviewURL(project.WebURL)
+    if (err != null) {
+      return null, null, err
+    }
+    target = project.WebURL
+  } else {
+    var index = previewFilepath.Join(opts.ProjectPath, "src", "main", "assets", "index.html")
+    var _, err = previewOs.Stat(index)
+    if (err != null) {
+      return null, null, error(`internal WebApp has no src/main/assets/index.html to preview`)
+    }
+    var abs, errNext7 = previewFilepath.Abs(index)
+    err = errNext7
+    if (err != null) {
+      return null, null, err
+    }
+    target = (&previewUrl.URL{Scheme: "file", Path: previewFilepath.ToSlash(abs)}).String()
+  }
+  var chrome = findChromium()
+  if (chrome == "") {
+    return null, null, error(`no headless Chromium found for the WebApp preview: install Chromium/Chrome or set TAMK_CHROME to its path; tamk does not download a browser silently`)
+  }
+  var scratch, err = previewOs.MkdirTemp("", "tamk-preview-*")
+  if (err != null) {
+    return null, null, err
+  }
+  defer previewOs.RemoveAll(scratch)
+  var shot = previewFilepath.Join(scratch, "shot.png")
+  var args = []string{
+    "--headless=new", "--disable-gpu", "--hide-scrollbars",
+    "--no-first-run", "--no-default-browser-check",
+    "--disable-extensions", "--mute-audio",
+    "--user-data-dir=" + previewFilepath.Join(scratch, "profile"),
+    `--window-size=${opts.Width:d},${opts.Height:d}`,
+    "--force-device-scale-factor=1",
+    "--virtual-time-budget=8000",
+    "--screenshot=" + shot,
+  }
+  if (!opts.AllowNetwork) {
+    // Local assets only: external fonts/CDN in the template
+    // must not turn a preview into a network fetch. The page
+    // still renders with local CSS and fallback fonts.
+    args = append(args, "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost")
+    warnings = append(warnings, "network disabled for the preview; external fonts/CDN assets fall back to local rendering")
+  }
+  if (opts.Theme == "dark") {
+    args = append(args, "--force-dark-mode")
+  }
+  if (previewOs.Geteuid() == 0) {
+    // Chromium refuses to start as root with its sandbox;
+    // containers and some Termux setups run as uid 0. The
+    // profile is still throwaway and network stays off
+    // unless the owner opted in.
+    args = append(args, "--no-sandbox")
+    warnings = append(warnings, "Chromium ran with --no-sandbox because the process uid is 0")
+  }
+  args = append(args, target)
+  var runCtx, cancel = previewContext.WithTimeout(ctx, 60*previewTime.Second)
+  defer cancel()
+  var cmd = previewExec.CommandContext(runCtx, chrome, args...) // #nosec G204 -- resolved browser, fixed argv, target validated
+  var out, errNext8 = cmd.CombinedOutput()
+  err = errNext8
+  var data, readErr = previewOs.ReadFile(shot) // #nosec G304 -- our own scratch file
+  if (readErr != null || !isPNG(data)) {
+    var detail = previewStrings.TrimSpace(string(out))
+    if (len(detail) > 300) {
+      detail = detail[len(detail)-300:]
+    }
+    return null, null, error(`headless Chromium did not produce a screenshot: ${err:v} ${detail}`)
+  }
+  return data, warnings, null
+}
+
+// validatePreviewURL refuses non-http(s) and private/metadata
+// targets for an external preview, even though the URL comes from
+// the owner's config: a model must not turn preview into an SSRF
+// probe of the local network.
+func validatePreviewURL(raw: string): error {
+  var parsed, err = previewUrl.Parse(raw)
+  if (err != null || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "") {
+    return error(`external WebApp URL ${quote(redactURL(raw))} is not a valid http(s) URL`)
+  }
+  var host = parsed.Hostname()
+  var ip = previewNet.ParseIP(host)
+  if (ip != null) {
+    if (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) {
+      return error(`external WebApp preview refuses private or loopback target ${host}`)
+    }
+    return null
+  }
+  if (host == "localhost" || previewStrings.HasSuffix(host, ".local") || previewStrings.HasSuffix(host, ".internal")) {
+    return error(`external WebApp preview refuses local target ${host}`)
+  }
+  return null
+}
+
+func redactURL(raw: string): string {
+  var parsed, err = previewUrl.Parse(raw)
+  if (err != null || parsed.Host == "") {
+    return "[url]"
+  }
+  parsed.User = null
+  parsed.RawQuery = ""
+  parsed.Fragment = ""
+  return parsed.String()
+}
+
+// --- Compose: Android CLI preview engine --------------------------
+func androidPreviewCLI(): string {
+  var env = previewOs.Getenv("TAMK_ANDROID_CLI")
+  if (env != "") {
+    var _, err = previewOs.Stat(env)
+    if (err == null) {
+      return env
+    }
+    return ""
+  }
+  var path, err = previewExec.LookPath("android")
+  if (err == null) {
+    return path
+  }
+  return ""
+}
+
+// renderAndroidCLIPreview delegates to the Android CLI preview
+// renderer when installed. The CLI surface is young, so the
+// adapter tolerates flag spelling variants and verifies a real
+// PNG came back; anything else is an error, never a fake image.
+func renderAndroidCLIPreview(ctx: previewContext.Context, opts: PreviewOptions, project: *previewEntity.Project, entry: PreviewEntry): ([]byte, error) {
+  var cli = androidPreviewCLI()
+  if (cli == "") {
+    return null, error(`android CLI not found`)
+  }
+  var scratch, err = previewOs.MkdirTemp("", "tamk-preview-*")
+  if (err != null) {
+    return null, err
+  }
+  defer previewOs.RemoveAll(scratch)
+  var shot = previewFilepath.Join(scratch, "preview.png")
+  // The Android CLI builds a Gradle/Bazel workspace; a tamk
+  // project is neither, so prefer the exported Gradle bridge
+  // beside the project when the owner created one.
+  var workDir = opts.ProjectPath
+  var exported = opts.ProjectPath + "-gradle"
+  if (dirExists(exported)) {
+    workDir = exported
+  }
+  var fqn = entry.Name
+  if (project.PackageName != "" && !previewStrings.Contains(entry.Name, ".")) {
+    fqn = project.PackageName + "." + entry.Name
+  }
+  var args = []string{"preview", "render",
+    "--fqn", fqn,
+    "--build-working-dir", workDir,
+    "--output", shot,
+  }
+  var runCtx, cancel = previewContext.WithTimeout(ctx, 5*previewTime.Minute)
+  defer cancel()
+  var cmd = previewExec.CommandContext(runCtx, cli, args...) // #nosec G204 -- resolved Android CLI, fixed argv
+  cmd.Dir = workDir
+  var out, errNext9 = cmd.CombinedOutput()
+  err = errNext9
+  var data, readErr = previewOs.ReadFile(shot)
+  if (readErr == null && isPNG(data)) {
+    // #nosec G304 -- our scratch file
+    return data, null
+  }
+  // The renderer may treat --output as a directory.
+  var entries, readErrNext10 = previewOs.ReadDir(shot)
+  readErr = readErrNext10
+  if (readErr == null) {
+    for (var entry of entries) {
+      if (previewStrings.HasSuffix(previewStrings.ToLower(entry.Name()), ".png")) {
+        var data, err = previewOs.ReadFile(previewFilepath.Join(shot, entry.Name()))
+        if (err == null && isPNG(data)) {
+          // #nosec G304 -- renderer output in our scratch dir
+          return data, null
+        }
+      }
+    }
+  }
+  var detail = previewStrings.TrimSpace(string(out))
+  if (len(detail) > 300) {
+    detail = detail[len(detail)-300:]
+  }
+  return null, error(`android preview render failed: ${err:v} ${detail}`)
+}
+
+// --- Wireframe: XML layouts, Compose screens, console -------------
+interface WireNode {
+  Kind: string
+  Text: string
+  Hint: string
+  Children: []*WireNode
+}
+
+func renderWireframePreview(opts: PreviewOptions, project: *previewEntity.Project, entry: PreviewEntry): ([]byte, error) {
+  var root: *WireNode
+  switch () {
+    case project.Type == previewEntity.ProjectTypeConsole: {
+      root = consoleWireNode(opts.ProjectPath, project)
+    }
+    case project.UIFramework == previewEntity.UIFrameworkCompose: {
+      root = composeWireNode(opts.ProjectPath, project, entry)
+    }
+    default {
+      root = xmlWireNode(opts.ProjectPath, entry)
+    }
+  }
+  var img = drawWireframe(opts, project, entry, root)
+  var buf: previewStrings.Builder
+  var enc = &previewPng.Encoder{CompressionLevel: previewPng.BestCompression}
+  var err = enc.Encode(&PreviewBuffer{&buf}, img)
+  if (err != null) {
+    return null, err
+  }
+  return []byte(buf.String()), null
+}
+
+interface PreviewBuffer {
+  b: *previewStrings.Builder
+}
+
+func (p: *PreviewBuffer) Write(data: []byte): (int, error) {
+  return p.b.Write(data)
+}
+
+interface XMLElement {
+  XMLName: previewXml.Name
+  Attrs: []previewXml.Attr `xml:",any,attr"`
+  Children: []XMLElement `xml:",any"`
+}
+
+func (e: *XMLElement) attr(name: string): string {
+  for (var attr of e.Attrs) {
+    if (attr.Name.Local == name) {
+      return attr.Value
+    }
+  }
+  return ""
+}
+
+func xmlWireNode(projectPath: string, entry: PreviewEntry): *WireNode {
+  var layout = previewFilepath.Join(projectPath, "res", "layout", entry.Name+".xml")
+  var data, err = previewOs.ReadFile(layout) // #nosec G304 -- project layout
+  if (err != null) {
+    return &WireNode{Kind: "screen", Text: entry.Name}
+  }
+  var root: XMLElement
+  err = previewXml.Unmarshal(data, &root)
+  if (err != null) {
+    return &WireNode{Kind: "screen", Text: entry.Name}
+  }
+  var stringsMap = loadStringResources(projectPath)
+  return convertXMLWireNode(&root, 0, stringsMap)
+}
+
+func convertXMLWireNode(e: *XMLElement, depth: int, stringsMap: map[string]string): *WireNode {
+  var node = &WireNode{Kind: e.XMLName.Local}
+  node.Text = resolveResourceText(e.attr("text"), stringsMap)
+  node.Hint = resolveResourceText(e.attr("hint"), stringsMap)
+  if (node.Text == "") {
+    node.Text = resolveResourceText(e.attr("contentDescription"), stringsMap)
+  }
+  if (depth < 6) {
+    for (var i in e.Children) {
+      node.Children = append(node.Children, convertXMLWireNode(&e.Children[i], depth+1, stringsMap))
+    }
+  }
+  return node
+}
+
+interface PreviewStringResource {
+  Name: string `xml:"name,attr"`
+  Value: string `xml:",chardata"`
+}
+
+interface PreviewStringResources {
+  Strings: []PreviewStringResource `xml:"string"`
+}
+
+func previewMaxInt(a: int, b: int): int {
+  if (a > b) {
+    return a
+  }
+  return b
+}
+
+func loadStringResources(projectPath: string): map[string]string {
+  var result = map[string]string{}
+  var files, _ = previewFilepath.Glob(previewFilepath.Join(projectPath, "res", "values", "*.xml"))
+  for (var file of files) {
+    var data, err = previewOs.ReadFile(file) // #nosec G304 -- project resources
+    if (err != null) {
+      continue
+    }
+    var doc: PreviewStringResources
+    if (previewXml.Unmarshal(data, &doc) == null) {
+      for (var s of doc.Strings) {
+        result[s.Name] = previewStrings.TrimSpace(s.Value)
+      }
+    }
+  }
+  return result
+}
+
+func resolveResourceText(value: string, stringsMap: map[string]string): string {
+  if (previewStrings.HasPrefix(value, "@string/")) {
+    var resolved, ok = stringsMap[previewStrings.TrimPrefix(value, "@string/")]
+    if (ok) {
+      return resolved
+    }
+    return previewStrings.TrimPrefix(value, "@string/")
+  }
+  if (previewStrings.HasPrefix(value, "@") || previewStrings.HasPrefix(value, "?")) {
+    return ""
+  }
+  return value
+}
+
+var composeTextPattern = previewRegexp.MustCompile(`Text\(\s*(?:text\s*=\s*)?"([^"]{1,80})"`)
+var composeButtonPattern = previewRegexp.MustCompile(`Button\([^)]*\)\s*\{\s*Text\(\s*"([^"]{1,40})"`)
+
+func composeWireNode(projectPath: string, project: *previewEntity.Project, entry: PreviewEntry): *WireNode {
+  var root = &WireNode{Kind: "screen", Text: project.Name}
+  var seen = map[string]bool{}
+  var add = func(kind: string, text: string) {
+    text = previewStrings.ReplaceAll(text, "$count", "0")
+    text = previewRegexp.MustCompile(`\$\{[^}]*\}`).ReplaceAllString(text, "")
+    text = previewStrings.TrimSpace(text)
+    if (text == "" || seen[text] || len(root.Children) >= 24) {
+      return
+    }
+    seen[text] = true
+    root.Children = append(root.Children, &WireNode{Kind: kind, Text: text})
+  }
+  previewFilepath.WalkDir(previewFilepath.Join(projectPath, "src", "main", "kotlin"), func(path: string, e: previewOs.DirEntry, err: error): error {
+      if (err != null || e.IsDir() || !previewStrings.HasSuffix(path, ".kt")) {
+        return null
+      }
+      var data, readErr = previewOs.ReadFile(path) // #nosec G304 -- project sources
+      if (readErr != null) {
+        return null
+      }
+      for (var match of composeButtonPattern.FindAllStringSubmatch(string(data), -1)) {
+        add("Button", match[1])
+      }
+      for (var match of composeTextPattern.FindAllStringSubmatch(string(data), -1)) {
+        add("Text", match[1])
+      }
+      return null
+    })
+  if (len(root.Children) == 0) {
+    root.Children = append(root.Children, &WireNode{Kind: "Text", Text: entry.Name})
+  }
+  return root
+}
+
+func consoleWireNode(projectPath: string, project: *previewEntity.Project): *WireNode {
+  var root = &WireNode{Kind: "console", Text: project.Name}
+  var printlnPattern = previewRegexp.MustCompile(`println\(\s*"([^"]{1,80})"`)
+  previewFilepath.WalkDir(previewFilepath.Join(projectPath, "src", "main", "kotlin"), func(path: string, e: previewOs.DirEntry, err: error): error {
+      if (err != null || e.IsDir() || !previewStrings.HasSuffix(path, ".kt")) {
+        return null
+      }
+      var data, readErr = previewOs.ReadFile(path) // #nosec G304 -- project sources
+      if (readErr != null) {
+        return null
+      }
+      for (var match of printlnPattern.FindAllStringSubmatch(string(data), -1)) {
+        var text = previewRegexp.MustCompile(`\$\{[^}]*\}|\$\w+`).ReplaceAllString(match[1], "…")
+        if (len(root.Children) < 24) {
+          root.Children = append(root.Children, &WireNode{Kind: "line", Text: text})
+        }
+      }
+      return null
+    })
+  return root
+}
+
+// drawWireframe renders the approximate preview. The approximation
+// label is drawn into the image so a screenshot of the PNG still
+// carries its fidelity.
+func drawWireframe(opts: PreviewOptions, project: *previewEntity.Project, entry: PreviewEntry, root: *WireNode): previewImage.Image {
+  var dark = opts.Theme == "dark"
+  var bg = previewColor.RGBA{0xf7, 0xf7, 0xf8, 0xff}
+  var surface = previewColor.RGBA{0xff, 0xff, 0xff, 0xff}
+  var ink = previewColor.RGBA{0x18, 0x18, 0x1b, 0xff}
+  var muted = previewColor.RGBA{0x6b, 0x72, 0x80, 0xff}
+  var accent = previewColor.RGBA{0x25, 0x63, 0xeb, 0xff}
+  var border = previewColor.RGBA{0xd4, 0xd4, 0xd8, 0xff}
+  if (dark) {
+    bg = previewColor.RGBA{0x09, 0x09, 0x0b, 0xff}
+    surface = previewColor.RGBA{0x18, 0x18, 0x1b, 0xff}
+    ink = previewColor.RGBA{0xf4, 0xf4, 0xf5, 0xff}
+    muted = previewColor.RGBA{0xa1, 0xa1, 0xaa, 0xff}
+    border = previewColor.RGBA{0x3f, 0x3f, 0x46, 0xff}
+  }
+  var img = previewImage.NewRGBA(previewImage.Rect(0, 0, opts.Width, opts.Height))
+  previewDraw.Draw(img, img.Bounds(), &previewImage.Uniform{bg}, previewImage.Point{}, previewDraw.Src)
+  // Status bar.
+  fillRect(img, 0, 0, opts.Width, 28, surface)
+  drawText(img, 16, 19, "9:41", 13, muted, false)
+  drawTextRight(img, opts.Width-16, 19, "tamk preview", 12, muted)
+  var y = 56
+  drawText(img, 24, y, truncateRunes(project.Name, 28), 30, ink, true)
+  y += 26
+  drawText(img, 24, y, truncateRunes(entry.Name+" - approximate wireframe", 40), 14, muted, false)
+  y += 22
+  _ = drawWireChildren(img, root, 24, y, opts.Width-48, opts.Height-70, WirePalette{surface, ink, muted, accent, border})
+  // Footer label.
+  fillRect(img, 0, opts.Height-34, opts.Width, 34, surface)
+  drawText(img, 16, opts.Height-13, "APPROXIMATE PREVIEW - not a screenshot", 12, muted, true)
+  return img
+}
+
+interface WirePalette {
+  surface: previewColor.RGBA
+  ink: previewColor.RGBA
+  muted: previewColor.RGBA
+  accent: previewColor.RGBA
+  border: previewColor.RGBA
+}
+
+func drawWireChildren(img: *previewImage.RGBA, node: *WireNode, x: int, y: int, width: int, maxY: int, pal: WirePalette): int {
+  for (var child of node.Children) {
+    if (y > maxY) {
+      break
+    }
+    y = drawWireNode(img, child, x, y, width, maxY, pal)
+  }
+  return y
+}
+
+func drawWireNode(img: *previewImage.RGBA, node: *WireNode, x: int, y: int, width: int, maxY: int, pal: WirePalette): int {
+  var kind = node.Kind
+  var label = node.Text
+  if (label == "") {
+    label = node.Hint
+  }
+  switch () {
+    case kind == "RadioButton" || kind == "CheckBox" || kind == "Switch": {
+      strokeRect(img, x, y+4, 22, 22, pal.muted)
+      drawText(img, x+36, y+22, truncateRunes(firstNonEmpty(label, kind), 36), 16, pal.ink, false)
+      return y + 38
+    }
+    case previewStrings.Contains(kind, "Button"): {
+      fillRounded(img, x, y, width, 48, pal.accent)
+      drawTextCentered(img, x+width/2, y+30, truncateRunes(firstNonEmpty(label, kind), 36), 16, previewColor.RGBA{0xff, 0xff, 0xff, 0xff}, true)
+      return y + 60
+    }
+    case previewStrings.Contains(kind, "EditText") || previewStrings.Contains(kind, "TextField"): {
+      fillRounded(img, x, y, width, 52, pal.surface)
+      strokeRect(img, x, y, width, 52, pal.border)
+      drawText(img, x+14, y+32, truncateRunes(firstNonEmpty(label, "Input"), 40), 15, pal.muted, false)
+      return y + 64
+    }
+    case previewStrings.Contains(kind, "Image"): {
+      fillRounded(img, x, y, width, 120, pal.surface)
+      strokeRect(img, x, y, width, 120, pal.border)
+      drawTextCentered(img, x+width/2, y+66, truncateRunes(firstNonEmpty(label, "Image"), 36), 14, pal.muted, false)
+      return y + 132
+    }
+    case previewStrings.Contains(kind, "Text") || kind == "line": {
+      if (label == "") {
+        return y
+      }
+      var size = 16
+      if (len([]rune(label)) <= 24 && y < 220) {
+        size = 20
+      }
+      for (var line of wrapRunes(label, previewMaxInt(12, width*13/(7*size)))) {
+        if (y > maxY) {
+          break
+        }
+        drawText(img, x, y+size, line, size, pal.ink, size >= 20)
+        y += size + 8
+      }
+      return y + 6
+    }
+    case previewStrings.Contains(kind, "Layout") || previewStrings.Contains(kind, "Scroll") || previewStrings.Contains(kind, "Group") || previewStrings.Contains(kind, "Card") || kind == "screen" || kind == "console": {
+      if (len(node.Children) == 0) {
+        return y
+      }
+      var startY = y
+      var innerY = drawWireChildren(img, node, x+12, y+12, width-24, maxY, pal)
+      if (innerY > startY+24) {
+        strokeRect(img, x, startY, width, innerY-startY, pal.border)
+      }
+      return innerY + 10
+    }
+    default {
+      if (label != "") {
+        drawText(img, x, y+18, truncateRunes(kind+": "+label, 48), 14, pal.muted, false)
+        return y + 28
+      }
+      return drawWireChildren(img, node, x, y, width, maxY, pal)
+    }
+  }
+}
+
+func firstNonEmpty(values: ...string): string {
+  for (var value of values) {
+    if (previewStrings.TrimSpace(value) != "") {
+      return value
+    }
+  }
+  return ""
+}
+
+func truncateRunes(s: string, max: int): string {
+  var runes = []rune(s)
+  if (len(runes) <= max) {
+    return s
+  }
+  return string(runes[:max-1]) + "…"
+}
+
+func wrapRunes(s: string, width: int): []string {
+  var words = previewStrings.Fields(s)
+  if (len(words) == 0) {
+    return null
+  }
+  var lines: []string
+  var current = words[0]
+  for (var word of words[1:]) {
+    if (len([]rune(current))+1+len([]rune(word)) > width) {
+      lines = append(lines, current)
+      current = word
+    } else {
+      current += " " + word
+    }
+  }
+  return append(lines, current)
+}
+
+func fillRect(img: *previewImage.RGBA, x: int, y: int, w: int, h: int, c: previewColor.Color) {
+  previewDraw.Draw(img, previewImage.Rect(x, y, x+w, y+h), &previewImage.Uniform{c}, previewImage.Point{}, previewDraw.Src)
+}
+
+func fillRounded(img: *previewImage.RGBA, x: int, y: int, w: int, h: int, c: previewColor.Color) {
+  // Square corners read fine at wireframe fidelity; the label
+  // carries the honesty, not the corner radius.
+  fillRect(img, x, y, w, h, c)
+}
+
+func strokeRect(img: *previewImage.RGBA, x: int, y: int, w: int, h: int, c: previewColor.Color) {
+  fillRect(img, x, y, w, 1, c)
+  fillRect(img, x, y+h-1, w, 1, c)
+  fillRect(img, x, y, 1, h, c)
+  fillRect(img, x+w-1, y, 1, h, c)
+}
+
+// drawText renders with the bundled 7x13 bitmap face scaled to
+// the requested size. A wireframe does not justify a font
+// dependency tree; scaled bitmap text stays legible and honest.
+func drawText(img: *previewImage.RGBA, x: int, y: int, text: string, size: int, c: previewColor.Color, bold: bool) {
+  text = transliteratePreviewText(text)
+  if (text == "") {
+    return
+  }
+  var face = previewBasicfont.Face7x13
+  var width = previewFont.MeasureString(face, text).Ceil()
+  if (width <= 0) {
+    return
+  }
+  var small = previewImage.NewRGBA(previewImage.Rect(0, 0, width, 13))
+  var drawer = &previewFont.Drawer{Dst: small, Src: &previewImage.Uniform{c}, Face: face, Dot: previewFixed.P(0, 11)}
+  drawer.DrawString(text)
+  if (bold) {
+    drawer.Dot = previewFixed.P(1, 11)
+    drawer.DrawString(text)
+  }
+  var scale = float64(size) / 13.0
+  if (scale < 0.8) {
+    scale = 0.8
+  }
+  var scaledW = int(float64(width) * scale)
+  var scaledH = int(13 * scale)
+  if (scaledW <= 0 || scaledH <= 0) {
+    return
+  }
+  var dst = previewImage.Rect(x, y-scaledH+int(2*scale), x+scaledW, y+int(2*scale))
+  previewXdraw.NearestNeighbor.Scale(img, dst, small, small.Bounds(), previewXdraw.Over, null)
+}
+
+// transliteratePreviewText maps accented Latin letters to ASCII
+// for the bitmap face, which has no glyphs beyond Latin-1 basics;
+// a wireframe label stays readable instead of showing boxes.
+func transliteratePreviewText(text: string): string {
+  var replacer = previewStrings.NewReplacer(
+    "á", "a", "à", "a", "â", "a", "ã", "a", "ä", "a",
+    "é", "e", "è", "e", "ê", "e", "ë", "e",
+    "í", "i", "ì", "i", "î", "i",
+    "ó", "o", "ò", "o", "ô", "o", "õ", "o", "ö", "o",
+    "ú", "u", "ù", "u", "û", "u", "ü", "u",
+    "ç", "c", "ñ", "n",
+    "Á", "A", "À", "A", "Â", "A", "Ã", "A",
+    "É", "E", "È", "E", "Ê", "E",
+    "Í", "I", "Ó", "O", "Ô", "O", "Õ", "O",
+    "Ú", "U", "Ç", "C",
+    "·", "-", "—", "-", "–", "-", "…", "...",
+  )
+  return replacer.Replace(text)
+}
+
+func textWidth(text: string, size: int): int {
+  text = transliteratePreviewText(text)
+  var scale = float64(size) / 13.0
+  if (scale < 0.8) {
+    scale = 0.8
+  }
+  return int(float64(previewFont.MeasureString(previewBasicfont.Face7x13, text).Ceil()) * scale)
+}
+
+func drawTextRight(img: *previewImage.RGBA, right: int, y: int, text: string, size: int, c: previewColor.Color) {
+  drawText(img, right-textWidth(text, size), y, text, size, c, false)
+}
+
+func drawTextCentered(img: *previewImage.RGBA, center: int, y: int, text: string, size: int, c: previewColor.Color, bold: bool) {
+  drawText(img, center-textWidth(text, size)/2, y, text, size, c, bold)
+}
+
+export { PreviewFaithful, PreviewApproximate, PreviewOptions, PreviewResult, PreviewEntry, PreviewCatalog, ListPreviews, RenderPreview }

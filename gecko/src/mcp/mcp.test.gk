@@ -74,7 +74,7 @@ func errorCodeByID(responses: []map[string]any, id: float64): float64 {
 
 func TestMCPModernProtocol() {
   describe("mcp modern protocol", () => {
-      it("discovers and lists the 18 tools deterministically", () => {
+      it("discovers and lists the 21 tools deterministically", () => {
           var server, _ = testServer()
           var responses = rpc(server, []string{
               `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{${modernMetaJson}}}`,
@@ -87,7 +87,7 @@ func TestMCPModernProtocol() {
           var listed = resultByID(responses, 2)
           expect(listed["cacheScope"]).toBe("private")
           var tools, _ = listed["tools"].([]any)
-          expect(len(tools)).toBe(18)
+          expect(len(tools)).toBe(21)
           var names = []string{}
           for (raw of tools) {
             var tool, _ = raw.(map[string]any)
@@ -101,7 +101,7 @@ func TestMCPModernProtocol() {
             expect(properties["code"]).toBe(null)
           }
           expect(names[0]).toBe("adb_connect")
-          expect(names[17]).toBe("test_app")
+          expect(names[20]).toBe("test_app")
         })
 
       it("refuses missing metadata, unknown versions and batches", () => {

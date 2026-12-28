@@ -262,16 +262,17 @@ tamk/
 | `tamk logs` | `newLogsCmd` | Installed app logs, app lines only by default (`--all` widens, `--device <id>`, `--method`, `--source file`) |
 | `tamk setup` | `newSetupCmd` | Download build tools, extract embedded android.jar, generate debug keystore |
 | `tamk update` | `newUpdateCmd` | Check and install updates |
-| `tamk shell` | `newShellCmd` | Interactive shell delegating to the same CLI commands (create/build/dev/install/logs/device/libs/templates/doctor/lock/lint/test/analyze/launch/export/import/ci/ota/template/setup/run) plus cd/pwd/history/help; `help <topic>` accepts hyphen form (`help device-use`) like the CLI |
+| `tamk shell` | `newShellCmd` | Interactive shell delegating to the same CLI commands (create/build/dev/install/logs/device/libs/templates/doctor/lock/lint/test/analyze/preview/scan/launch/export/import/ci/ota/template/setup/run) plus cd/pwd/history/help; `help <topic>` accepts hyphen form (`help device-use`) like the CLI |
 | `tamk doctor [--json] [-p <project>]` | `newDoctorCmd` | Read-only machine/project diagnosis (tools, versions, disk, memory, devices); never provisions; non-zero exit on failure. Must use the pure `Inspect` tool API, never a resolver that downloads/extracts/repairs |
 | `tamk lock [--check]` / `tamk build --locked --report-json --profile <name>` | `newLockCmd`/`newBuildCmd` | `tamk.lock.json` SHA-256 pins + `.tamk/build-report.json`; profiles in `tamk.config` (development/staging/production + built-in debug/release, unknown fields refused) |
 | `tamk lint` / `tamk test` / `tamk analyze <apk|aab>` | `newLintCmd`/`newTestCmd`/`newAnalyzeCmd` | Tamk's own lint rules (not Android Lint), JUnit 5 JVM tests, package inspection; all `--json` schemaVersion 1 |
+| `tamk preview [-p <project>] [--list] [--screen <name>] [-o <png>]` / `tamk scan <apk|aab> [--deep]` | `newPreviewCmd`/`newScanCmd` | PNG preview without installing (WebApp faithful via headless Chromium, Compose faithful via Android CLI when installed, otherwise labeled approximate wireframe; `--faithful` refuses the wireframe) and full security scan (embedded pass always; `--deep` jadx/apktool when installed, skipped-with-setup-step when absent, never a silent download); MCP `list_previews`/`preview_app`/`scan_app` mirror them, preview returns PNG image content |
 | `tamk launch` | `newLaunchCmd` | Build + install + open + logs in one command; device resolved before password/build |
 | `tamk export` / `tamk import <gradle>` | `newExportCmd`/`newImportCmd` | Gradle bridge; import never executes Gradle, refuses unsupported constructs by name |
 | `tamk ci generate [--play-internal]` | `newCICmd` | Generated GitHub Actions for the project; Play job experimental, never executed by tamk |
 | `tamk ota keygen|pack|verify` | `newOTACmd` | Signed OTA for internal WebApp assets only |
 | `tamk template keygen|pack|install|list` | `newTemplateCmd` | Signed community templates, TOFU fingerprint pin, no registry; create via `--template author/name@version` |
-| `tamk mcp [--workspace <dir>]` | `newMCPCmd` | MCP (Model Context Protocol) stdio server for AI clients, `gecko/src/mcp`: revision 2026-07-28 stateless + legacy initialize handshake, 18 typed tools over the same use cases, confined to the workspace root after symlink resolution, password only from `TAMK_KEYSTORE_PASSWORD`, no pairing code, stdout JSON-RPC only; deliberately not in the shell. See documentation/MCP.md |
+| `tamk mcp [--workspace <dir>]` | `newMCPCmd` | MCP (Model Context Protocol) stdio server for AI clients, `gecko/src/mcp`: revision 2026-07-28 stateless + legacy initialize handshake, 21 typed tools over the same use cases, confined to the workspace root after symlink resolution, password only from `TAMK_KEYSTORE_PASSWORD`, no pairing code, stdout JSON-RPC only; deliberately not in the shell. See documentation/MCP.md |
 | `tamk libs` | `newLibsCmd` | Manage Android libraries |
 
 ### Create Flags (Non-Interactive)
