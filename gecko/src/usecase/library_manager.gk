@@ -182,48 +182,76 @@ func paintLib(code: string, text: string): string {
   return code + text + libraryManagerLogger.AnsiReset
 }
 
-func (m: *LibraryManager) ListLibraries(): error {
+// LibraryCatalogEntry is one catalog row for structured
+// consumers (the MCP list_libraries tool). The human listing
+// renders from the same rows, so the two surfaces cannot drift.
+interface LibraryCatalogEntry {
+  Key: string `json:"key"`
+  Name: string `json:"name"`
+  Category: string `json:"category"`
+  CategoryName: string `json:"categoryName"`
+  Version: string `json:"version"`
+  Description: string `json:"description"`
+  Installed: bool `json:"installed"`
+}
+
+// Catalog returns every library in the registry with its real
+// install state, ordered by category then key — the same order
+// 'tamk libs list' prints.
+func (m: *LibraryManager) Catalog(): ([]LibraryCatalogEntry, error) {
   {
     var err = m.loadRegistry()
     if (err != null) {
-      return err
+      return null, err
     }
   }
-  type entry AnonShape1de84e
-  var categories = make(map[string][]entry)
+  var entries = []LibraryCatalogEntry{}
   for (var key, lib of m.registry.Libraries) {
-    categories[lib.Category] = append(categories[lib.Category], entry{key: key, lib: lib})
+    var catName = m.registry.Categories[lib.Category]
+    if (catName == "") {
+      catName = lib.Category
+    }
+    entries = append(entries, LibraryCatalogEntry{
+        Key: key, Name: lib.Name, Category: lib.Category,
+        CategoryName: catName, Version: lib.Version,
+        Description: lib.Description,
+        Installed: m.isInstalled(lib.Artifact),
+      })
   }
-  for (var cat in categories) {
-    libraryManagerSort.Slice(categories[cat], func(i: int, j: int): bool{ return categories[cat][i].key < categories[cat][j].key })
+  libraryManagerSort.Slice(entries, func(i: int, j: int): bool {
+      if (entries[i].Category != entries[j].Category) {
+        return entries[i].Category < entries[j].Category
+      }
+      return entries[i].Key < entries[j].Key
+    })
+  return entries, null
+}
+
+func (m: *LibraryManager) ListLibraries(): error {
+  var entries, err = m.Catalog()
+  if (err != null) {
+    return err
   }
-  var sortedCats = make([]string, 0, len(categories))
-  for (var cat in categories) {
-    sortedCats = append(sortedCats, cat)
-  }
-  libraryManagerSort.Strings(sortedCats)
   println()
   println("  Available libraries:")
   println()
-  for (var cat of sortedCats) {
-    var catName = m.registry.Categories[cat]
-    if (catName == "") {
-      catName = cat
-    }
-    print(`  ${paintLib(libraryManagerLogger.AnsiYellow+libraryManagerLogger.AnsiBold, catName)}
-`)
-    for (var e of categories[cat]) {
-      var lib = e.lib
-      var installed = m.isInstalled(lib.Artifact)
-      var status = paintLib(libraryManagerLogger.AnsiGray, "[not installed]")
-      if (installed) {
-        status = paintLib(libraryManagerLogger.AnsiGreen, "[installed]")
+  var currentCategory = ""
+  for (var entry of entries) {
+    if (entry.Category != currentCategory) {
+      if (currentCategory != "") {
+        println()
       }
-      print(`    ${paintLib(libraryManagerLogger.AnsiCyan, `${e.key:-30s}`)} ${lib.Version} ${status}
-`)
-      print(`      ${lib.Description}
-`)
+      currentCategory = entry.Category
+      print(`  ${paintLib(libraryManagerLogger.AnsiYellow+libraryManagerLogger.AnsiBold, entry.CategoryName)}\n`)
     }
+    var status = paintLib(libraryManagerLogger.AnsiGray, "[not installed]")
+    if (entry.Installed) {
+      status = paintLib(libraryManagerLogger.AnsiGreen, "[installed]")
+    }
+    print(`    ${paintLib(libraryManagerLogger.AnsiCyan, `${entry.Key:-30s}`)} ${entry.Version} ${status}\n`)
+    print(`      ${entry.Description}\n`)
+  }
+  if (len(entries) > 0) {
     println()
   }
   return null
@@ -495,4 +523,4 @@ func copyFileAtomic(src: string, dest: string): error {
   return libraryManagerOs.Rename(tmpName, dest)
 }
 
-export { NewLibraryManager, ListLibraries, InstallLibrary, RemoveLibrary, JarPaths, AARPaths, GetClasspath, GetInstalledLibraries, LibraryInfo, LibraryRegistry, LibraryManager }
+export { NewLibraryManager, Catalog, LibraryCatalogEntry, ListLibraries, InstallLibrary, RemoveLibrary, JarPaths, AARPaths, GetClasspath, GetInstalledLibraries, LibraryInfo, LibraryRegistry, LibraryManager }

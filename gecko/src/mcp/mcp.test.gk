@@ -1,0 +1,197 @@
+package mcp
+
+import mcpTestBytes from "bytes"
+import mcpTestContext from "context"
+import mcpTestJson from "encoding/json"
+import mcpTestOs from "os"
+import mcpTestFilepath from "path/filepath"
+import mcpTestStrings from "strings"
+import { describe, expect, it } from "gecko/test"
+import mcpTestConfig from "tamk/config"
+
+// The beta MCP server must speak the identical wire protocol
+// and catalog as the official line: modern 2026-07-28
+// stateless, legacy initialize handshake, workspace
+// confinement and no secret arguments.
+const modernMetaJson: string = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
+
+func testServer(): (*Server, string) {
+  var workspace, _ = mcpTestOs.MkdirTemp("", "tamk-mcp-test-")
+  var home, _ = mcpTestOs.MkdirTemp("", "tamk-mcp-home-")
+  mcpTestOs.Setenv("TAMK_HOME", home)
+  var deps, err = NewDependencies(mcpTestConfig.New(), workspace)
+  if (err != null) {
+    panic(err)
+  }
+  return NewServer(deps), workspace
+}
+
+func rpc(server: *Server, lines: []string): []map[string]any {
+  var out: mcpTestBytes.Buffer
+  var input = mcpTestStrings.Join(lines, "\n") + "\n"
+  var err = server.Serve(mcpTestContext.Background(),
+    mcpTestStrings.NewReader(input), &out)
+  if (err != null) {
+    panic(err)
+  }
+  var responses = []map[string]any{}
+  for (line of mcpTestStrings.Split(mcpTestStrings.TrimSpace(out.String()), "\n")) {
+    if (line == "") {
+      continue
+    }
+    var decoded: map[string]any
+    var decodeErr = mcpTestJson.Unmarshal([]byte(line), &decoded)
+    if (decodeErr != null) {
+      panic(decodeErr)
+    }
+    responses = append(responses, decoded)
+  }
+  return responses
+}
+
+func resultByID(responses: []map[string]any, id: float64): map[string]any {
+  for (response of responses) {
+    if (response["id"] == id) {
+      var result, _ = response["result"].(map[string]any)
+      if (result != null) {
+        return result
+      }
+    }
+  }
+  return map[string]any{}
+}
+
+func errorCodeByID(responses: []map[string]any, id: float64): float64 {
+  for (response of responses) {
+    if (response["id"] == id) {
+      var errObj, _ = response["error"].(map[string]any)
+      var code, _ = errObj["code"].(float64)
+      return code
+    }
+  }
+  return 0
+}
+
+func TestMCPModernProtocol() {
+  describe("mcp modern protocol", () => {
+      it("discovers and lists the 18 tools deterministically", () => {
+          var server, _ = testServer()
+          var responses = rpc(server, []string{
+              `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{${modernMetaJson}}}`,
+              `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{${modernMetaJson}}}`,
+            })
+          var discover = resultByID(responses, 1)
+          expect(discover["resultType"]).toBe("complete")
+          var versions, _ = discover["supportedVersions"].([]any)
+          expect(versions[0]).toBe("2026-07-28")
+          var listed = resultByID(responses, 2)
+          expect(listed["cacheScope"]).toBe("private")
+          var tools, _ = listed["tools"].([]any)
+          expect(len(tools)).toBe(18)
+          var names = []string{}
+          for (raw of tools) {
+            var tool, _ = raw.(map[string]any)
+            var name, _ = tool["name"].(string)
+            names = append(names, name)
+            var schema, _ = tool["inputSchema"].(map[string]any)
+            expect(schema["additionalProperties"]).toBe(false)
+            var properties, _ = schema["properties"].(map[string]any)
+            expect(properties["password"]).toBe(null)
+            expect(properties["pair_code"]).toBe(null)
+            expect(properties["code"]).toBe(null)
+          }
+          expect(names[0]).toBe("adb_connect")
+          expect(names[17]).toBe("test_app")
+        })
+
+      it("refuses missing metadata, unknown versions and batches", () => {
+          var server, _ = testServer()
+          var responses = rpc(server, []string{
+              `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`,
+              `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"1999-01-01","io.modelcontextprotocol/clientCapabilities":{}}}}`,
+              `[{"jsonrpc":"2.0","id":3,"method":"ping"}]`,
+              `not json`,
+            })
+          expect(int(errorCodeByID(responses, 1))).toBe(-32602)
+          expect(int(errorCodeByID(responses, 2))).toBe(-32022)
+          expect(len(responses)).toBe(4)
+        })
+
+      it("validates tool arguments without echoing secrets", () => {
+          var server, _ = testServer()
+          var responses = rpc(server, []string{
+              `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nope","arguments":{},${modernMetaJson}}}`,
+              `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"build_app","arguments":{"password":"hunter2-secret"},${modernMetaJson}}}`,
+              `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"analyze_app","arguments":{},${modernMetaJson}}}`,
+            })
+          expect(int(errorCodeByID(responses, 1))).toBe(-32602)
+          expect(int(errorCodeByID(responses, 2))).toBe(-32602)
+          expect(int(errorCodeByID(responses, 3))).toBe(-32602)
+          var encoded, _ = mcpTestJson.Marshal(responses)
+          expect(mcpTestStrings.Contains(string(encoded), "hunter2-secret")).toBe(false)
+        })
+    })
+}
+
+func TestMCPLegacyHandshake() {
+  describe("mcp legacy protocol", () => {
+      it("negotiates initialize and serves tools without modern fields", () => {
+          var server, _ = testServer()
+          var responses = rpc(server, []string{
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}`,
+              `{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+              `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_templates","arguments":{}}}`,
+              `{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}`,
+            })
+          expect(len(responses)).toBe(3)
+          var init = resultByID(responses, 1)
+          expect(init["protocolVersion"]).toBe("2025-06-18")
+          var call = resultByID(responses, 2)
+          expect(call["resultType"]).toBe(null)
+          var structured, _ = call["structuredContent"].(map[string]any)
+          var templates, _ = structured["templates"].([]any)
+          expect(len(templates)).toBe(3)
+        })
+    })
+}
+
+func TestMCPWorkspaceConfinement() {
+  describe("mcp workspace confinement", () => {
+      it("refuses traversal, absolute escapes and symlinks out", () => {
+          var server, workspace = testServer()
+          var outside, _ = mcpTestOs.MkdirTemp("", "tamk-mcp-outside-")
+          mcpTestOs.Symlink(outside, mcpTestFilepath.Join(workspace, "escape"))
+          var responses = rpc(server, []string{
+              `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"analyze_app","arguments":{"path":"../outside.apk"},${modernMetaJson}}}`,
+              `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"analyze_app","arguments":{"path":"escape/app.apk"},${modernMetaJson}}}`,
+              `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_app","arguments":{"type":"console","name":"Evil","directory":"../outside"},${modernMetaJson}}}`,
+            })
+          for (id of []float64{1, 2, 3}) {
+            var result = resultByID(responses, id)
+            expect(result["isError"]).toBe(true)
+          }
+          var _, statErr = mcpTestOs.Stat(mcpTestFilepath.Join(outside, "Evil"))
+          expect(statErr != null).toBe(true)
+        })
+
+      it("creates a console project and lists it back", () => {
+          var server, workspace = testServer()
+          var created = rpc(server, []string{
+              `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_app","arguments":{"type":"console","name":"CliTool"},${modernMetaJson}}}`,
+            })
+          var result = resultByID(created, 1)
+          expect(result["isError"]).toBe(false)
+          var structured, _ = result["structuredContent"].(map[string]any)
+          expect(structured["path"]).toBe("CliTool")
+          var _, statErr = mcpTestOs.Stat(mcpTestFilepath.Join(workspace, "CliTool", "tamk.config"))
+          expect(statErr).toBe(null)
+          var listed = rpc(server, []string{
+              `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_apps","arguments":{},${modernMetaJson}}}`,
+            })
+          var listResult = resultByID(listed, 1)
+          var listStructured, _ = listResult["structuredContent"].(map[string]any)
+          var apps, _ = listStructured["apps"].([]any)
+          expect(len(apps)).toBe(1)
+        })
+    })
+}

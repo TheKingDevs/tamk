@@ -1,0 +1,198 @@
+package mcp
+
+import wsContext from "context"
+import wsOs from "os"
+import wsFilepath from "path/filepath"
+import wsSort from "sort"
+import wsStrings from "strings"
+import wsEntity from "tamk/entity"
+import wsFilesystem from "tamk/filesystem"
+
+// Workspace is the confinement root of the MCP server: every
+// path a tool receives resolves inside it, after symlink
+// resolution, or the call is refused before any use case runs.
+// A model is not a trusted caller — prompt injection in a file
+// it read must not turn build_app into a write anywhere on the
+// disk — so this is the security boundary of the whole server.
+interface Workspace {
+  root: string
+}
+
+// newWorkspace resolves root to an absolute, symlink-free
+// directory. The root must exist: silently inventing one would
+// hide a host misconfiguration.
+func newWorkspace(root: string): (*Workspace, error) {
+  if (root == "") {
+    var cwd, err = wsOs.Getwd()
+    if (err != null) {
+      return null, err
+    }
+    root = cwd
+  }
+  var abs, err = wsFilepath.Abs(root)
+  if (err != null) {
+    return null, err
+  }
+  var info, statErr = wsOs.Stat(abs)
+  if (statErr != null) {
+    return null, error(`Workspace ${quoteString(root)} does not exist; create it or pass --Workspace with an existing folder`)
+  }
+  if (!info.IsDir()) {
+    return null, error(`Workspace ${quoteString(root)} is not a folder`)
+  }
+  var real, evalErr = wsFilepath.EvalSymlinks(abs)
+  if (evalErr != null) {
+    return null, evalErr
+  }
+  return &Workspace{root: real}, null
+}
+
+func (w: *Workspace) Root(): string {
+  return w.root
+}
+
+// resolve maps a tool-supplied path to an absolute path inside
+// the root. Relative paths join the root; absolute paths must
+// already be inside. The longest existing ancestor is resolved
+// through symlinks, so a link inside the root pointing out —
+// including one above a not-yet-created export folder — is
+// refused, not followed.
+func (w: *Workspace) resolve(path: string): (string, error) {
+  if (path == "") {
+    path = "."
+  }
+  var candidate = path
+  if (!wsFilepath.IsAbs(candidate)) {
+    candidate = wsFilepath.Join(w.root, candidate)
+  }
+  candidate = wsFilepath.Clean(candidate)
+  var existing = candidate
+  var rest = []string{}
+  while (true) {
+    var _, err = wsOs.Lstat(existing)
+    if (err == null) {
+      break
+    }
+    var parent = wsFilepath.Dir(existing)
+    if (parent == existing) {
+      break
+    }
+    rest = append([]string{wsFilepath.Base(existing)}, rest...)
+    existing = parent
+  }
+  var real, err = wsFilepath.EvalSymlinks(existing)
+  if (err != null) {
+    real = existing
+  }
+  var resolved = real
+  for (part of rest) {
+    resolved = wsFilepath.Join(resolved, part)
+  }
+  resolved = wsFilepath.Clean(resolved)
+  if (resolved != w.root && !wsStrings.HasPrefix(resolved, w.root+string(wsFilepath.Separator))) {
+    return "", error(`path ${quoteString(path)} escapes the workspace root ${quoteString(w.root)}; MCP tools only touch files inside it`)
+  }
+  return resolved, null
+}
+
+// contains reports whether an already-resolved absolute path
+// sits inside the root (used for paths the use cases produce,
+// like a created project or a default export folder).
+func (w: *Workspace) contains(path: string): bool {
+  var clean = wsFilepath.Clean(path)
+  return clean == w.root || wsStrings.HasPrefix(clean, w.root+string(wsFilepath.Separator))
+}
+
+// relative reports a resolved path the way results should show
+// it: relative to the root, "." for the root itself.
+func (w: *Workspace) relative(path: string): string {
+  var rel, err = wsFilepath.Rel(w.root, path)
+  if (err != null) {
+    return path
+  }
+  return rel
+}
+
+// resolveProject resolves path and proves it is a tamk project
+// by loading its configuration through the same repository the
+// CLI uses.
+func (w: *Workspace) resolveProject(ctx: wsContext.Context, path: string): (string, *wsEntity.Project, error) {
+  var resolved, err = w.resolve(path)
+  if (err != null) {
+    return "", null, err
+  }
+  var repo = wsFilesystem.ProjectRepositoryAsContract()
+  var project, loadErr = repo.Load(ctx, resolved)
+  if (loadErr != null) {
+    return "", null, error(`${quoteString(w.relative(resolved))} is not a tamk project (no readable tamk.config); list_apps shows the projects in this Workspace`)
+  }
+  return resolved, project, null
+}
+
+interface AppSummary {
+  Path: string `json:"path"`
+  Name: string `json:"name"`
+  Template: string `json:"template,omitempty"`
+  Type: string `json:"type"`
+  Framework: string `json:"framework,omitempty"`
+  Version: string `json:"version"`
+  PackageName: string `json:"packageName,omitempty"`
+}
+
+// listApps scans the root for tamk projects: bounded depth and
+// count, no symlink following, hidden and build folders skipped,
+// and a found project is not descended into (its internals are
+// not other projects).
+func (w: *Workspace) listApps(ctx: wsContext.Context, maxDepth: int, limit: int): ([]AppSummary, bool) {
+  var apps = []AppSummary{}
+  var truncated = false
+  var repo = wsFilesystem.ProjectRepositoryAsContract()
+  var walk: func(dir: string, depth: int) = func(dir: string, depth: int) {}
+  walk = func(dir: string, depth: int) {
+    if (truncated) {
+      return
+    }
+    var project, err = repo.Load(ctx, dir)
+    if (err == null) {
+      if (len(apps) >= limit) {
+        truncated = true
+        return
+      }
+      apps = append(apps, AppSummary{
+          Path: w.relative(dir), Name: project.Name,
+          Template: project.Template, Type: string(project.Type),
+          Framework: string(project.UIFramework),
+          Version: project.Version, PackageName: project.PackageName,
+        })
+      return
+    }
+    if (depth >= maxDepth) {
+      return
+    }
+    var entries, readErr = wsOs.ReadDir(dir)
+    if (readErr != null) {
+      return
+    }
+    var names = make([]string, 0, len(entries))
+    var dirs = make(map[string]bool)
+    for (entry of entries) {
+      if (entry.IsDir()) {
+        names = append(names, entry.Name())
+        dirs[entry.Name()] = true
+      }
+    }
+    wsSort.Strings(names)
+    for (name of names) {
+      if (wsStrings.HasPrefix(name, ".") || name == "node_modules" || name == "build") {
+        continue
+      }
+      walk(wsFilepath.Join(dir, name), depth+1)
+      if (truncated) {
+        return
+      }
+    }
+  }
+  walk(w.root, 0)
+  wsSort.Slice(apps, func(i: int, j: int): bool { return apps[i].Path < apps[j].Path })
+  return apps, truncated
+}

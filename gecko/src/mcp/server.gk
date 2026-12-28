@@ -1,0 +1,591 @@
+package mcp
+
+import serverBufio from "bufio"
+import serverContext from "context"
+import serverJson from "encoding/json"
+import serverFmt from "fmt"
+import serverIo from "io"
+import serverOs from "os"
+import serverSort from "sort"
+import serverStrings from "strings"
+import serverSync from "sync"
+import serverTime from "time"
+import serverConfig from "tamk/config"
+
+// Package mcp serves tamk to AI clients over the Model Context
+// Protocol: a stdio JSON-RPC adapter whose tools call the same
+// use cases as the CLI. It is a delivery adapter only — no
+// business rule lives here, no shell is ever assembled from
+// model input, and the keystore password is read from the
+// server environment, never from a tool argument.
+//
+// Two protocol eras are served on one stream:
+//
+//   - 2026-07-28 (current): stateless. Every request carries
+//     params._meta with io.modelcontextprotocol/protocolVersion
+//     and io.modelcontextprotocol/clientCapabilities, and
+//     server/discover reports versions, capabilities and
+//     instructions. Results carry resultType and cache hints.
+//   - 2025-11-25 and earlier: the initialize handshake, then
+//     notifications/initialized, then requests.
+//
+// The adapter is hand-rolled on the standard library on
+// purpose: an SDK dependency would enter the self-contained
+// binary and would still need a Gecko twin, while the wire
+// surface tamk needs is small and fully tested here. The
+// official Go line speaks the identical protocol.
+const ProtocolModern: string = "2026-07-28"
+
+var legacyProtocols = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+
+const maxMessageBytes: int = 1024 * 1024
+
+const serverInstructions: string = "tamk builds Android apps from this workspace. " +
+"Typical flow: list_templates, create_app, build_app, then install_app or launch_app on a device from list_devices (adb_connect reaches an already paired device; pairing a new one is a human step in 'tamk device pair'). " +
+"All paths are relative to the workspace root and cannot escape it. " +
+"The keystore password comes from the TAMK_KEYSTORE_PASSWORD environment variable of this server process; it is never a tool argument. " +
+"Run doctor when the machine setup is in doubt, and analyze_app to inspect a built APK/AAB."
+
+// Dependencies is everything the tools need, wired by the CLI
+// from the same constructors the commands use.
+interface Dependencies {
+  WorkspaceRoot: string
+  Tools: []ToolDef
+}
+
+// TextResult lets a handler override the text content block
+// (get_logs returns the log itself) while structuredContent
+// keeps the machine-readable shape.
+interface TextResult {
+  structured: any
+  text: string
+}
+
+interface ToolDef {
+  name: string
+  title: string
+  description: string
+  inputSchema: map[string]any
+  outputSchema: map[string]any
+  readOnly: bool
+  destructive: bool
+  idempotent: bool
+  openWorld: bool
+  serial: bool
+  timeout: serverTime.Duration
+  handler: func(ctx: serverContext.Context, args: map[string]any): (any, error)
+}
+
+// Server is one MCP session over a reader/writer pair.
+interface Server {
+  deps: Dependencies
+  catalogByName: map[string]ToolDef
+  order: []string
+  writeMu: serverSync.Mutex
+  serialMu: serverSync.Mutex
+  stateMu: serverSync.Mutex
+  legacyReady: bool
+  legacyVersion: string
+  inflight: map[string]serverContext.CancelFunc
+}
+
+func NewServer(deps: Dependencies): *Server {
+  var server = &Server{
+    deps: deps, catalogByName: make(map[string]ToolDef),
+    inflight: make(map[string]serverContext.CancelFunc),
+  }
+  for (tool of deps.Tools) {
+    server.catalogByName[tool.name] = tool
+    server.order = append(server.order, tool.name)
+  }
+  serverSort.Strings(server.order)
+  return server
+}
+
+func supportedVersions(): []string {
+  return append([]string{ProtocolModern}, legacyProtocols...)
+}
+
+func isLegacyVersion(version: string): bool {
+  for (candidate of legacyProtocols) {
+    if (candidate == version) {
+      return true
+    }
+  }
+  return false
+}
+
+func serverInfo(): map[string]any {
+  return map[string]any{
+    "name": "tamk", "title": "tamk — Termux APK Manager Kit",
+    "version": serverConfig.DisplayVersion(),
+  }
+}
+
+func serverCapabilities(): map[string]any {
+  return map[string]any{"tools": map[string]any{"listChanged": false}}
+}
+
+// Serve reads newline-delimited JSON-RPC until EOF or context
+// cancellation. Requests run concurrently (a long build must
+// not block list_devices); writes are serialized, and tools
+// marked serial (build/install/launch/create/export/import/
+// lock/test) never overlap each other. Nothing but JSON-RPC
+// reaches out.
+func (s: *Server) Serve(ctx: serverContext.Context, in: serverIo.Reader, out: serverIo.Writer): error {
+  var reader = serverBufio.NewReaderSize(in, 64*1024)
+  var wg: serverSync.WaitGroup
+  while (true) {
+    var line, tooLarge, err = readLine(reader)
+    if (len(line) > 0 || tooLarge) {
+      if (tooLarge) {
+        s.writeMessage(out, errorResponse(null, -32700,
+            serverFmt.Sprintf("message exceeds the %d byte limit", maxMessageBytes), null))
+      } else if (len(serverStrings.TrimSpace(string(line))) > 0) {
+        if (isHandshakeMessage(line)) {
+          // Notifications and initialize are handled in order,
+          // in the read loop: a legacy client that pipelines
+          // initialize + notifications/initialized + a request
+          // must not race its own handshake.
+          s.handle(ctx, line, out)
+        } else {
+          wg.Add(1)
+          go func(payload: []byte) {
+            defer wg.Done()
+            s.handle(ctx, payload, out)
+          }(line)
+        }
+      }
+    }
+    if (err != null) {
+      break
+    }
+    if (ctx.Err() != null) {
+      break
+    }
+  }
+  wg.Wait()
+  return null
+}
+
+// isHandshakeMessage peeks at the envelope: notifications (no
+// id) and initialize are cheap and order-sensitive, everything
+// else may run concurrently.
+func isHandshakeMessage(line: []byte): bool {
+  var peek: map[string]any
+  var err = serverJson.Unmarshal(line, &peek)
+  if (err != null) {
+    return false
+  }
+  var _, hasID = peek["id"]
+  return !hasID || peek["method"] == "initialize"
+}
+
+// readLine returns one line without its terminator. A line
+// past the cap is drained to the next newline and reported as
+// tooLarge so the stream resynchronizes instead of dying.
+func readLine(reader: *serverBufio.Reader): ([]byte, bool, error) {
+  var buf = []byte{}
+  var tooLarge = false
+  while (true) {
+    var chunk, err = reader.ReadSlice('\n')
+    if (!tooLarge) {
+      buf = append(buf, chunk...)
+      if (len(buf) > maxMessageBytes) {
+        tooLarge = true
+        buf = null
+      }
+    }
+    if (err == serverBufio.ErrBufferFull) {
+      continue
+    }
+    if (err != null) {
+      return trimLine(buf), tooLarge, err
+    }
+    return trimLine(buf), tooLarge, null
+  }
+}
+
+func trimLine(line: []byte): []byte {
+  for (len(line) > 0 && (line[len(line)-1] == '\n' || line[len(line)-1] == '\r')) {
+    line = line[:len(line)-1]
+  }
+  return line
+}
+
+interface RpcRequest {
+  jsonrpc: string
+  id: any
+  hasID: bool
+  method: string
+  params: map[string]any
+}
+
+func (s: *Server) handle(ctx: serverContext.Context, payload: []byte, out: serverIo.Writer) {
+  var raw: any
+  var decoder = serverJson.NewDecoder(serverStrings.NewReader(string(payload)))
+  decoder.UseNumber()
+  var decodeErr = decoder.Decode(&raw)
+  if (decodeErr != null) {
+    s.writeMessage(out, errorResponse(null, -32700, "parse error: invalid JSON", null))
+    return
+  }
+  var obj, isObject = raw.(map[string]any)
+  if (!isObject) {
+    // A JSON array here is a batch; MCP removed batches in
+    // 2025-06-18 and the modern revision never had them.
+    s.writeMessage(out, errorResponse(null, -32600,
+        "invalid request: expected one JSON-RPC object per line (batches are not part of MCP)", null))
+    return
+  }
+  var req = RpcRequest{params: map[string]any{}}
+  var version, _ = obj["jsonrpc"].(string)
+  req.jsonrpc = version
+  var method, _ = obj["method"].(string)
+  req.method = method
+  if (var params, ok = obj["params"].(map[string]any); ok) {
+    req.params = params
+  }
+  var id, hasID = obj["id"]
+  req.id = id
+  req.hasID = hasID
+  if (hasID && !validID(id)) {
+    s.writeMessage(out, errorResponse(null, -32600,
+        "invalid request: id must be a string or a non-null integer", null))
+    return
+  }
+  if (req.jsonrpc != "2.0" || req.method == "") {
+    if (req.hasID) {
+      s.writeMessage(out, errorResponse(req.id, -32600,
+          "invalid request: jsonrpc must be \"2.0\" and method is required", null))
+    }
+    return
+  }
+  if (!req.hasID) {
+    s.handleNotification(req)
+    return
+  }
+  var response: map[string]any
+  try {
+    response = s.dispatch(ctx, req)
+  } catch (recovered) {
+    // A panicking tool handler becomes an internal error for
+    // this request, never a dead server.
+    response = errorResponse(req.id, -32603, "internal error while handling the request", null)
+  }
+  if (response != null) {
+    s.writeMessage(out, response)
+  }
+}
+
+func validID(id: any): bool {
+  var _, isString = id.(string)
+  if (isString) {
+    return true
+  }
+  var num, isNumber = id.(serverJson.Number)
+  if (!isNumber) {
+    return false
+  }
+  var _, err = num.Int64()
+  return err == null
+}
+
+func (s: *Server) handleNotification(req: RpcRequest) {
+  switch (req.method) {
+    case "notifications/initialized": {
+      s.stateMu.Lock()
+      if (s.legacyVersion != "") {
+        s.legacyReady = true
+      }
+      s.stateMu.Unlock()
+    }
+    case "notifications/cancelled": {
+      var key = idKey(req.params["requestId"])
+      s.stateMu.Lock()
+      var cancel = s.inflight[key]
+      s.stateMu.Unlock()
+      if (cancel != null) {
+        cancel()
+      }
+    }
+    default {
+      // Unknown notifications are ignored by design.
+    }
+  }
+}
+
+func idKey(id: any): string {
+  var data, _ = serverJson.Marshal(id)
+  return string(data)
+}
+
+// dispatch routes one request. Era detection: a request with
+// modern _meta is modern; a legacy session that completed
+// initialize is legacy; anything else gets an error naming
+// both ways in, except initialize itself, which starts the
+// legacy era.
+func (s: *Server) dispatch(ctx: serverContext.Context, req: RpcRequest): map[string]any {
+  var meta, hasMeta = modernMeta(req.params)
+  if (hasMeta) {
+    return s.dispatchModern(ctx, req, meta)
+  }
+  if (req.method == "initialize") {
+    return s.handleInitialize(req)
+  }
+  s.stateMu.Lock()
+  var ready = s.legacyReady
+  s.stateMu.Unlock()
+  if (ready) {
+    return s.dispatchLegacy(ctx, req)
+  }
+  return errorResponse(req.id, -32602,
+    "missing protocol metadata: send params._meta with io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities (2026-07-28), or start with the legacy initialize handshake", null)
+}
+
+func modernMeta(params: map[string]any): (map[string]any, bool) {
+  var meta, ok = params["_meta"].(map[string]any)
+  if (!ok) {
+    return null, false
+  }
+  if (meta["io.modelcontextprotocol/protocolVersion"] == null &&
+  meta["io.modelcontextprotocol/clientCapabilities"] == null) {
+    return null, false
+  }
+  return meta, true
+}
+
+func (s: *Server) dispatchModern(ctx: serverContext.Context, req: RpcRequest, meta: map[string]any): map[string]any {
+  var version, _ = meta["io.modelcontextprotocol/protocolVersion"].(string)
+  if (version == "") {
+    return errorResponse(req.id, -32602,
+      "params._meta.io.modelcontextprotocol/protocolVersion is required", null)
+  }
+  if (version != ProtocolModern) {
+    var supported = make([]any, 0)
+    for (candidate of supportedVersions()) {
+      supported = append(supported, candidate)
+    }
+    return errorResponse(req.id, -32022,
+      `unsupported protocol version ${quoteString(version)}`,
+      map[string]any{"requested": version, "supported": supported})
+  }
+  if (var _, ok = meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any); !ok) {
+    return errorResponse(req.id, -32602,
+      "params._meta.io.modelcontextprotocol/clientCapabilities is required and must be an object", null)
+  }
+  if (req.method == "initialize") {
+    return errorResponse(req.id, -32601,
+      "initialize does not exist in protocol 2026-07-28; use server/discover", null)
+  }
+  return s.route(ctx, req, true)
+}
+
+func (s: *Server) handleInitialize(req: RpcRequest): map[string]any {
+  var requested, _ = req.params["protocolVersion"].(string)
+  if (requested == "") {
+    return errorResponse(req.id, -32602, "params.protocolVersion is required", null)
+  }
+  var negotiated = legacyProtocols[0]
+  if (isLegacyVersion(requested)) {
+    negotiated = requested
+  }
+  s.stateMu.Lock()
+  s.legacyVersion = negotiated
+  s.stateMu.Unlock()
+  return resultResponse(req.id, map[string]any{
+      "protocolVersion": negotiated,
+      "capabilities":    serverCapabilities(),
+      "serverInfo":      serverInfo(),
+      "instructions":    serverInstructions,
+    })
+}
+
+func (s: *Server) dispatchLegacy(ctx: serverContext.Context, req: RpcRequest): map[string]any {
+  return s.route(ctx, req, false)
+}
+
+func (s: *Server) route(ctx: serverContext.Context, req: RpcRequest, modern: bool): map[string]any {
+  switch (req.method) {
+    case "server/discover": {
+      if (!modern) {
+        return errorResponse(req.id, -32601,
+          "server/discover exists in protocol 2026-07-28; this session negotiated a legacy revision", null)
+      }
+      var versions = make([]any, 0)
+      for (candidate of supportedVersions()) {
+        versions = append(versions, candidate)
+      }
+      return s.result(req, modern, map[string]any{
+          "supportedVersions": versions,
+          "capabilities":      serverCapabilities(),
+          "instructions":      serverInstructions,
+          "ttlMs":             3600000,
+          "cacheScope":        "private",
+        })
+    }
+    case "ping": {
+      return s.result(req, modern, map[string]any{})
+    }
+    case "tools/list": {
+      var described = make([]any, 0, len(s.order))
+      for (name of s.order) {
+        described = append(described, describeTool(s.catalogByName[name]))
+      }
+      var result = map[string]any{"tools": described}
+      if (modern) {
+        result["ttlMs"] = 300000
+        result["cacheScope"] = "private"
+      }
+      return s.result(req, modern, result)
+    }
+    case "tools/call": {
+      return s.callTool(ctx, req, modern)
+    }
+    default {
+      return errorResponse(req.id, -32601, `method not found: ${req.method}`, null)
+    }
+  }
+}
+
+func describeTool(tool: ToolDef): map[string]any {
+  var described = map[string]any{
+    "name":        tool.name,
+    "title":       tool.title,
+    "description": tool.description,
+    "inputSchema": tool.inputSchema,
+    "annotations": map[string]any{
+      "title":           tool.title,
+      "readOnlyHint":    tool.readOnly,
+      "destructiveHint": tool.destructive,
+      "idempotentHint":  tool.idempotent,
+      "openWorldHint":   tool.openWorld,
+    },
+  }
+  if (tool.outputSchema != null) {
+    described["outputSchema"] = tool.outputSchema
+  }
+  return described
+}
+
+func (s: *Server) callTool(ctx: serverContext.Context, req: RpcRequest, modern: bool): map[string]any {
+  var name, _ = req.params["name"].(string)
+  if (name == "") {
+    return errorResponse(req.id, -32602, "params.name is required", null)
+  }
+  var tool, known = s.catalogByName[name]
+  if (!known) {
+    return errorResponse(req.id, -32602, `unknown tool ${quoteString(name)}; tools/list shows the catalog`, null)
+  }
+  var args = map[string]any{}
+  if (var raw, present = req.params["arguments"]; present && raw != null) {
+    var parsed, ok = raw.(map[string]any)
+    if (!ok) {
+      return errorResponse(req.id, -32602, "params.arguments must be an object", null)
+    }
+    args = parsed
+  }
+  var validationErr = validateArguments(tool.inputSchema, args)
+  if (validationErr != null) {
+    return errorResponse(req.id, -32602, validationErr.Error(), null)
+  }
+  var timeout = tool.timeout
+  if (timeout <= 0) {
+    timeout = 60 * serverTime.Second
+  }
+  var callCtx, cancel = serverContext.WithTimeout(ctx, timeout)
+  var key = idKey(req.id)
+  s.stateMu.Lock()
+  s.inflight[key] = cancel
+  s.stateMu.Unlock()
+  var value: any
+  var err: error
+  if (tool.serial) {
+    s.serialMu.Lock()
+    value, err = tool.handler(callCtx, args)
+    s.serialMu.Unlock()
+  } else {
+    value, err = tool.handler(callCtx, args)
+  }
+  s.stateMu.Lock()
+  delete(s.inflight, key)
+  s.stateMu.Unlock()
+  var ctxErr = callCtx.Err()
+  cancel()
+  if (err != null) {
+    var message = scrubError(err)
+    if (ctxErr == serverContext.DeadlineExceeded) {
+      message = `${tool.name} timed out after ${timeout}; the operation was cancelled`
+    } else if (ctxErr == serverContext.Canceled) {
+      message = `${tool.name} was cancelled`
+    }
+    return s.result(req, modern, map[string]any{
+        "content": []any{map[string]any{"type": "text", "text": message}},
+        "isError": true,
+      })
+  }
+  var text = ""
+  if (var withText, ok = value.(TextResult); ok) {
+    text = withText.text
+    value = withText.structured
+  } else {
+    var data, marshalErr = serverJson.MarshalIndent(value, "", "  ")
+    if (marshalErr != null) {
+      return s.result(req, modern, map[string]any{
+          "content": []any{map[string]any{"type": "text", "text": "the tool produced a result that could not be encoded"}},
+          "isError": true,
+        })
+    }
+    text = string(data)
+  }
+  return s.result(req, modern, map[string]any{
+      "content":           []any{map[string]any{"type": "text", "text": text}},
+      "structuredContent": value,
+      "isError":           false,
+    })
+}
+
+// scrubError keeps the environment keystore password out of
+// tool results even when an underlying tool echoes it.
+func scrubError(err: error): string {
+  var message = err.Error()
+  var password = serverOs.Getenv("TAMK_KEYSTORE_PASSWORD")
+  if (password != "") {
+    message = serverStrings.ReplaceAll(message, password, "***")
+  }
+  return message
+}
+
+func (s: *Server) result(req: RpcRequest, modern: bool, result: map[string]any): map[string]any {
+  if (modern) {
+    result["resultType"] = "complete"
+    result["_meta"] = map[string]any{
+      "io.modelcontextprotocol/serverInfo": serverInfo(),
+    }
+  }
+  return resultResponse(req.id, result)
+}
+
+func resultResponse(id: any, result: map[string]any): map[string]any {
+  return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
+}
+
+func errorResponse(id: any, code: int, message: string, data: any): map[string]any {
+  var errObj = map[string]any{"code": code, "message": message}
+  if (data != null) {
+    errObj["data"] = data
+  }
+  return map[string]any{"jsonrpc": "2.0", "id": id, "error": errObj}
+}
+
+func (s: *Server) writeMessage(out: serverIo.Writer, message: map[string]any) {
+  var data, err = serverJson.Marshal(message)
+  if (err != null) {
+    return
+  }
+  s.writeMu.Lock()
+  out.Write(append(data, '\n'))
+  s.writeMu.Unlock()
+}
+
+export { ProtocolModern, Dependencies, Server, NewServer, Serve }
