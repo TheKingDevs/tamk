@@ -181,7 +181,7 @@ func (s *Server) catalog() []toolDef {
 		},
 		{
 			Name: "scan_app", Title: "Security-scan an APK/AAB",
-			Description: "Audit a built .apk or .aab inside the workspace without installing it or uploading it anywhere: exported components, permissions, deep links, debuggable/backup/cleartext, signature, DEX indicators (WebView bridges, dynamic loading, weak crypto, TLS bypass, SQL/shell patterns), secret-shaped values by fingerprint only, endpoints, obfuscation coverage and the tamk signature guard, ending in an ordered correction plan. deep=true also runs jadx and apktool when installed; absent tools are reported as skipped with the setup step. Read-only: scan never modifies the package or the project.",
+			Description: "Audit a built .apk or .aab inside the workspace without installing it or uploading it anywhere: exported components, permissions, deep links, debuggable/backup/cleartext, signature, DEX indicators (WebView bridges, dynamic loading, weak crypto, TLS bypass, SQL/shell patterns), secret-shaped values by fingerprint only, endpoints, obfuscation coverage and the tamk signature guard, ending in an ordered correction plan. deep=true also runs jadx and apktool when installed; absent tools are reported as skipped naming 'tamk setup --scan-tools', which a human runs to provision the pinned copies. Read-only: scan never modifies the package or the project.",
 			inputSchema: objectSchema(map[string]interface{}{
 				"path": stringProp("Path to the .apk or .aab file, relative to the workspace root."),
 				"deep": boolProp("Also run jadx and apktool decompilation when available."),

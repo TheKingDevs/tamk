@@ -17,6 +17,10 @@ const (
 	KotlinCompilerSHA256 = "eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27"
 	// github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
 	BundletoolSHA256 = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
+	// github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip
+	JadxSHA256 = "1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3"
+	// github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar
+	ApktoolSHA256 = "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
 )
 
 // ToolDownloadPin describes one pinned downloadable archive for the
@@ -46,6 +50,8 @@ func DownloadPins(goos string) []ToolDownloadPin {
 		{Name: "build-tools", Version: PinnedBuildToolsVersion, URL: buildToolsURL, SHA256: buildToolsSHA},
 		{Name: "kotlin-compiler", Version: PinnedKotlinVersion, URL: "https://github.com/JetBrains/kotlin/releases/download/v" + PinnedKotlinVersion + "/kotlin-compiler-" + PinnedKotlinVersion + ".zip", SHA256: KotlinCompilerSHA256},
 		{Name: "bundletool", Version: PinnedBundletoolVersion, URL: "https://github.com/google/bundletool/releases/download/" + PinnedBundletoolVersion + "/bundletool-all-" + PinnedBundletoolVersion + ".jar", SHA256: BundletoolSHA256},
+		{Name: ToolJadx, Version: PinnedJadxVersion, URL: JadxDownloadURL, SHA256: JadxSHA256},
+		{Name: ToolApktool, Version: PinnedApktoolVersion, URL: ApktoolDownloadURL, SHA256: ApktoolSHA256},
 	}
 }
 

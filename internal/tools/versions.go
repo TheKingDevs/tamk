@@ -49,6 +49,8 @@ const (
 	PinnedBuildToolsVersion = "37.0.0"
 	PinnedKotlinVersion     = "2.5.0"
 	PinnedBundletoolVersion = "1.18.3"
+	PinnedJadxVersion       = "1.5.7"
+	PinnedApktoolVersion    = "3.0.3"
 )
 
 // minimumToolVersions is the oldest version of each tool tamk
@@ -68,6 +70,8 @@ var minimumToolVersions = map[string]string{
 	toolD8:         "9.2.0",
 	toolR8:         "9.2.0",
 	toolBundletool: "1.18.0",
+	ToolJadx:       "1.5.0",
+	ToolApktool:    "3.0.0",
 }
 
 // pinnedToolVersion returns the exact version a managed copy of
@@ -83,6 +87,10 @@ func pinnedToolVersion(name string) (string, bool) {
 		return PinnedKotlinVersion, true
 	case toolBundletool:
 		return PinnedBundletoolVersion, true
+	case ToolJadx:
+		return PinnedJadxVersion, true
+	case ToolApktool:
+		return PinnedApktoolVersion, true
 	case toolZipalign:
 		return PinnedBuildToolsVersion, true
 	}
