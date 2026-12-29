@@ -1990,3 +1990,22 @@ targets, so reaching beta.4 from beta.2/beta.3 is one last
 manual download, and from beta.4 on beta-to-beta is
 `tamk update`. Windows/macOS beta artifacts remain
 cross-built only.
+
+## 16 KB page alignment gate (2026-12-29)
+
+Mirrored from the official line: APKs with native libraries align
+to 16 KB pages (`zipalign -P 16`, Build-Tools 35+), the signed
+APK's entry offsets and every 64-bit library's ELF/RELRO
+alignment are verified on the artifact, and the AAB carries an
+explicit `PAGE_ALIGNMENT_16K` bundle configuration verified
+against the produced bundle. A packaging tool without `-P` is
+probed by capability and stops a distribution build targeting
+API 35+ instead of silently approving it; doctor/setup name it,
+debug and older targets warn, and apps without native libraries
+are untouched. Proven with a real project carrying a native
+library AAR on both lines (`.so` at offset 163840, independent
+`zipalign -c -P 16` verification successful, bundle config
+`PAGE_ALIGNMENT_16K`; a 4 KB-aligned ELF fails the preflight in
+about a second). Beta suite: 641/641; linux/amd64, android/arm64
+and windows/amd64 builds produced. No new release was published
+in this slice.

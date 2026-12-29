@@ -269,6 +269,7 @@ sizes and delta); --report-json prints the report.`,
       if (toolsErr != null) {
         return toolsErr
       }
+      uc.WarnIncapableAlignmentTool(ctx, targets)
       var pwd, pwdErr = keystorePassword(false)
       if (pwdErr != null) {
         if (pwdErr.Error() == "canceled") {

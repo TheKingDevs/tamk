@@ -125,6 +125,18 @@ func TestVersions() {
           versionsExpect(ProbeVersion(versionsTestContext.Background(), []string{versionsTestFilepath.Join(dir, "missing")})).toBe(unknownVersion)
           versionsExpect(ProbeVersion(versionsTestContext.Background(), null)).toBe(unknownVersion)
         })
+      versionsIt("probes 16 KB capability from zipalign usage, never from version", () => {
+          var dir = toolsTempDir()
+          defer versionsTestOs.RemoveAll(dir)
+          var modern = versionsTestFilepath.Join(dir, "zipalign-modern")
+          writeToolsFile(modern, "#!/bin/sh\necho 'Usage: zipalign [-f] [-p] [-P <pagesize_kb>] [-v] 4 in.apk out.apk' >&2\nexit 1\n", 0o755)
+          versionsExpect(ZipalignSupports16K(versionsTestContext.Background(), modern)).toBe(true)
+          var old = versionsTestFilepath.Join(dir, "zipalign-old")
+          writeToolsFile(old, "#!/bin/sh\necho 'Usage: zipalign [-f] [-p] [-v] 4 in.apk out.apk' >&2\nexit 1\n", 0o755)
+          versionsExpect(ZipalignSupports16K(versionsTestContext.Background(), old)).toBe(false)
+          versionsExpect(ZipalignSupports16K(versionsTestContext.Background(), versionsTestFilepath.Join(dir, "missing"))).toBe(false)
+          versionsExpect(ZipalignSupports16K(versionsTestContext.Background(), "")).toBe(false)
+        })
       versionsIt("reads the zipalign revision beside the binary", () => {
           var dir = toolsTempDir()
           defer versionsTestOs.RemoveAll(dir)

@@ -631,6 +631,12 @@ func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, inpu
   if (err != null) {
     return null, err
   }
+  {
+    var err = uc.preflightPageAlignmentInput(ctxTimeout, project, input, env)
+    if (err != null) {
+      return null, err
+    }
+  }
   if (input.Locked) {
     var lock, lockErr = buildProjectLock(uc.cfg, env)
     if (lockErr != null) {
@@ -656,7 +662,7 @@ func (uc: *BuildProjectUseCase) FullBuild(ctx: projectBuildContext.Context, inpu
   // rebuilding must not report "Nothing changed" with the old
   // site inside) and, for WebApps, the asset key identity.
   var currentHash = projectHash + ":" + env.fingerprint() +
-  `:mode=${envName}:guardian=${input.Guardian}:hardening=${hardeningVersion}:signer=${fingerprintKey(fingerprints)}:config=${configFingerprint(project)+":"+profileFingerprint(input.resolved)}`
+  `:mode=${envName}:guardian=${input.Guardian}:hardening=${hardeningVersion}:signer=${fingerprintKey(fingerprints)}:config=${configFingerprint(project)+":"+profileFingerprint(input.resolved)}:pagealign=1`
   if (project.Type == projectBuildEntity.ProjectTypeWebApp && !input.Debug) {
     // Create the asset key before hashing when local assets
     // will be encrypted, so the first build's cache key already
@@ -876,25 +882,32 @@ func (uc: *BuildProjectUseCase) AssetsOnlyBuild(ctx: projectBuildContext.Context
     }
   }
   defer projectBuildOs.Remove(unsignedDevAPK)
-  // Align before signing when zipalign is available, like the
-  // full pipeline; signing is the step that must not be skipped.
-  var signInput = unsignedDevAPK
+  // Align before signing, like the full pipeline. An alignment
+  // failure is a failed rebuild, never a silently unaligned APK:
+  // with native libraries the 16 KB alignment is verified on the
+  // repackaged artifact exactly as in a full build.
+  var zipalignPath, zipalignErr = uc.tools.Zipalign(ctxTimeout)
+  if (zipalignErr != null) {
+    return null, zipalignErr
+  }
+  var hasNative = apkHasNativeLibraries(unsignedDevAPK)
+  var required = pageAlignmentRequired(project, input.Debug)
+  var aligned = devAPK + ".aligned"
+  projectBuildOs.Remove(aligned)
+  defer projectBuildOs.Remove(aligned)
   {
-    var zipalignPath, err = uc.tools.Zipalign(ctxTimeout)
-    if (err == null) {
-      var aligned = devAPK + ".aligned"
-      projectBuildOs.Remove(aligned)
-      {
-        var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctxTimeout, zipalignPath, "-f", "-p", "4", unsignedDevAPK, aligned))
-        if (err == null) {
-          signInput = aligned
-          defer projectBuildOs.Remove(aligned)
-        } else {
-          projectBuildLogger.Debug(`aligning the dev APK failed, signing unaligned: ${stageCause(out, err)}`)
-        }
-      }
+    var err = uc.alignAPKPackage(ctxTimeout, zipalignPath, unsignedDevAPK, aligned, hasNative, required)
+    if (err != null) {
+      return null, err
     }
   }
+  if (hasNative) {
+    var err = gateAPKPageAlignment(aligned, required)
+    if (err != null) {
+      return null, err
+    }
+  }
+  var signInput = aligned
   var signArgs = apksignerArgv(apksignerPath)
   signArgs = append(signArgs, "sign",
     "--ks", keystorePath,
@@ -908,6 +921,13 @@ func (uc: *BuildProjectUseCase) AssetsOnlyBuild(ctx: projectBuildContext.Context
     var err = uc.executeCommand(signCmd)
     if (err != null) {
       return null, error(`failed to sign APK`, err)
+    }
+  }
+  if (hasNative) {
+    var err = gateAPKPageAlignment(devAPK+".signed", required)
+    if (err != null) {
+      projectBuildOs.Remove(devAPK + ".signed")
+      return null, err
     }
   }
   {
@@ -1376,6 +1396,8 @@ func (uc: *BuildProjectUseCase) buildAPK(ctx: projectBuildContext.Context, proje
     }
   }
   projectBuildLogger.Debug("Packaging DEX into APK...")
+  var hasNative = len(sortedNativeEntries(env.jniEntries())) > 0
+  var required = pageAlignmentRequired(project, input.Debug)
   var entries = env.jniEntries()
   for (var dex of dexFiles(plan.dexDir)) {
     entries[projectBuildFilepath.Base(dex)] = dex
@@ -1408,11 +1430,19 @@ func (uc: *BuildProjectUseCase) buildAPK(ctx: projectBuildContext.Context, proje
     }
   }
   projectBuildLogger.Debug("Aligning (zipalign)...")
-  // -p page-aligns native libraries so they can be mapped directly.
+  // Native libraries align to 16 KB pages ("-P 16") so they can
+  // be mapped directly on 16 KB page devices; the aligned and
+  // final signed artifacts are both verified.
   {
-    var out, err = uc.executeOutput(projectBuildExec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", apkPath, unsignedPath))
+    var err = uc.alignAPKPackage(ctx, zipalignPath, apkPath, unsignedPath, hasNative, required)
     if (err != null) {
-      return stageFailure(projectBuildEntity.BuildPhaseZipalign, out, err)
+      return failedResult(projectBuildEntity.BuildPhaseZipalign, err.Error())
+    }
+  }
+  if (hasNative) {
+    var err = gateAPKPageAlignment(unsignedPath, required)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseZipalign, err.Error())
     }
   }
   var keystorePath = resolveKeystorePath(projPath, uc.cfg.Keystore)
@@ -1439,6 +1469,13 @@ func (uc: *BuildProjectUseCase) buildAPK(ctx: projectBuildContext.Context, proje
     var err = assertNoMappingInPackage(finalPath)
     if (err != null) {
       return failedResult(projectBuildEntity.BuildPhaseApkSign, err.Error())
+    }
+  }
+  if (hasNative) {
+    var err = gateAPKPageAlignment(finalPath, required)
+    if (err != null) {
+      projectBuildOs.Remove(finalPath)
+      return failedResult(projectBuildEntity.BuildPhaseZipalign, err.Error())
     }
   }
   if (!input.Debug) {
@@ -1577,6 +1614,8 @@ func (uc: *BuildProjectUseCase) buildAAB(ctx: projectBuildContext.Context, proje
     }
   }
   // Native libraries from AARs go to base/lib/<abi>/.
+  var hasNative = len(sortedNativeEntries(env.jniEntries())) > 0
+  var required = pageAlignmentRequired(project, input.Debug)
   for (var entry, src of env.jniEntries()) {
     var dest = projectBuildFilepath.Join(baseDir, projectBuildFilepath.FromSlash(entry))
     {
@@ -1601,9 +1640,21 @@ func (uc: *BuildProjectUseCase) buildAAB(ctx: projectBuildContext.Context, proje
   if (err != null) {
     return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
   }
+  // The bundle configuration is explicit: native libraries stay
+  // uncompressed and Play is asked for 16 KB alignment in the APKs
+  // it generates (PAGE_ALIGNMENT_16K). The bundletool default is
+  // the legacy 4 KB request, which no ELF alignment can rescue.
+  var bundleConfigPath = projectBuildFilepath.Join(plan.scratch, "bundle-config.json")
+  {
+    var err = projectBuildOs.WriteFile(bundleConfigPath, []byte(bundleConfig16K), 0o644)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
+    }
+  }
   var btArgs = toolArgv(bundletoolPath)
   btArgs = append(btArgs, "build-bundle",
     "--modules", moduleZip,
+    "--config", bundleConfigPath,
     "--output", aabPath,
   )
   var btCmd = projectBuildExec.CommandContext(ctx, btArgs[0], btArgs[1:]...)
@@ -1621,6 +1672,12 @@ func (uc: *BuildProjectUseCase) buildAAB(ctx: projectBuildContext.Context, proje
       if (err != null) {
         return failedResult(projectBuildEntity.BuildPhaseAABBuild, `embed the optimization report in the app bundle: ${err}`)
       }
+    }
+  }
+  if (hasNative) {
+    var err = uc.gateAABPageAlignment(ctx, bundletoolPath, aabPath, required)
+    if (err != null) {
+      return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
     }
   }
   var keystorePath = resolveKeystorePath(projPath, uc.cfg.Keystore)
@@ -1649,6 +1706,13 @@ func (uc: *BuildProjectUseCase) buildAAB(ctx: projectBuildContext.Context, proje
     var err = assertNoMappingInPackage(finalPath)
     if (err != null) {
       return failedResult(projectBuildEntity.BuildPhaseApkSign, err.Error())
+    }
+  }
+  if (hasNative) {
+    var err = uc.gateAABPageAlignment(ctx, bundletoolPath, finalPath, required)
+    if (err != null) {
+      projectBuildOs.Remove(finalPath)
+      return failedResult(projectBuildEntity.BuildPhaseAABBuild, err.Error())
     }
   }
   projectBuildOs.RemoveAll(objDir)
@@ -2026,4 +2090,4 @@ func failedResult(phase: projectBuildEntity.BuildPhase, msg: string): *projectBu
   }
 }
 
-export { NewBuildProjectUseCase, MissingBuildTools, DownloadMissingBuildTools, PreflightBuildToolsFor, FullBuild, AssetsOnlyBuild, BuildProjectUseCase, BuildInput }
+export { NewBuildProjectUseCase, MissingBuildTools, DownloadMissingBuildTools, PreflightBuildToolsFor, FullBuild, AssetsOnlyBuild, WarnIncapableAlignmentTool, BuildProjectUseCase, BuildInput }

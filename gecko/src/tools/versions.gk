@@ -333,11 +333,32 @@ func ZipalignVersion(zipalignPath: string): string {
   return unknownVersion
 }
 
+// ZipalignSupports16K probes the resolved zipalign copy for the
+// "-P" page-size flag (Android SDK Build-Tools 35.0.0+), the only
+// way to align uncompressed native libraries to 16 KB pages. The
+// capability is read from the tool's own usage, never guessed
+// from a version Termux packages do not carry: an old copy, a
+// copy that does not run, and ambiguous output all report false,
+// so no APK with native libraries is approved on a guess.
+func ZipalignSupports16K(ctx: versionsContext.Context, zipalignPath: string): bool {
+  if (zipalignPath == "") {
+    return false
+  }
+  var probeCtx, cancel = versionsContext.WithTimeout(ctx, 15*versionsTime.Second)
+  defer cancel()
+  var out, _ = versionsExec.CommandContext(probeCtx, zipalignPath).CombinedOutput()
+  var usage = string(out)
+  return versionsStrings.Contains(usage, "-P <pagesize_kb>") ||
+  versionsStrings.Contains(usage, "-P <pagesize") ||
+  (versionsStrings.Contains(usage, "-P") && versionsStrings.Contains(usage, "page size"))
+}
+
 export {
   MinimumVersion,
   BelowMinimum,
   CompareVersions,
   ExtractVersion,
   ProbeVersion,
-  ZipalignVersion
+  ZipalignVersion,
+  ZipalignSupports16K
 }
