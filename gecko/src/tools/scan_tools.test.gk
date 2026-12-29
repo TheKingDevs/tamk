@@ -144,7 +144,8 @@ func TestScanToolsSetup() {
           writeToolsFile(managed, "jar", 0o644)
           var pathDir = toolsTempDir()
           defer scanToolsTestOs.RemoveAll(pathDir)
-          writeToolsFile(scanToolsTestFilepath.Join(pathDir, "jadx"), "#!/bin/sh\n", 0o700)
+          // Windows LookPath only matches PATHEXT extensions.
+          writeToolsFile(scanToolsTestFilepath.Join(pathDir, "jadx.bat"), "#!/bin/sh\n", 0o700)
           scanToolsTestOs.Setenv("PATH", pathDir)
           scanToolsTestOs.Setenv("TAMK_JADX", "")
           var resolution, ok = ResolveScanTool(toolsDir, ToolJadx, "")

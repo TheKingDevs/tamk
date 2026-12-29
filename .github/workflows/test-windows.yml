@@ -254,14 +254,22 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path ci-artifacts | Out-Null
-          $candidates = @(
-            $env:TAMK_APK
-            (Join-Path $env:TAMK_WORK 'doctor-before.json')
-            (Join-Path $env:TAMK_WORK 'doctor-after.json')
-            (Join-Path $env:TAMK_WORK 'analyze.json')
-            (Join-Path $env:TAMK_WORK 'CiSimple\tamk.lock.json')
-            (Join-Path $env:TAMK_WORK 'CiSimple\.tamk\build-report.json')
-          )
+          # TAMK_WORK is only set by the isolation step, so an
+          # earlier failure (vet/test/build) leaves it unset:
+          # collect what exists instead of failing on Join-Path
+          # with a null base and masking the real failure.
+          $candidates = @($env:TAMK_APK)
+          if ($env:TAMK_WORK) {
+            $candidates += @(
+              (Join-Path $env:TAMK_WORK 'doctor-before.json')
+              (Join-Path $env:TAMK_WORK 'doctor-after.json')
+              (Join-Path $env:TAMK_WORK 'analyze.json')
+              (Join-Path $env:TAMK_WORK 'CiSimple\tamk.lock.json')
+              (Join-Path $env:TAMK_WORK 'CiSimple\.tamk\build-report.json')
+            )
+          } else {
+            Write-Host 'TAMK_WORK unset (isolation step never ran); nothing else to collect'
+          }
           foreach ($path in $candidates) {
             if ($path -and (Test-Path $path)) {
               Copy-Item $path ci-artifacts
