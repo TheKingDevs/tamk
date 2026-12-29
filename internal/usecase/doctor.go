@@ -213,6 +213,20 @@ func (uc *DoctorUseCase) toolCheck(ctx context.Context, name string, noProbe boo
 		check.Fix = "run 'tamk setup' to provision the pinned copy"
 		return check
 	}
+	if name == toolZipalign && !tools.ZipalignSupports16K(ctx, inspection.Reference) {
+		// The version is often unknowable (Termux packages carry no
+		// source.properties), but the capability is probed directly:
+		// without "-P" (Build-Tools 35+) no APK with native
+		// libraries can be aligned or verified for 16 KB pages.
+		check.Status = doctorStatusWarn
+		check.Detail = origin + ", but it cannot align or verify 16 KB native libraries (Android SDK Build-Tools 35 or newer is required); apps with native libraries targeting Android 15 or higher will stop instead of producing an unapproved APK"
+		if config.IsTermuxEnv() {
+			check.Fix = "pkg update && pkg install -y aapt"
+		} else {
+			check.Fix = "run 'tamk setup' to provision the pinned copy"
+		}
+		return check
+	}
 	if version != "" && version != "unknown" {
 		check.Detail = origin + ", version " + version
 	}

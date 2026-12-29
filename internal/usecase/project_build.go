@@ -603,6 +603,12 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	if err != nil {
 		return nil, err
 	}
+	// 16 KB page alignment is decided here, on the libraries that
+	// will actually be packaged, before the cache can approve a
+	// previous artifact and before the heavy stages run.
+	if err := uc.preflightPageAlignmentInput(ctx, project, input, env); err != nil {
+		return nil, err
+	}
 	if input.Locked {
 		lock, err := buildProjectLock(uc.cfg, env)
 		if err != nil {
@@ -627,7 +633,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	// rebuilding must not report "Nothing changed" with the old
 	// site inside) and, for WebApps, the asset key identity.
 	currentHash := projectHash + ":" + env.fingerprint() +
-		fmt.Sprintf(":mode=%s:guardian=%v:hardening=%s:signer=%s:config=%s",
+		fmt.Sprintf(":mode=%s:guardian=%v:hardening=%s:pagealign=1:signer=%s:config=%s",
 			envName, input.Guardian, hardeningVersion, fingerprintKey(fingerprints),
 			configFingerprint(project)+":"+profileFingerprint(input.resolved))
 	if project.Type == entity.ProjectTypeWebApp && !input.Debug {
@@ -821,19 +827,28 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	}
 	defer os.Remove(unsignedDevAPK)
 
-	// Align before signing when zipalign is available, like the
-	// full pipeline; signing is the step that must not be skipped.
-	signInput := unsignedDevAPK
-	if zipalignPath, err := uc.tools.Zipalign(ctx); err == nil {
-		aligned := devAPK + ".aligned"
-		os.Remove(aligned)
-		if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", unsignedDevAPK, aligned)); err == nil {
-			signInput = aligned
-			defer os.Remove(aligned)
-		} else {
-			logger.Debug(fmt.Sprintf("aligning the dev APK failed, signing unaligned: %s", stageCause(out, err)))
+	// Align before signing, like the full pipeline. An alignment
+	// failure is a failed rebuild, never a silently unaligned APK:
+	// with native libraries the 16 KB alignment is verified on the
+	// repackaged artifact exactly as in a full build.
+	zipalignPath, err := uc.tools.Zipalign(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hasNative := apkHasNativeLibraries(unsignedDevAPK)
+	required := pageAlignmentRequired(project, input.Debug)
+	aligned := devAPK + ".aligned"
+	os.Remove(aligned)
+	defer os.Remove(aligned)
+	if err := uc.alignAPKPackage(ctx, zipalignPath, unsignedDevAPK, aligned, hasNative, required); err != nil {
+		return nil, err
+	}
+	if hasNative {
+		if err := gateAPKPageAlignment(aligned, required); err != nil {
+			return nil, err
 		}
 	}
+	signInput := aligned
 
 	signArgs := apksignerArgv(apksignerPath)
 	signArgs = append(signArgs, "sign",
@@ -846,6 +861,12 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
 	if err := uc.execute(signCmd); err != nil {
 		return nil, fmt.Errorf("failed to sign APK: %w", err)
+	}
+	if hasNative {
+		if err := gateAPKPageAlignment(devAPK+".signed", required); err != nil {
+			os.Remove(devAPK + ".signed")
+			return nil, err
+		}
 	}
 
 	if err := os.Rename(devAPK+".signed", devAPK); err != nil {
@@ -1283,6 +1304,8 @@ func (uc *BuildProjectUseCase) buildAPK(
 
 	logger.Debug("Packaging DEX into APK...")
 	entries := env.jniEntries()
+	hasNative := len(sortedNativeEntries(entries)) > 0
+	required := pageAlignmentRequired(project, input.Debug)
 	for _, dex := range dexFiles(plan.dexDir) {
 		entries[filepath.Base(dex)] = dex
 	}
@@ -1307,9 +1330,19 @@ func (uc *BuildProjectUseCase) buildAPK(
 	}
 
 	logger.Debug("Aligning (zipalign)...")
-	// -p page-aligns native libraries so they can be mapped directly.
-	if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", apkPath, unsignedPath)); err != nil {
-		return stageFailure(entity.BuildPhaseZipalign, out, err)
+	// Native libraries align to 16 KB pages ("-P 16", Build-Tools
+	// 35+); the legacy "-p" is 4 KB alignment and is only kept for
+	// apps without native libraries, or below the target where the
+	// 16 KB requirement does not apply and the tool is too old. The
+	// aligned artifact is then verified on its own bytes: running
+	// the tool is not the approval.
+	if err := uc.alignAPKPackage(ctx, zipalignPath, apkPath, unsignedPath, hasNative, required); err != nil {
+		return failedResult(entity.BuildPhaseZipalign, err.Error())
+	}
+	if hasNative {
+		if err := gateAPKPageAlignment(unsignedPath, required); err != nil {
+			return failedResult(entity.BuildPhaseZipalign, err.Error())
+		}
 	}
 
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
@@ -1332,6 +1365,15 @@ func (uc *BuildProjectUseCase) buildAPK(
 	}
 	if err := assertNoMappingInPackage(finalPath); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, err.Error())
+	}
+	if hasNative {
+		// The signed artifact is the one that ships: prove the
+		// alignment survived signing, and do not leave a rejected
+		// APK behind to be distributed by mistake.
+		if err := gateAPKPageAlignment(finalPath, required); err != nil {
+			os.Remove(finalPath)
+			return failedResult(entity.BuildPhaseZipalign, err.Error())
+		}
 	}
 	if !input.Debug {
 		if err := uc.verifySignedCertificate(ctx, tools.apksigner, finalPath, plan.fingerprints); err != nil {
@@ -1441,6 +1483,8 @@ func (uc *BuildProjectUseCase) buildAAB(
 	}
 
 	// Native libraries from AARs go to base/lib/<abi>/.
+	hasNative := len(sortedNativeEntries(env.jniEntries())) > 0
+	required := pageAlignmentRequired(project, input.Debug)
 	for entry, src := range env.jniEntries() {
 		dest := filepath.Join(baseDir, filepath.FromSlash(entry))
 		if err := copyFileAtomic(src, dest); err != nil {
@@ -1461,9 +1505,18 @@ func (uc *BuildProjectUseCase) buildAAB(
 	if err != nil {
 		return failedResult(entity.BuildPhaseAABBuild, err.Error())
 	}
+	// The bundle configuration is explicit: native libraries stay
+	// uncompressed and Play is asked for 16 KB alignment in the APKs
+	// it generates (PAGE_ALIGNMENT_16K). The bundletool default is
+	// the legacy 4 KB request, which no ELF alignment can rescue.
+	bundleConfigPath := filepath.Join(plan.scratch, "bundle-config.json")
+	if err := os.WriteFile(bundleConfigPath, []byte(bundleConfig16K), 0o644); err != nil {
+		return failedResult(entity.BuildPhaseAABBuild, err.Error())
+	}
 	btArgs := toolArgv(bundletoolPath)
 	btArgs = append(btArgs, "build-bundle",
 		"--modules", moduleZip,
+		"--config", bundleConfigPath,
 		"--output", aabPath,
 	)
 	btCmd := exec.CommandContext(ctx, btArgs[0], btArgs[1:]...)
@@ -1476,6 +1529,11 @@ func (uc *BuildProjectUseCase) buildAAB(
 	if plan.r8MetadataPath != "" && fileExists(plan.r8MetadataPath) {
 		if err := addEntriesToZip(aabPath, map[string]string{r8MetadataEntry: plan.r8MetadataPath}); err != nil {
 			return failedResult(entity.BuildPhaseAABBuild, fmt.Sprintf("embed the optimization report in the app bundle: %v", err))
+		}
+	}
+	if hasNative {
+		if err := uc.gateAABPageAlignment(ctx, bundletoolPath, aabPath, required); err != nil {
+			return failedResult(entity.BuildPhaseAABBuild, err.Error())
 		}
 	}
 
@@ -1501,6 +1559,12 @@ func (uc *BuildProjectUseCase) buildAAB(
 	}
 	if err := assertNoMappingInPackage(finalPath); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, err.Error())
+	}
+	if hasNative {
+		if err := uc.gateAABPageAlignment(ctx, bundletoolPath, finalPath, required); err != nil {
+			os.Remove(finalPath)
+			return failedResult(entity.BuildPhaseAABBuild, err.Error())
+		}
 	}
 
 	os.RemoveAll(objDir)
