@@ -194,9 +194,10 @@ func (m *systemToolManager) downloadMissingTools(ctx context.Context, names []st
 // with the pinned copy: older than the supported minimum, not
 // running at all (version unknown — a present-but-broken copy is
 // exactly what re-running setup must heal, not leave in place),
-// or a managed copy reporting a version other than the pin. The
-// one exception is zipalign, whose unknown version is benign (see
-// versions.go) and never triggers a download on its own. Probing
+// or a managed copy reporting a version other than the pin. A
+// zipalign whose unknown version is benign (see versions.go) still
+// triggers a download when it cannot align 16 KB native libraries:
+// the capability is probed directly, never guessed. Probing
 // happens only here, on the explicit setup path: resolution and
 // builds never pay for it.
 func (m *systemToolManager) toolsNeedingProvision(ctx context.Context, names []string) []string {
@@ -216,6 +217,8 @@ func (m *systemToolManager) toolsNeedingProvision(ctx context.Context, names []s
 		}
 		reason := ""
 		switch {
+		case name == toolZipalign && !m.zipalignSupports16K(ctx):
+			reason = "cannot align or verify 16 KB native libraries"
 		case version == unknownVersion && name != toolZipalign:
 			reason = "does not run"
 		case BelowMinimum(name, version):

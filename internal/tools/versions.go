@@ -43,8 +43,11 @@ import (
 //
 // The one benign unknown is zipalign from the PATH: it has no
 // version flag and Termux packages ship no source.properties next
-// to it, so unknown there is not evidence of old or broken and is
-// neither warned about nor downloaded over.
+// to it, so an unknown version there is not evidence of old or
+// broken. Its 16 KB capability is a different question and is
+// never guessed from the version: ZipalignSupports16K probes the
+// "-P" option itself (Build-Tools 35.0.0+), and a copy without it
+// is below the supported floor however it was installed.
 const (
 	PinnedBuildToolsVersion = "37.0.0"
 	PinnedKotlinVersion     = "2.5.0"
@@ -308,4 +311,26 @@ func ZipalignVersion(zipalignPath string) string {
 		}
 	}
 	return unknownVersion
+}
+
+// ZipalignSupports16K reports whether this zipalign can align and
+// verify native libraries on 16 KB page boundaries: the "-P"
+// option that arrived in Android SDK Build-Tools 35.0.0. The probe
+// runs the tool with no arguments and reads its usage, because the
+// version is often unknowable (no version flag, no
+// source.properties in Termux packages) while the capability is
+// exactly what the build depends on. A tool that cannot run, or
+// whose usage does not name the option, does not support it: an
+// unverifiable alignment is a failed check, never a pass.
+func ZipalignSupports16K(ctx context.Context, zipalignPath string) bool {
+	if zipalignPath == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(ctx, zipalignPath).CombinedOutput() // #nosec G204 -- resolved packaging tool, fixed empty argv, usage probe
+	text := string(out)
+	return strings.Contains(text, "-P <pagesize_kb>") ||
+		strings.Contains(text, "-P <pagesize") ||
+		(strings.Contains(text, "-P") && strings.Contains(text, "page size"))
 }

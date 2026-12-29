@@ -1,6 +1,12 @@
 package tools
 
-import "testing"
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
 
 func TestCompareVersions(t *testing.T) {
 	cases := []struct {
@@ -84,5 +90,39 @@ func TestExtractVersion(t *testing.T) {
 		if got := ExtractVersion(tc.output); got != tc.want {
 			t.Errorf("ExtractVersion(%q) = %q, want %q", tc.output, got, tc.want)
 		}
+	}
+}
+
+// The 16 KB capability is probed from the tool's own usage, never
+// guessed from a version that Termux packages do not carry: a
+// pre-35 zipalign (no "-P") and a tool that cannot run both fail.
+func TestZipalignSupports16K(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script fixture is POSIX-only")
+	}
+	write := func(script string) string {
+		path := filepath.Join(t.TempDir(), "zipalign")
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	modern := write("#!/bin/sh\necho 'Usage: zipalign [-f] [-p] [-P <pagesize_kb>] [-v] 4 in.apk out.apk' >&2\nexit 1\n")
+	if !ZipalignSupports16K(context.Background(), modern) {
+		t.Error("build-tools 35+ usage not recognized as 16 KB capable")
+	}
+	old := write("#!/bin/sh\necho 'Usage: zipalign [-f] [-p] [-v] 4 in.apk out.apk' >&2\nexit 1\n")
+	if ZipalignSupports16K(context.Background(), old) {
+		t.Error("pre-35 usage without -P reported as 16 KB capable")
+	}
+	broken := write("#!/bin/sh\nexit 127\n")
+	if ZipalignSupports16K(context.Background(), broken) {
+		t.Error("non-running tool reported as 16 KB capable")
+	}
+	if ZipalignSupports16K(context.Background(), filepath.Join(t.TempDir(), "missing")) {
+		t.Error("missing tool reported as 16 KB capable")
+	}
+	if ZipalignSupports16K(context.Background(), "") {
+		t.Error("empty path reported as 16 KB capable")
 	}
 }

@@ -209,7 +209,7 @@ tamk create
 5. **Kotlin Compile** — `kotlinc src gen/ -cp android.jar -d obj/` sem SMAP/assertions de parametro
 6. **R8 DEX (modo completo)** — encolhimento de codigo e de recursos, ofuscacao agressiva, mapping em `build/outputs/mapping/release/` (nunca dentro do pacote), debug info removido do DEX
 7. **AAPT2 Optimize** — caminhos de recurso encurtados e nomes colapsados
-8. **Zipalign** — `zipalign -f -p 4 app.apk app-unsigned.apk`
+8. **Zipalign** — `zipalign -f -P 16 4 app.apk app-unsigned.apk` com bibliotecas nativas (alinhamento de paginas de 16 KB verificado no APK assinado e no ELF de cada biblioteca 64-bit; sem bibliotecas nativas, `-f -p 4`)
 9. **Assinatura** — `apksigner sign --ks keystore` + conferencia do certificado assinado contra o embutido
 10. **Cleanup** — Remove temporarios, salva `.build_cache`
 

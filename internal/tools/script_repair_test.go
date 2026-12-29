@@ -274,7 +274,7 @@ esac
 `, 0o755)
 	write(filepath.Join(toolsDir, "build-tools", "aapt2"),
 		"#!/bin/sh\necho 'Android Asset Packaging Tool (aapt) 2.19-1'\n", 0o755)
-	write(filepath.Join(toolsDir, "build-tools", "zipalign"), "#!/bin/sh\nexit 0\n", 0o755)
+	write(filepath.Join(toolsDir, "build-tools", "zipalign"), "#!/bin/sh\necho 'Usage: zipalign [-f] [-p] [-P <pagesize_kb>] [-v] 4 in.apk out.apk' >&2\nexit 1\n", 0o755)
 	write(filepath.Join(toolsDir, "build-tools", "source.properties"),
 		"Pkg.Revision="+PinnedBuildToolsVersion+"\n", 0o644)
 	write(filepath.Join(toolsDir, "build-tools", "lib", "apksigner.jar"), "jar", 0o644)
