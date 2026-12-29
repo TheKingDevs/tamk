@@ -118,7 +118,7 @@ sequenceDiagram
         BR->>D8: r8 --release --pg-conf rules --android-resources linked-proto shrunk-proto *.class
         D8-->>BR: classes.dex
         BR->>BR: zip -j app.apk classes.dex
-        BR->>ZIP: zipalign -f 4 app.apk app-unsigned.apk
+        BR->>ZIP: zipalign -f -P 16 4 app.apk app-unsigned.apk (native libraries; -p 4 without)
         BR->>AS: apksigner sign --out {name}-{version}-release.apk
         AS-->>BR: {name}-{version}-release.apk
         BUC->>BR: SaveHash()

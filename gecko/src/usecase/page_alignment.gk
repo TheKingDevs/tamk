@@ -1,0 +1,506 @@
+package usecase
+
+import pageAlignZip from "archive/zip"
+import pageAlignContext from "context"
+import pageAlignBinary from "encoding/binary"
+import pageAlignIo from "io"
+import pageAlignOs from "os"
+import pageAlignExec from "os/exec"
+import pageAlignSort from "sort"
+import pageAlignStrings from "strings"
+import pageAlignConfig from "tamk/config"
+import pageAlignEntity from "tamk/entity"
+import pageAlignTools from "tamk/tools"
+import pageAlignLogger from "tamk/logger"
+
+// 16 KB page alignment.
+//
+// Android 15+ devices may use 16 KB memory pages, and Play
+// requires apps targeting API 35+ with native libraries to support
+// them. Support has two independent halves, and an APK is only
+// approved when both are proven on the artifact itself:
+//
+//  1. Packaging: every uncompressed .so entry must start at a
+//     16 KB boundary inside the APK so the loader can map it
+//     directly (extractNativeLibs=false). The legacy "-p" flag
+//     aligns to 4 KB pages; "-P 16" (Android SDK Build-Tools
+//     35.0.0+) aligns to 16 KB.
+//  2. ELF: every 64-bit library's load segments must declare
+//     p_align >= 16384, with the RELRO segment ending on a 16 KB
+//     boundary or occupying the rest of its load segment.
+//
+// A tool too old to align, a library that cannot be read, or an
+// artifact that fails either half stops a distribution build
+// targeting API 35+ with the named library and the fix. Debug
+// builds and older targets warn and continue (the requirement
+// does not apply to them yet), and apps without native libraries
+// pay nothing: they already support 16 KB pages.
+const pageAlignment16K = 16384
+const pageAlignmentTarget = 35
+const elfProgramLoad = 1
+const elfProgramGNURELRO = 0x6474e552
+const maxNativeLibraryBytes = 512 << 20
+
+interface NativeLibraryProblem {
+  entry: string
+  detail: string
+}
+
+func (p: NativeLibraryProblem) String(): string {
+  return `${p.entry}: ${p.detail}`
+}
+
+// nativeEntryABI returns the ABI of a packaged native library
+// entry (lib/<abi>/<name>.so in an APK, base/lib/... in an AAB),
+// or "" for any other entry.
+func nativeEntryABI(entry: string): string {
+  var name = entry
+  if (pageAlignStrings.HasPrefix(name, "base/")) {
+    name = name[5:]
+  }
+  var parts = pageAlignStrings.Split(name, "/")
+  if (len(parts) != 3 || parts[0] != "lib" || !pageAlignStrings.HasSuffix(parts[2], ".so")) {
+    return ""
+  }
+  return parts[1]
+}
+
+func is64BitABI(abi: string): bool {
+  switch (abi) {
+    case "arm64-v8a", "x86_64", "riscv64": {
+      return true
+    }
+    default {
+      return false
+    }
+  }
+}
+
+func sortedNativeEntries(entries: map[string]string): []string {
+  var names: []string
+  for (var entry, _ of entries) {
+    if (nativeEntryABI(entry) != "") {
+      names = append(names, entry)
+    }
+  }
+  pageAlignSort.Strings(names)
+  return names
+}
+
+// pageAlignmentRequired reports whether the 16 KB gate is hard for
+// this build: distribution builds targeting Android 15 (API 35)
+// or higher, the Play requirement's scope.
+func pageAlignmentRequired(project: *pageAlignEntity.Project, debug: bool): bool {
+  return !debug && project.TargetSDK >= pageAlignmentTarget
+}
+
+interface ElfProgramSegment {
+  kind: uint32
+  vaddr: uint64
+  memSize: uint64
+  align: uint64
+}
+
+// checkNativeLibraryELF applies the ELF half of the gate to one
+// library's bytes. 32-bit libraries are exempt from the 16 KB
+// rule (it covers 64-bit devices) but must still be readable ELF.
+func checkNativeLibraryELF(entry: string, data: []byte): []NativeLibraryProblem {
+  var abi = nativeEntryABI(entry)
+  var segments, err = parseELFProgramHeaders(data)
+  if (err != null) {
+    return []NativeLibraryProblem{NativeLibraryProblem{entry: entry, detail: `native library cannot be verified (${err.Error()}); rebuild it with a current toolchain`}}
+  }
+  if (!is64BitABI(abi)) {
+    return null
+  }
+  var problems: []NativeLibraryProblem
+  var loads: []ElfProgramSegment
+  for (var seg of segments) {
+    if (seg.kind == elfProgramLoad) {
+      loads = append(loads, seg)
+      if (seg.align < pageAlignment16K) {
+        problems = append(problems, NativeLibraryProblem{entry: entry, detail: `ELF load segment alignment is ${seg.align} bytes, below the 16384 bytes a 16 KB page device needs; update the library that ships it to a 16 KB-aligned release`})
+      }
+    }
+  }
+  if (len(loads) == 0) {
+    problems = append(problems, NativeLibraryProblem{entry: entry, detail: "native library has no ELF load segments and cannot be verified; rebuild it with a current toolchain"})
+    return problems
+  }
+  for (var seg of segments) {
+    if (seg.kind != elfProgramGNURELRO) {
+      continue
+    }
+    var end = seg.vaddr + seg.memSize
+    if (end%pageAlignment16K == 0) {
+      continue
+    }
+    // Compatible when RELRO occupies the whole remainder of its
+    // load segment: no writable data shares its final page.
+    var occupiesRemainder = false
+    for (var load of loads) {
+      if (seg.vaddr >= load.vaddr && end == load.vaddr+load.memSize) {
+        occupiesRemainder = true
+      }
+    }
+    if (!occupiesRemainder) {
+      problems = append(problems, NativeLibraryProblem{entry: entry, detail: "ELF RELRO segment does not end on a 16 KB boundary and shares its final page with writable data; update the library that ships it to a 16 KB-aligned release"})
+    }
+  }
+  return problems
+}
+
+func parseELFProgramHeaders(data: []byte): ([]ElfProgramSegment, error) {
+  if (len(data) < 16 || data[0] != 0x7f || data[1] != 'E' || data[2] != 'L' || data[3] != 'F') {
+    return null, error(`not an ELF file`)
+  }
+  var class = data[4]
+  var encoding = data[5]
+  var order: pageAlignBinary.ByteOrder
+  switch (encoding) {
+    case 1: {
+      order = pageAlignBinary.LittleEndian
+    }
+    case 2: {
+      order = pageAlignBinary.BigEndian
+    }
+    default {
+      return null, error(`unknown ELF data encoding ${encoding}`)
+    }
+  }
+  var phoff: uint64
+  var phentsize: uint64
+  var phnum: uint64
+  switch (class) {
+    case 1: {
+      if (len(data) < 52) {
+        return null, error(`truncated ELF header`)
+      }
+      phoff = uint64(order.Uint32(data[28:32]))
+      phentsize = uint64(order.Uint16(data[42:44]))
+      phnum = uint64(order.Uint16(data[44:46]))
+    }
+    case 2: {
+      if (len(data) < 64) {
+        return null, error(`truncated ELF header`)
+      }
+      phoff = order.Uint64(data[32:40])
+      phentsize = uint64(order.Uint16(data[54:56]))
+      phnum = uint64(order.Uint16(data[56:58]))
+    }
+    default {
+      return null, error(`unknown ELF class ${class}`)
+    }
+  }
+  if (phnum == 0xffff) {
+    return null, error(`extended ELF program header count is not supported`)
+  }
+  var minEntry: uint64 = 32
+  if (class == 2) {
+    minEntry = 56
+  }
+  if (phentsize < minEntry) {
+    return null, error(`ELF program header entry size ${phentsize} is too small`)
+  }
+  if (phoff > uint64(len(data)) || phnum*phentsize > uint64(len(data))-phoff) {
+    return null, error(`ELF program headers run past the end of the file`)
+  }
+  var segments: []ElfProgramSegment
+  for (var i: uint64 = 0; i < phnum; i++) {
+    var off = phoff + i*phentsize
+    var entry = data[off:off+phentsize]
+    var seg: ElfProgramSegment
+    seg.kind = order.Uint32(entry[0:4])
+    if (class == 2) {
+      seg.vaddr = order.Uint64(entry[16:24])
+      seg.memSize = order.Uint64(entry[40:48])
+      seg.align = order.Uint64(entry[48:56])
+    } else {
+      seg.vaddr = uint64(order.Uint32(entry[8:12]))
+      seg.memSize = uint64(order.Uint32(entry[20:24]))
+      seg.align = uint64(order.Uint32(entry[28:32]))
+    }
+    segments = append(segments, seg)
+  }
+  return segments, null
+}
+
+func readNativeZipEntry(f: *pageAlignZip.File): ([]byte, error) {
+  if (f.UncompressedSize64 > maxNativeLibraryBytes) {
+    return null, error(`native library is larger than 512 MB and cannot be verified`)
+  }
+  var rc, err = f.Open()
+  if (err != null) {
+    return null, err
+  }
+  var data, readErr = pageAlignIo.ReadAll(pageAlignIo.LimitReader(rc, maxNativeLibraryBytes+1))
+  rc.Close()
+  if (readErr != null) {
+    return null, readErr
+  }
+  if (uint64(len(data)) > maxNativeLibraryBytes) {
+    return null, error(`native library is larger than 512 MB and cannot be verified`)
+  }
+  return data, null
+}
+
+// verifyAPKPageAlignment proves both halves on a packaged APK:
+// stored .so entries at 16 KB offsets, and ELF alignment inside
+// each 64-bit library.
+func verifyAPKPageAlignment(apkPath: string): ([]NativeLibraryProblem, error) {
+  var reader, err = pageAlignZip.OpenReader(apkPath)
+  if (err != null) {
+    return null, err
+  }
+  defer reader.Close()
+  var problems: []NativeLibraryProblem
+  var seen = map[string]bool{}
+  for (var f of reader.File) {
+    if (nativeEntryABI(f.Name) == "") {
+      continue
+    }
+    if (seen[f.Name]) {
+      problems = append(problems, NativeLibraryProblem{entry: f.Name, detail: "duplicate native library entry in the package"})
+      continue
+    }
+    seen[f.Name] = true
+    if (f.Method != pageAlignZip.Store) {
+      problems = append(problems, NativeLibraryProblem{entry: f.Name, detail: "native library is compressed in the package, so it cannot be mapped directly on a 16 KB page device"})
+    } else {
+      var offset, offsetErr = f.DataOffset()
+      if (offsetErr != null) {
+        problems = append(problems, NativeLibraryProblem{entry: f.Name, detail: `native library offset cannot be verified (${offsetErr.Error()})`})
+      } else if (offset%pageAlignment16K != 0) {
+        problems = append(problems, NativeLibraryProblem{entry: f.Name, detail: `native library starts at offset ${offset} in the package, not a 16 KB boundary`})
+      }
+    }
+    var data, readErr = readNativeZipEntry(f)
+    if (readErr != null) {
+      problems = append(problems, NativeLibraryProblem{entry: f.Name, detail: readErr.Error()})
+      continue
+    }
+    problems = append(problems, checkNativeLibraryELF(f.Name, data)...)
+  }
+  return problems, null
+}
+
+// verifyAABNativeLibraries proves the ELF half inside a bundle.
+// Entry offsets inside an AAB are not the gate: Play generates
+// the APKs, and the bundle configuration (verified separately)
+// is what asks for 16 KB alignment there.
+func verifyAABNativeLibraries(aabPath: string): ([]NativeLibraryProblem, error) {
+  var reader, err = pageAlignZip.OpenReader(aabPath)
+  if (err != null) {
+    return null, err
+  }
+  defer reader.Close()
+  var problems: []NativeLibraryProblem
+  var seen = map[string]bool{}
+  for (var f of reader.File) {
+    if (nativeEntryABI(f.Name) == "") {
+      continue
+    }
+    if (seen[f.Name]) {
+      problems = append(problems, NativeLibraryProblem{entry: f.Name, detail: "duplicate native library entry in the bundle"})
+      continue
+    }
+    seen[f.Name] = true
+    var data, readErr = readNativeZipEntry(f)
+    if (readErr != null) {
+      problems = append(problems, NativeLibraryProblem{entry: f.Name, detail: readErr.Error()})
+      continue
+    }
+    problems = append(problems, checkNativeLibraryELF(f.Name, data)...)
+  }
+  return problems, null
+}
+
+// bundleConfig16K is the explicit bundle configuration handed to
+// bundletool: native libraries stay uncompressed and Play is
+// asked for 16 KB alignment in the APKs it generates. Without
+// it, the legacy 4 KB alignment is requested by default.
+const bundleConfig16K = "{\"optimizations\":{\"uncompress_native_libraries\":{\"enabled\":true,\"alignment\":\"PAGE_ALIGNMENT_16K\"}}}"
+
+// verifyBundleConfig16K reads the produced bundle's own
+// configuration back and requires the 16 KB request to be in it.
+// An erroring or ambiguous answer never passes.
+func (uc: *BuildProjectUseCase) verifyBundleConfig16K(ctx: pageAlignContext.Context, bundletoolPath: string, aabPath: string): error {
+  var argv = toolArgv(bundletoolPath)
+  argv = append(argv, "dump", "config", "--bundle", aabPath)
+  var out, err = uc.executeOutput(pageAlignExec.CommandContext(ctx, argv[0], argv[1:]...))
+  if (err != null) {
+    return error(`the app bundle configuration could not be verified: ${stageCause(out, err)}`)
+  }
+  if (!pageAlignStrings.Contains(string(out), "PAGE_ALIGNMENT_16K")) {
+    return error(`the app bundle does not request 16 KB alignment for the APKs generated from it`)
+  }
+  return null
+}
+
+func alignmentToolGuidance(): string {
+  if (pageAlignConfig.IsTermuxEnv()) {
+    return "update it with 'pkg update && pkg install -y aapt' (Android SDK Build-Tools 35 or newer is required), then build again"
+  }
+  return "run 'tamk setup' to provision the pinned build tools (Android SDK Build-Tools 35 or newer is required), then build again"
+}
+
+func alignmentProblemsError(problems: []NativeLibraryProblem): error {
+  var parts: []string
+  for (var p of problems) {
+    parts = append(parts, p.String())
+  }
+  return error(`this app cannot be approved for 16 KB page devices: ${pageAlignStrings.Join(parts, "; ")}`)
+}
+
+func warnAlignmentProblems(problems: []NativeLibraryProblem) {
+  var parts: []string
+  for (var p of problems) {
+    parts = append(parts, p.String())
+  }
+  pageAlignLogger.Warn(`Native libraries are not 16 KB aligned, so this build would not be approved for 16 KB page devices at targetSdk 35 or higher: ${pageAlignStrings.Join(parts, "; ")}`)
+}
+
+// preflightPageAlignmentInput checks the native libraries the
+// dependency graph will package, before the cache, the compiler
+// and the password are spent on an artifact that cannot be
+// approved. No native libraries, no cost.
+func (uc: *BuildProjectUseCase) preflightPageAlignmentInput(ctx: pageAlignContext.Context, project: *pageAlignEntity.Project, input: BuildInput, env: *BuildEnvironment): error {
+  var entries = env.jniEntries()
+  var names = sortedNativeEntries(entries)
+  if (len(names) == 0) {
+    return null
+  }
+  var required = pageAlignmentRequired(project, input.Debug)
+  var problems: []NativeLibraryProblem
+  for (var name of names) {
+    var data, err = pageAlignOs.ReadFile(entries[name])
+    if (err != null) {
+      problems = append(problems, NativeLibraryProblem{entry: name, detail: `native library cannot be read (${err.Error()})`})
+      continue
+    }
+    problems = append(problems, checkNativeLibraryELF(name, data)...)
+  }
+  if (len(problems) > 0) {
+    if (required) {
+      return alignmentProblemsError(problems)
+    }
+    warnAlignmentProblems(problems)
+  }
+  var wantsAPK = len(input.Targets) == 0
+  for (var target of input.Targets) {
+    if (target == pageAlignEntity.BuildTargetAPK) {
+      wantsAPK = true
+    }
+  }
+  if (!wantsAPK) {
+    return null
+  }
+  var zipalignPath, err = uc.tools.Zipalign(ctx)
+  if (err != null) {
+    return err
+  }
+  if (!pageAlignTools.ZipalignSupports16K(ctx, zipalignPath)) {
+    var msg = `the packaging tool on this device is too old to align or verify 16 KB native libraries; ${alignmentToolGuidance()}`
+    if (required) {
+      return error(msg)
+    }
+    pageAlignLogger.Warn(`Native libraries cannot be aligned for 16 KB page devices with the packaging tool on this device; ${alignmentToolGuidance()}`)
+  }
+  return null
+}
+
+// alignAPKPackage aligns an APK before signing: 16 KB pages when
+// native libraries are packaged and the tool supports it, the
+// legacy 4 KB page alignment otherwise. A required build with an
+// incapable tool fails here instead of producing an unapproved
+// APK that only fails when published.
+func (uc: *BuildProjectUseCase) alignAPKPackage(ctx: pageAlignContext.Context, zipalignPath: string, in: string, out: string, hasNative: bool, required: bool): error {
+  var args = []string{"-f", "-p", "4", in, out}
+  if (hasNative) {
+    if (pageAlignTools.ZipalignSupports16K(ctx, zipalignPath)) {
+      args = []string{"-f", "-P", "16", "4", in, out}
+    } else if (required) {
+      return error(`the packaging tool on this device is too old to align or verify 16 KB native libraries; ${alignmentToolGuidance()}`)
+    }
+  }
+  var output, err = uc.executeOutput(pageAlignExec.CommandContext(ctx, zipalignPath, args...))
+  if (err != null) {
+    return error(`aligning the app package failed: ${stageCause(output, err)}`)
+  }
+  return null
+}
+
+func gateAPKPageAlignment(apkPath: string, required: bool): error {
+  var problems, err = verifyAPKPageAlignment(apkPath)
+  if (err != null) {
+    return error(`the app package cannot be verified for 16 KB page devices`, err)
+  }
+  if (len(problems) == 0) {
+    return null
+  }
+  if (required) {
+    return alignmentProblemsError(problems)
+  }
+  warnAlignmentProblems(problems)
+  return null
+}
+
+func (uc: *BuildProjectUseCase) gateAABPageAlignment(ctx: pageAlignContext.Context, bundletoolPath: string, aabPath: string, required: bool): error {
+  var problems, err = verifyAABNativeLibraries(aabPath)
+  if (err != null) {
+    return error(`the app bundle cannot be verified for 16 KB page devices`, err)
+  }
+  var configErr = uc.verifyBundleConfig16K(ctx, bundletoolPath, aabPath)
+  if (configErr != null) {
+    problems = append(problems, NativeLibraryProblem{entry: "bundle configuration", detail: configErr.Error()})
+  }
+  if (len(problems) == 0) {
+    return null
+  }
+  if (required) {
+    return alignmentProblemsError(problems)
+  }
+  warnAlignmentProblems(problems)
+  return null
+}
+
+// WarnIncapableAlignmentTool names an incapable packaging tool
+// before the keystore password is asked. It only warns here: the
+// project may package no native libraries, in which case the old
+// tool is fine, and the hard gate runs once the dependency graph
+// is known.
+func (uc: *BuildProjectUseCase) WarnIncapableAlignmentTool(ctx: pageAlignContext.Context, targets: []pageAlignEntity.BuildTarget) {
+  var wantsAPK = len(targets) == 0
+  for (var target of targets) {
+    if (target == pageAlignEntity.BuildTargetAPK) {
+      wantsAPK = true
+    }
+  }
+  if (!wantsAPK) {
+    return
+  }
+  var zipalignPath, err = uc.tools.Zipalign(ctx)
+  if (err != null) {
+    return
+  }
+  if (!pageAlignTools.ZipalignSupports16K(ctx, zipalignPath)) {
+    pageAlignLogger.Warn(`The packaging tool on this device is too old to align or verify 16 KB native libraries (version 35 or newer is required). Apps with native libraries targeting Android 15 or higher will stop instead of producing an unapproved APK. ${alignmentToolGuidance()}`)
+  }
+}
+
+// apkHasNativeLibraries reports whether a packaged APK carries
+// native libraries, for pipelines that repackage an existing APK
+// instead of building from the dependency graph.
+func apkHasNativeLibraries(apkPath: string): bool {
+  var reader, err = pageAlignZip.OpenReader(apkPath)
+  if (err != null) {
+    return false
+  }
+  defer reader.Close()
+  for (var f of reader.File) {
+    if (nativeEntryABI(f.Name) != "") {
+      return true
+    }
+  }
+  return false
+}

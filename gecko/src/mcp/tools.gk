@@ -483,6 +483,7 @@ func (svc: *Services) buildApp(ctx: toolsContext.Context, args: map[string]any):
   if (password == "") {
     return null, error("keystore password required: set TAMK_KEYSTORE_PASSWORD in the MCP server environment (never as a tool argument), then retry")
   }
+  svc.build.WarnIncapableAlignmentTool(ctx, targets)
   var preflightErr = svc.build.PreflightBuildToolsFor(ctx, debug, targets)
   if (preflightErr != null) {
     return null, error(`${preflightErr}. MCP never downloads tools silently; run 'tamk setup' once, then retry`)

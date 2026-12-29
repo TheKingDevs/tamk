@@ -437,7 +437,7 @@ webView.settings.apply {
 6. **Kotlin Compile**: `kotlinc src/main/kotlin gen/ -cp <tools/{os}/android.jar> -d obj/`
 7. **D8 DEX**: `d8 --lib <tools/{os}/android.jar> --release --output . *.class`
 8. **Package DEX**: `zip -j app.apk classes.dex`
-9. **Zipalign**: `zipalign -f 4 app.apk app-unsigned.apk`
+9. **Zipalign**: `zipalign -f -P 16 4 app.apk app-unsigned.apk` when native libraries are packaged (`-f -p 4` without them); a distribution build targeting API 35+ then verifies the signed APK's 16 KB entry offsets and every 64-bit library's ELF/RELRO alignment, and the AAB carries an explicit `PAGE_ALIGNMENT_16K` bundle configuration — a tool without `-P` (pre-35 build-tools) stops such a build, never silently approves it
 10. **Sign**: `apksigner sign --ks keystore --ks-pass pass:xxx --out app-final.apk app-unsigned.apk`
 11. **Cleanup**: Remove temp files, save `.build_cache`
 

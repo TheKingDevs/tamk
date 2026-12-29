@@ -1,0 +1,243 @@
+package usecase
+
+import pageAlignTestZip from "archive/zip"
+import pageAlignTestBytes from "bytes"
+import pageAlignTestContext from "context"
+import pageAlignTestBinary from "encoding/binary"
+import pageAlignTestOs from "os"
+import pageAlignTestFilepath from "path/filepath"
+import pageAlignTestRuntime from "runtime"
+import pageAlignTestStrings from "strings"
+import pageAlignTestConfig from "tamk/config"
+import pageAlignTestEntity from "tamk/entity"
+
+// elf64Library builds a minimal ELF64 shared library whose program
+// headers carry the given segments: {kind, vaddr, memSize, align}.
+func elf64Library(segments: [][4]uint64): []byte {
+  var headerSize = 64
+  var entrySize = 56
+  var data = make([]byte, headerSize+entrySize*len(segments)+4096)
+  copy(data, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
+  pageAlignTestBinary.LittleEndian.PutUint64(data[32:40], uint64(headerSize))
+  pageAlignTestBinary.LittleEndian.PutUint16(data[54:56], uint16(entrySize))
+  pageAlignTestBinary.LittleEndian.PutUint16(data[56:58], uint16(len(segments)))
+  for (i, seg of segments) {
+    var off = headerSize + i*entrySize
+    pageAlignTestBinary.LittleEndian.PutUint32(data[off:off+4], uint32(seg[0]))
+    pageAlignTestBinary.LittleEndian.PutUint64(data[off+16:off+24], seg[1])
+    pageAlignTestBinary.LittleEndian.PutUint64(data[off+40:off+48], seg[2])
+    pageAlignTestBinary.LittleEndian.PutUint64(data[off+48:off+56], seg[3])
+  }
+  return data
+}
+
+func alignedELF(): []byte {
+  return elf64Library([][4]uint64{{elfProgramLoad, 0, 0x8000, 16384}})
+}
+
+func unalignedELF(): []byte {
+  return elf64Library([][4]uint64{{elfProgramLoad, 0, 0x8000, 4096}})
+}
+
+func TestCheckNativeLibraryELF() {
+  var t = newTestT()
+  defer t.finish()
+  if (len(checkNativeLibraryELF("lib/arm64-v8a/libx.so", alignedELF())) != 0) {
+    t.Error("aligned 64-bit library reported problems")
+  }
+  if (len(checkNativeLibraryELF("lib/arm64-v8a/libx.so", unalignedELF())) != 1) {
+    t.Error("4 KB load segment not reported")
+  }
+  if (len(checkNativeLibraryELF("lib/armeabi-v7a/libx.so", unalignedELF())) != 0) {
+    t.Error("32-bit library must be exempt from the 16 KB rule")
+  }
+  if (len(checkNativeLibraryELF("lib/arm64-v8a/libx.so", []byte("not an elf at all"))) != 1) {
+    t.Error("non-ELF library not reported")
+  }
+  if (len(checkNativeLibraryELF("lib/arm64-v8a/libx.so", alignedELF()[:40])) != 1) {
+    t.Error("truncated ELF not reported")
+  }
+  var relroBad = elf64Library([][4]uint64{
+      {elfProgramLoad, 0, 0x10000, 16384},
+      {elfProgramGNURELRO, 0x8000, 0x1000, 1},
+    })
+  if (len(checkNativeLibraryELF("lib/arm64-v8a/libx.so", relroBad)) != 1) {
+    t.Error("RELRO sharing its final page with writable data not reported")
+  }
+  var relroRemainder = elf64Library([][4]uint64{
+      {elfProgramLoad, 0, 0x9000, 16384},
+      {elfProgramGNURELRO, 0x8000, 0x1000, 1},
+    })
+  if (len(checkNativeLibraryELF("lib/arm64-v8a/libx.so", relroRemainder)) != 0) {
+    t.Error("RELRO occupying the load remainder reported problems")
+  }
+}
+
+func writeAPKWithNativeLib(t: *TestT, method: uint16, lib: []byte): string {
+  var path = pageAlignTestFilepath.Join(t.TempDir(), "app.apk")
+  var buf: pageAlignTestBytes.Buffer
+  var w = pageAlignTestZip.NewWriter(&buf)
+  var f, err = w.CreateHeader(&pageAlignTestZip.FileHeader{Name: "lib/arm64-v8a/libx.so", Method: method})
+  if (err != null) {
+    t.Fatal(err.Error())
+  }
+  var _, writeErr = f.Write(lib)
+  if (writeErr != null) {
+    t.Fatal(writeErr.Error())
+  }
+  var closeErr = w.Close()
+  if (closeErr != null) {
+    t.Fatal(closeErr.Error())
+  }
+  var fileErr = pageAlignTestOs.WriteFile(path, buf.Bytes(), 0o644)
+  if (fileErr != null) {
+    t.Fatal(fileErr.Error())
+  }
+  return path
+}
+
+func TestVerifyAPKPageAlignment() {
+  var t = newTestT()
+  defer t.finish()
+  var problems, err = verifyAPKPageAlignment(writeAPKWithNativeLib(t, pageAlignTestZip.Store, alignedELF()))
+  if (err != null || len(problems) == 0) {
+    t.Errorf("unaligned offset: problems=%v err=%v, want problems", problems, err)
+  }
+  problems, err = verifyAPKPageAlignment(writeAPKWithNativeLib(t, pageAlignTestZip.Deflate, alignedELF()))
+  if (err != null || len(problems) == 0) {
+    t.Errorf("compressed: problems=%v err=%v, want problems", problems, err)
+  }
+  var path = pageAlignTestFilepath.Join(t.TempDir(), "plain.apk")
+  var buf: pageAlignTestBytes.Buffer
+  var w = pageAlignTestZip.NewWriter(&buf)
+  var f, _ = w.Create("classes.dex")
+  f.Write([]byte("dex"))
+  w.Close()
+  pageAlignTestOs.WriteFile(path, buf.Bytes(), 0o644)
+  problems, err = verifyAPKPageAlignment(path)
+  if (err != null || len(problems) != 0) {
+    t.Errorf("no native libs: problems=%v err=%v, want none", problems, err)
+  }
+  if (gateAPKPageAlignment(path, true) != null) {
+    t.Error("gate without native libs failed")
+  }
+}
+
+func fakeZipalign(t: *TestT, supports16K: bool): (string, string) {
+  var dir = t.TempDir()
+  var argvLog = pageAlignTestFilepath.Join(dir, "argv.log")
+  var usage = "Usage: zipalign [-f] [-p] [-v] [-z] <align> infile.zip outfile.zip"
+  if (supports16K) {
+    usage = "Usage: zipalign [-f] [-p] [-P <pagesize_kb>] [-v] [-z] <align> infile.zip outfile.zip"
+  }
+  var script = "#!/bin/sh\n" +
+  "echo \"$@\" >> " + argvLog + "\n" +
+  "if [ $# -eq 0 ]; then echo '" + usage + "' >&2; exit 1; fi\n" +
+  "for last; do :; done\n" +
+  "prev=''\nfor a in \"$@\"; do prev2=$prev; prev=$a; done\n" +
+  "cp \"$prev2\" \"$last\"\n"
+  var path = pageAlignTestFilepath.Join(dir, "zipalign")
+  var err = pageAlignTestOs.WriteFile(path, []byte(script), 0o755)
+  if (err != null) {
+    t.Fatal(err.Error())
+  }
+  return path, argvLog
+}
+
+func TestAlignAPKPackageToolGenerations() {
+  var t = newTestT()
+  defer t.finish()
+  if (pageAlignTestRuntime.GOOS == "windows") {
+    return
+  }
+  var uc = &BuildProjectUseCase{cfg: &pageAlignTestConfig.Config{}}
+  var in = writeAPKWithNativeLib(t, pageAlignTestZip.Store, alignedELF())
+  var out = pageAlignTestFilepath.Join(t.TempDir(), "aligned.apk")
+  var old, _ = fakeZipalign(t, false)
+  var err = uc.alignAPKPackage(pageAlignTestContext.Background(), old, in, out, true, true)
+  if (err == null || !pageAlignTestStrings.Contains(err.Error(), "35")) {
+    t.Errorf("old tool required: err=%v, want failure naming Build-Tools 35", err)
+  }
+  if (uc.alignAPKPackage(pageAlignTestContext.Background(), old, in, out, false, true) != null) {
+    t.Error("old tool without native libs must keep working")
+  }
+  if (uc.alignAPKPackage(pageAlignTestContext.Background(), old, in, out, true, false) != null) {
+    t.Error("old tool below the required target must not block here")
+  }
+  var modern, argvLog = fakeZipalign(t, true)
+  if (uc.alignAPKPackage(pageAlignTestContext.Background(), modern, in, out, true, true) != null) {
+    t.Error("modern tool alignment failed")
+  }
+  var logged, readErr = pageAlignTestOs.ReadFile(argvLog)
+  if (readErr != null || !pageAlignTestStrings.Contains(string(logged), "-P 16 4")) {
+    t.Errorf("modern tool argv = %q, want -P 16 4", logged)
+  }
+}
+
+func TestPreflightPageAlignmentInput() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var abiDir = pageAlignTestFilepath.Join(dir, "arm64-v8a")
+  pageAlignTestOs.MkdirAll(abiDir, 0o755)
+  pageAlignTestOs.WriteFile(pageAlignTestFilepath.Join(abiDir, "libx.so"), unalignedELF(), 0o644)
+  var env = &BuildEnvironment{aarLibs: []*AarLibrary{&AarLibrary{JNIDir: dir}}}
+  var uc = &BuildProjectUseCase{cfg: &pageAlignTestConfig.Config{}}
+  var release36 = &pageAlignTestEntity.Project{TargetSDK: 36}
+  var err = uc.preflightPageAlignmentInput(pageAlignTestContext.Background(), release36,
+    BuildInput{Targets: []pageAlignTestEntity.BuildTarget{pageAlignTestEntity.BuildTargetAAB}}, env)
+  if (err == null || !pageAlignTestStrings.Contains(err.Error(), "lib/arm64-v8a/libx.so")) {
+    t.Errorf("release target 36 unaligned ELF: err=%v, want named failure", err)
+  }
+  if (uc.preflightPageAlignmentInput(pageAlignTestContext.Background(), release36,
+    BuildInput{Debug: true, Targets: []pageAlignTestEntity.BuildTarget{pageAlignTestEntity.BuildTargetAAB}}, env) != null) {
+    t.Error("debug unaligned ELF should warn only")
+  }
+  var old = &pageAlignTestEntity.Project{TargetSDK: 34}
+  if (uc.preflightPageAlignmentInput(pageAlignTestContext.Background(), old,
+    BuildInput{Targets: []pageAlignTestEntity.BuildTarget{pageAlignTestEntity.BuildTargetAAB}}, env) != null) {
+    t.Error("target 34 unaligned ELF should warn only")
+  }
+  if (uc.preflightPageAlignmentInput(pageAlignTestContext.Background(), release36,
+    BuildInput{Targets: []pageAlignTestEntity.BuildTarget{pageAlignTestEntity.BuildTargetAPK}}, &BuildEnvironment{}) != null) {
+    t.Error("no native libs preflight must pass")
+  }
+}
+
+func TestVerifyAABNativeLibrariesAndConfig() {
+  var t = newTestT()
+  defer t.finish()
+  var path = pageAlignTestFilepath.Join(t.TempDir(), "app.aab")
+  var buf: pageAlignTestBytes.Buffer
+  var w = pageAlignTestZip.NewWriter(&buf)
+  var f, _ = w.CreateHeader(&pageAlignTestZip.FileHeader{Name: "base/lib/arm64-v8a/libx.so", Method: pageAlignTestZip.Deflate})
+  f.Write(unalignedELF())
+  w.Close()
+  pageAlignTestOs.WriteFile(path, buf.Bytes(), 0o644)
+  var problems, err = verifyAABNativeLibraries(path)
+  if (err != null || len(problems) != 1) {
+    t.Errorf("aab unaligned ELF: problems=%v err=%v, want 1", problems, err)
+  }
+  if (!pageAlignTestStrings.Contains(bundleConfig16K, "PAGE_ALIGNMENT_16K")) {
+    t.Error("bundle config does not request 16 KB alignment")
+  }
+  if (pageAlignTestRuntime.GOOS == "windows") {
+    return
+  }
+  var uc = &BuildProjectUseCase{cfg: &pageAlignTestConfig.Config{}}
+  var scripts = []string{
+    "#!/bin/sh\necho 'alignment: PAGE_ALIGNMENT_16K'\n",
+    "#!/bin/sh\necho 'alignment: PAGE_ALIGNMENT_4K'\n",
+    "#!/bin/sh\necho boom >&2\nexit 3\n",
+    "#!/bin/sh\nexit 0\n",
+  }
+  var wants = []bool{true, false, false, false}
+  for (i, script of scripts) {
+    var tool = pageAlignTestFilepath.Join(t.TempDir(), "bundletool")
+    pageAlignTestOs.WriteFile(tool, []byte(script), 0o755)
+    var configErr = uc.verifyBundleConfig16K(pageAlignTestContext.Background(), tool, path)
+    if ((configErr == null) != wants[i]) {
+      t.Errorf("bundle config script %q: err=%v wantOK=%v", script, configErr, wants[i])
+    }
+  }
+}
