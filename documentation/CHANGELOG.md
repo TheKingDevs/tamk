@@ -8,6 +8,13 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Windows CI artifact collection no longer masks the real
+  failure**: the always-run collect step built paths from
+  `TAMK_WORK`, which only the isolation step sets, so a vet, test
+  or build failure before isolation also failed collection with a
+  null `Join-Path` base. It now collects whatever exists and says
+  so when isolation never ran; the original step failure remains
+  the job's failure.
 - **Preview fidelity tells the truth about this environment, and
   update respects its channel** (official and experimental Gecko
   lines): `list_previews`/`tamk preview --list` now probe for a
