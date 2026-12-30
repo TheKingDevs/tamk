@@ -1,6 +1,6 @@
 # T.A.M.K — Termux APK Manager Kit
 
-> ## Beta experimental v2.0.0-beta.5 (Gecko) — para testar
+> ## Beta experimental v2.0.0-beta.6 (Gecko) — para testar
 >
 > **Esta branch (`beta`) é a versão experimental do tamk migrada
 > para a linguagem Gecko, publicada como prerelease. Ela não é a
@@ -11,7 +11,7 @@
 > (ex.: `tamk-beta`).
 >
 > **Baixar pronto (recomendado):**
-> [prerelease v2.0.0-beta.5](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.5)
+> [prerelease v2.0.0-beta.6](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.6)
 > — binários `tamk-linux-amd64`, `tamk-linux-arm64`,
 > `tamk-android-arm64` (Termux), `tamk-darwin-arm64` e
 > `tamk-windows-amd64.exe`, autossuficientes (templates e catálogo
@@ -75,9 +75,18 @@
 > Android 15+ com biblioteca nativa alinha e verifica as duas
 > metades da exigência da Play, e ferramenta antiga sem a
 > flag reprova nomeando o conserto em vez de aprovar em
-> silêncio.
+> silêncio. A beta.6 é buildada com a toolchain Gecko
+> master `6c45553` avaliada contra a suíte completa
+> (confinamento de rede do `gpm`/driver, verificação de
+> transparência do banco de checksums e o fix de
+> `crypto/tls` contra cross-signature em sessão cacheada)
+> e corrige o `tamk update` em build de desenvolvimento
+> com carimbo git-describe (ex.: `1.0.0-177-g06f745c`): o
+> canal vem da tag base, e sem release estável publicada o
+> comando diz isso nomeando a prerelease só como download
+> manual, em vez de falhar ao ler a própria versão.
 >
-> **O que funciona (provado):** 643 testes da suíte Gecko, jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas, inclusive decodificação de recursos do apktool com o `aapt2` nativo no Termux/arm64); no
+> **O que funciona (provado):** 646 testes da suíte Gecko, jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas, inclusive decodificação de recursos do apktool com o `aapt2` nativo no Termux/arm64); no
 > Termux de um aparelho Android real, varredura exaustiva de todos
 > os comandos e subcomandos, criação de projeto de cada família de
 > template e builds release assinados dos templates `simple`,
@@ -105,11 +114,11 @@
 > - **`tamk update`** respeita o canal e nunca oferece downgrade
 >   nem reinstalação; mas binário já publicado antes da correção
 >   (beta.2/beta.3) recusa alvo prerelease, então chegar na
->   beta.5 a partir deles é um último download manual — da
+>   beta.6 a partir deles é um último download manual — da
 >   beta.4 em diante, beta para beta é `tamk update` (a
->   beta.4 publicada atualiza para a beta.5 pelo próprio
->   comando). A beta.5 foi buildada com a toolchain Gecko
->   master `e4c53d66e` de árvore limpa, sem strip, para panic
+>   beta.5 publicada atualiza para a beta.6 pelo próprio
+>   comando). A beta.6 foi buildada com a toolchain Gecko
+>   master `6c45553` de árvore limpa, sem strip, para panic
 >   manter nomes de símbolo.
 >
 > Detalhes, comparativo Go × Gecko medido por fatia e limites:

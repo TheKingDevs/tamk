@@ -64,7 +64,7 @@ fallback), the full security scan (`tamk scan <apk|aab>
   builds for the simple, counter (Compose) and webLab
   templates, with clean logs and the keystore password shown
   only as asterisks.
-- The test suite: 643 cases covering the migrated packages,
+- The test suite: 646 cases covering the migrated packages,
   including the MCP protocol, preview fidelity per
   environment, scan findings, the channel-aware update
   matrix, the 16 KB alignment gate and Java/mixed projects.
@@ -116,8 +116,10 @@ fallback), the full security scan (`tamk scan <apk|aab>
 - **`tamk update` from v2.0.0-beta.2/v2.0.0-beta.3 still
   needs one manual download**: those binaries refuse
   prerelease targets. From v2.0.0-beta.4 on, beta-to-beta
-  updates work through `tamk update`, and a stable build is
-  still never pushed onto a prerelease.
+  updates work through `tamk update` (the published
+  v2.0.0-beta.5 updates to this release through the
+  command), and a stable build is still never pushed onto
+  a prerelease.
 - **Toolchain cache invalidation** is a named residue: a
   stale Gecko build cache once produced a spurious
   undefined-method error while building Gecko itself, cured
