@@ -117,13 +117,13 @@ func showBanner() {
 	if !clearEnabled(term.IsTerminal(int(os.Stdout.Fd())), os.Getenv("TERM")) {
 		// Pipe, log, CI or dumb terminal: a plain title line, no
 		// banner art and no escape sequences in captured output.
-		fmt.Println("Termux APK Manager Kit · Terminal Wizard · v" + config.DisplayVersion())
+		fmt.Println("Toolkit for Android Management and Compilation · Terminal Wizard · v" + config.DisplayVersion())
 		fmt.Println()
 		return
 	}
 	w := termWidth()
 	fmt.Println(renderBanner(w, []string{
-		"Termux APK Manager Kit",
+		"Toolkit for Android Management and Compilation",
 		"Terminal Wizard · v" + config.DisplayVersion(),
 	}, currentBannerStyle()))
 	fmt.Println()
@@ -414,7 +414,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	}
 	closed := func() error {
 		if inputErr != nil {
-			return fmt.Errorf("wizard canceled: %w (run 'tamk create --template <simple|counter|javaLab|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
+			return fmt.Errorf("wizard canceled: %w (run 'tamk create --template <simple|counter|taker|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
 		}
 		return nil
 	}

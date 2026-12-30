@@ -1,6 +1,6 @@
 @echo off
 REM =============================================================================
-REM T.A.M.K - Termux APK Manager Kit - Windows Installer
+REM T.A.M.K - Toolkit for Android Management and Compilation - Windows Installer
 REM Supports: Windows 10/11 (x64)
 REM
 REM Installs the single self-contained binary into

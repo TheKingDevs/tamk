@@ -6,6 +6,25 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Changed
+
+- **tamk now expands to Toolkit for Android Management and
+  Compilation** (the K is a wildcard letter standing for the C
+  in Compilation), replacing the old expansion on every surface:
+  banner, version, help, installers, MCP, README and docs. The
+  command, repository and binary names are unchanged.
+- **The `javaLab` template is now `taker`** (app `Taker`), a
+  redesigned task inbox: true-black dark theme by default with
+  an orange accent (no green tint), one-tap Dark/Light/Auto
+  segmented theme selector, search, categories, duration
+  badges and chips, visible delete plus long-press delete with
+  undo, and an original clipboard-and-clock launcher icon.
+  `javaLab` remains a deprecated creation alias, never listed.
+  This fixes the theme toggle needing two taps to leave dark on
+  a dark system (the old cycle passed through "system", which
+  looked unchanged) and long-press delete never firing (the
+  row's checkbox consumed the gesture).
+
 ### Added
 
 - **Java is a first-class project language** (official and

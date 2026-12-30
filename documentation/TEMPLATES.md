@@ -26,7 +26,7 @@ tamk create --name MinhaCLI --type console --language java
 | :--- | :--- | :--- | :--- |
 | `simple` | `notify` | `ui_apk` (xml) | Laboratório de notificações em XML: todos os estilos, canais e tema claro/escuro (abaixo) |
 | `counter` | `Counter` | `ui_apk` (compose) | Contador de toques em Jetpack Compose |
-| `javaLab` | `JavaLab` | `ui_apk` (xml) · java | Lista de tarefas em Java: XML, persistência, tema claro/escuro, teste JUnit — referência completa em [JAVA.md](JAVA.md) |
+| `taker` | `Taker` | `ui_apk` (xml) · java | Lista de tarefas em Java: XML, persistência, tema claro/escuro, teste JUnit — referência completa em [JAVA.md](JAVA.md) |
 | `webLab` | `WebLab` | `webapp` | WebApp interno (assets/) ou externo (URL remota) |
 
 ```bash
@@ -48,7 +48,7 @@ tamk create --list-templates    # a mesma lista
   Informar um valor conflitante
   (`--template counter --type webapp`,
   `--template simple --framework compose`,
-  `--template javaLab --language kotlin`) é erro, nunca
+  `--template taker --language kotlin`) é erro, nunca
   sobrescrita silenciosa. Flags de WebApp (`--url`, `--web-mode`,
   `--icon`, `--auth-return-url`) só valem para o `webLab`.
 - **webLab externo**: `--template webLab --web-mode external
@@ -57,7 +57,7 @@ tamk create --list-templates    # a mesma lista
   `src/main/assets/`).
 - **Template inválido** falha listando os válidos.
 - **Wizard**: `tamk create` sem flags abre na escolha do template
-  (`simple`, `counter`, `javaLab`, `webLab`, `console` ou
+  (`simple`, `counter`, `taker`, `webLab`, `console` ou
   `custom` para os starters por tipo), depois detalhes (nome
   com o padrão do template, company, versão), a etapa do
   framework/conteúdo web e da linguagem quando aplicável e a
@@ -120,20 +120,25 @@ Projetos XML criados antes (ou pelo starter `--type ui_apk`)
 continuam iguais: a mudança é só no template de criação, e o build
 de um projeto existente não muda.
 
-## O template `javaLab` (JavaLab)
+## O template `taker` (Taker)
 
-O `javaLab` é o template em Java: uma lista de tarefas em XML
-escrita só em Java (sem runtime Kotlin no APK/AAB), com o mesmo
-pipeline dos demais templates — build assinado APK/AAB, release
-endurecido, `tamk test`, lint, preview, analyze/scan e ponte
-Gradle:
+O `taker` é o template em Java (antes `javaLab`, nome ainda
+aceito como alias depreciado na criação, nunca listado): o
+Taker, uma caixa de entrada de tarefas em XML escrita só em
+Java (sem runtime Kotlin no APK/AAB), com o mesmo pipeline dos
+demais templates — build assinado APK/AAB, release endurecido,
+`tamk test`, lint, preview, analyze/scan e ponte Gradle:
 
-- **Tarefas**: adicionar, tocar para concluir/reabrir e
-  pressionar para remover; a lista persiste no aparelho
-  (`SharedPreferences` + JSON) e sobrevive a fechar o app.
-- **Tema**: Sistema (padrão), Claro ou Escuro, com a escolha
-  salva no aparelho; insets edge-to-edge e recursos de string
-  com plurais.
+- **Tarefas**: busca, adicionar com categoria
+  (Personal/Work/Wellbeing) e duração, selo circular de duração,
+  chip de categoria, tocar no selo para concluir/reabrir e
+  excluir pelo × visível ou pressionando a linha, com desfazer;
+  a lista persiste no aparelho (`SharedPreferences` + JSON) e
+  sobrevive a fechar o app.
+- **Tema**: Escuro preto de verdade (padrão, acento laranja),
+  Claro ou Auto, um toque por tema no seletor segmentado, com a
+  escolha salva no aparelho; insets edge-to-edge e recursos de
+  string com plurais.
 - **Código**: `MainActivity`, `Task`, `TaskStore` e
   `TaskAdapter` em `src/main/java/<pacote>/`, log via `TamkLog`
   e teste JUnit em `src/test/java/<pacote>/TaskStoreTest.java`.

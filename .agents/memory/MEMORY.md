@@ -2,7 +2,7 @@
 _Maintained by MiMoCode agent. Updated after significant changes._
 
 ## Project Identity
-- **Name**: T.A.M.K (Termux APK Manager Kit)
+- **Name**: T.A.M.K (Toolkit for Android Management and Compilation)
 - **Version**: 1.0.0
 - **Language**: Go 1.26+ (core), Kotlin (Android templates)
 - **Architecture**: Clean Architecture v4 with Dependency Rule

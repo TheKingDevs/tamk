@@ -450,7 +450,7 @@ func (s *Server) initialize(params map[string]json.RawMessage) (map[string]inter
 func serverInfo() map[string]interface{} {
 	return map[string]interface{}{
 		keyName:   "tamk",
-		"title":   "T.A.M.K — Termux APK Manager Kit",
+		"title":   "T.A.M.K — Toolkit for Android Management and Compilation",
 		"version": config.DisplayVersion(),
 	}
 }
