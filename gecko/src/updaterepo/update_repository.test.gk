@@ -56,6 +56,27 @@ func TestSelectBestRelease() {
           var best = selectBestRelease(feed, currentOf("2.0.0-beta-5-gabc1234"))
           expect(best.TagName).toBe("v2.0.0-beta.1")
         })
+      it("keeps git-describe builds on their base channel", () => {
+          var feed: []GithubRelease = [release("v2.0.0-beta.5", true), release("v1.0.0", false)]
+          // Stable dev build: the beta is never offered and
+          // its own tag is older than the build.
+          expect(selectBestRelease(feed, currentOf("1.0.0-177-g06f745c"))).toBeNull()
+          // Beta dev build past beta.5: nothing newer yet.
+          expect(selectBestRelease(feed, currentOf("2.0.0-beta.5-3-gabcdef0"))).toBeNull()
+          var best = selectBestRelease(feed, currentOf("2.0.0-beta.4-9-gabcdef0"))
+          expect(best.TagName).toBe("v2.0.0-beta.5")
+        })
+      it("names the newest prerelease for the stable no-target answer", () => {
+          var feed: []GithubRelease = [release("v2.0.0-beta.5", true), release("v1.0.0", false)]
+          var pre = newestPrerelease(feed, currentOf("1.0.0-177-g06f745c"))
+          expect(pre).not.toBeNull()
+          expect(pre.TagName).toBe("v2.0.0-beta.5")
+          var draft = release("v2.1.0-beta.1", true)
+          draft.Draft = true
+          var withDraft: []GithubRelease = [draft, release("v2.0.0-beta.5", true)]
+          expect(newestPrerelease(withDraft, currentOf("1.0.0-177-g06f745c")).TagName).toBe("v2.0.0-beta.5")
+          expect(newestPrerelease(feed, currentOf("3.0.0"))).toBeNull()
+        })
       it("picks the exact platform asset and the checksums", () => {
           var picked = release("v2.0.0-beta.1", true)
           var assetURL, checksumURL = pickAssetURLs(&picked)

@@ -81,7 +81,7 @@ func TestVersion() {
           expect(alpha.String()).toBe("1.0.0-alpha.1")
         })
       it("rejects invalid versions", () => {
-          var invalid = ["", "1", "1.0", "abc", "1.0.0.0", "v1.0.0", "01.0.0"]
+          var invalid = ["", "1", "1.0", "abc", "1.0.0.0", "v1.0.0", "01.0.0", "1.0.0-177-g", "1.0.0--g06f745c", "dev", "1.0.0-"]
           for (text of invalid) {
             var _, err = ParseVersion(text)
             expect(err).not.toBeNull()
@@ -105,6 +105,23 @@ func TestVersion() {
           var hyphen, hyphenErr = ParseVersion("2.0.0-beta-2")
           expect(hyphenErr).toBeNull()
           expect(hyphen.prerelease).toBe("beta-2")
+          // The channel is the base version's: a stable
+          // describe build is not a prerelease, a beta one
+          // still is.
+          var stableDev, stableErr = ParseVersion("1.0.0-177-g06f745c")
+          expect(stableErr).toBeNull()
+          expect(stableDev.prerelease).toBe("")
+          expect(stableDev.describe).toBe(177)
+          var betaDev, betaDevErr = ParseVersion("2.0.0-beta.5-3-gabcdef0")
+          expect(betaDevErr).toBeNull()
+          expect(betaDev.prerelease).toBe("beta.5")
+          expect(betaDev.describe).toBe(3)
+          var metaDev, metaDevErr = ParseVersion("1.0.0+177.g06f745c")
+          expect(metaDevErr).toBeNull()
+          expect(metaDev.describe).toBe(177)
+          var exactDirty, exactDirtyErr = ParseVersion("1.0.0-dirty")
+          expect(exactDirtyErr).toBeNull()
+          expect(exactDirty.prerelease).toBe("")
         })
       it("orders prereleases by semantic version", () => {
           var pairs = [
@@ -120,13 +137,24 @@ func TestVersion() {
             expect(newer.GreaterThan(older)).toBe(true)
             expect(older.GreaterThan(newer)).toBe(false)
           }
-          // A stamped build compares equal to its tag, never
-          // older (which would offer a reinstall as an update)
-          // and never newer (which would hide the real one).
-          var stamped, _ = ParseVersion("2.0.0-beta-5-gabc1234")
-          var tag, _ = ParseVersion("2.0.0-beta")
-          expect(stamped.GreaterThan(tag)).toBe(false)
-          expect(tag.GreaterThan(stamped)).toBe(false)
+          // A git-describe build orders after its own tag
+          // and before any later release, on both channels,
+          // so its own tag is never offered as a downgrade.
+          var describePairs = [
+            ["1.0.0-177-g06f745c", "1.0.0"],
+            ["1.0.0-177-g06f745c", "1.0.0-55-g7f7cdd3"],
+            ["1.0.1", "1.0.0-177-g06f745c"],
+            ["2.0.0-beta.5-3-gabcdef0", "2.0.0-beta.5"],
+            ["2.0.0-beta.6", "2.0.0-beta.5-3-gabcdef0"],
+            ["2.0.0", "2.0.0-beta.5-3-gabcdef0"],
+            ["1.0.0+177.g06f745c", "1.0.0"],
+          ]
+          for (pair of describePairs) {
+            var newer, _ = ParseVersion(pair[0])
+            var older, _ = ParseVersion(pair[1])
+            expect(newer.GreaterThan(older)).toBe(true)
+            expect(older.GreaterThan(newer)).toBe(false)
+          }
         })
       it("compares with GreaterThan", () => {
           var a, _ = ParseVersion("2.0.0")

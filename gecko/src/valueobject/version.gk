@@ -6,20 +6,35 @@ import versionStrings from "strings"
 
 // Semantic version with an optional prerelease and optional
 // build metadata. The prerelease may itself contain hyphens,
-// and a git-describe tail ("-55-g7f7cdd3", optionally
-// "-dirty") is build metadata: it says how far past the tag
-// the build is, not a different version, so it never changes
-// ordering. The official line stamped git-describe versions
-// its own parser rejected, which broke `tamk update` on those
-// builds; this parser accepts every form the build can stamp.
+// and a git-describe tail ("-177-g06f745c", optionally
+// "-dirty") marks a development build past its tag: the
+// channel comes from the base version (a stable base stays on
+// the stable channel, a beta base on the beta channel) and
+// the commit count orders it after the tag itself, before
+// any later release. Builds stamped that way must parse, or
+// `tamk update` breaks on exactly the binaries it ships.
 var semverPattern = versionRegexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 
 // describeTail matches the git-describe suffix a build stamp
-// may carry ("-55-g7f7cdd3", optionally "-dirty"). It is
-// stripped before parsing: left in, the prerelease group
-// would swallow it and a build past the tag would order
-// before the tag itself.
-var describeTail = versionRegexp.MustCompile(`-\d+-g[0-9a-f]+(-dirty)?$`)
+// may carry ("-177-g06f745c", optionally "-dirty"), capturing
+// the commit count past the tag. It is stripped before
+// parsing: left in, the prerelease group would swallow it
+// and a stable development build would look like a
+// prerelease on the wrong channel, ordering before its tag.
+// The same count written as build metadata
+// ("1.0.0+177.g06f745c") is accepted too, and a bare
+// "-dirty" on an exact tag is a development build of that
+// tag, never a prerelease named "dirty".
+var describeTail = versionRegexp.MustCompile(`-(\d+)-g[0-9a-f]+(-dirty)?$`)
+var describeMetadata = versionRegexp.MustCompile(`\+(\d+)\.g[0-9a-f]+(\.dirty)?$`)
+var dirtyTail = versionRegexp.MustCompile(`-dirty$`)
+
+// malformedDescribe catches a describe-shaped tail with no
+// commit hash ("1.0.0-177-g", "1.0.0--g06f745c"): valid
+// prerelease characters, but no build stamps that, and
+// accepting it would put a stable build on the prerelease
+// channel by accident.
+var malformedDescribe = versionRegexp.MustCompile(`(-\d+-g($|[^0-9a-f])|--g[0-9a-f]+$)`)
 
 /**
  * Version is a parsed semantic version: major, minor and patch
@@ -31,11 +46,31 @@ export interface Version {
   minor: int
   patch: int
   prerelease: string
+  // describe is the git-describe commit count past the tag
+  // (177 in "1.0.0-177-g06f745c"); zero for a release build.
+  describe: int
   original: string
 }
 
 export func ParseVersion(v: string): (Version, error) {
-  var matches = semverPattern.FindStringSubmatch(describeTail.ReplaceAllString(v, ""))
+  if (malformedDescribe.MatchString(v)) {
+    return Version{}, error(`invalid version ${v}`, ErrInvalidVersion)
+  }
+  var describe = 0
+  var base = v
+  var tail = describeTail.FindStringSubmatch(base)
+  if (tail != null) {
+    describe, _ = strconv.Atoi(tail[1])
+    base = describeTail.ReplaceAllString(base, "")
+  } else {
+    var metaTail = describeMetadata.FindStringSubmatch(base)
+    if (metaTail != null) {
+      describe, _ = strconv.Atoi(metaTail[1])
+      base = describeMetadata.ReplaceAllString(base, "")
+    }
+  }
+  base = dirtyTail.ReplaceAllString(base, "")
+  var matches = semverPattern.FindStringSubmatch(base)
   if (matches == null) {
     return Version{}, error(`invalid version ${v}`, ErrInvalidVersion)
   }
@@ -56,6 +91,7 @@ export func ParseVersion(v: string): (Version, error) {
     minor: minor,
     patch: patch,
     prerelease: matches[4],
+    describe: describe,
     original: v,
   }, null
 }
@@ -70,9 +106,12 @@ export func (v: Version) String(): string {
 // GreaterThan is full semantic-version ordering, prerelease
 // included: a release is greater than its own prereleases
 // (2.0.0 > 2.0.0-beta), and prereleases compare identifier by
-// identifier (2.0.0-beta.1 > 2.0.0-beta > 2.0.0-alpha). Build
-// metadata and git-describe tails never affect the result, so
-// a stamped build compares equal to its tag.
+// identifier (2.0.0-beta.1 > 2.0.0-beta > 2.0.0-alpha). A
+// git-describe build orders after its own tag and before any
+// later release (1.0.0-177-g06f745c > 1.0.0, and
+// 2.0.0-beta.5-3-gabcdef0 > 2.0.0-beta.5 but < 2.0.0), so
+// the updater never offers it its own tag as a downgrade.
+// Other build metadata never affects the result.
 export func (v: Version) GreaterThan(other: Version): bool {
   if (v.major != other.major) {
     return v.major > other.major
@@ -84,7 +123,7 @@ export func (v: Version) GreaterThan(other: Version): bool {
     return v.patch > other.patch
   }
   if (v.prerelease == other.prerelease) {
-    return false
+    return v.describe > other.describe
   }
   if (v.prerelease == "") {
     return true

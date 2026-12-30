@@ -603,6 +603,13 @@ func runUpdateFlow(ctx: rootContext.Context, uc: *rootUsecase.UpdateUseCase, pro
     rootLogger.Info("No updates available")
     return false, null
   }
+  if (info.PrereleaseOnly) {
+    // Same contract as "no updates": a plain answer and
+    // a zero exit, naming the channel and the manual
+    // path instead of offering the prerelease.
+    rootLogger.Info(`No stable update available for v${rootStrings.TrimPrefix(info.CurrentVersion, "v")}. The experimental prerelease v${rootStrings.TrimPrefix(info.LatestVersion, "v")} exists, but a stable build is never updated onto a prerelease; download it manually from https://github.com/TheKingDevs/tamk/releases if you want to test it.`)
+    return false, null
+  }
   uc.PrintUpdateInfo(info)
   if (uc.ShouldAutoInstall(info)) {
     rootLogger.Info("Auto-installing update...")

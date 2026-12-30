@@ -40,6 +40,13 @@ func (uc: *UpdateUseCase) Check(ctx: updateContext.Context): (*updateEntity.Upda
   if (err != null) {
     return null, error(`update check failed`, err)
   }
+  if (info != null && info.PrereleaseOnly) {
+    // The named no-target answer for a stable build:
+    // pass it through so the command can say it plainly.
+    // It is never installable (isInstallableUpdate and
+    // Install both refuse it).
+    return info, null
+  }
   if (info != null && !isInstallableUpdate(info)) {
     // Never offer a downgrade, the same version, or a
     // prerelease to a stable build, whatever the source
@@ -57,6 +64,9 @@ func (uc: *UpdateUseCase) Check(ctx: updateContext.Context): (*updateEntity.Upda
 // stable release after it), while a stable build is never
 // pushed onto a prerelease.
 func isInstallableUpdate(info: *updateEntity.UpdateInfo): bool {
+  if (info.PrereleaseOnly) {
+    return false
+  }
   var latest, err = updateValueobject.ParseVersion(updateStrings.TrimPrefix(info.LatestVersion, "v"))
   if (err != null) {
     return false
@@ -84,7 +94,7 @@ func (uc: *UpdateUseCase) ShouldAutoInstall(info: *updateEntity.UpdateInfo): boo
 // for the most common release kind was the bug. Critical installs
 // without asking (ShouldAutoInstall).
 func (uc: *UpdateUseCase) ShouldPrompt(info: *updateEntity.UpdateInfo): bool {
-  return info != null && !uc.ShouldAutoInstall(info)
+  return info != null && !info.PrereleaseOnly && !uc.ShouldAutoInstall(info)
 }
 
 func (uc: *UpdateUseCase) PrintUpdateInfo(info: *updateEntity.UpdateInfo) {
@@ -130,6 +140,9 @@ func formatReleaseNotes(notes: string): string {
 func (uc: *UpdateUseCase) Install(ctx: updateContext.Context, info: *updateEntity.UpdateInfo): error {
   if (info == null) {
     return error(`no update info provided`)
+  }
+  if (info.PrereleaseOnly) {
+    return error(`release ${info.LatestVersion} is an experimental prerelease; a stable build is never updated onto it — download it manually from https://github.com/TheKingDevs/tamk/releases if you want to test it`)
   }
   if (info.DownloadURL == "") {
     return error(`release ${info.LatestVersion} publishes no binary for ${updateRuntime.GOOS}/${updateRuntime.GOARCH}; install manually from https://github.com/TheKingDevs/tamk/releases`)
