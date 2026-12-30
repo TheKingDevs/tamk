@@ -282,7 +282,7 @@ func (s: *ShellState) showHelp(): error {
   var entries = []ShellEntry{
     ShellEntry{cmd: "help [topic]", desc: "This list, or a command's full help: 'help device-use'"},
     ShellEntry{cmd: "create [--template <name>]", desc: "Create a project (wizard with no flags)"},
-    ShellEntry{cmd: "templates", desc: "List the named templates (simple, counter, javaLab, webLab)"},
+    ShellEntry{cmd: "templates", desc: "List the named templates (simple, counter, taker, webLab)"},
     ShellEntry{cmd: "build [-p <project>]", desc: "Build APK/AAB (--target, --debug, --guardian, --parallel)"},
     ShellEntry{cmd: "dev [-p <project>] [--no-ws]", desc: "Development mode with live preview"},
     ShellEntry{cmd: "run [file]", desc: "Execute a Kotlin/Java file"},

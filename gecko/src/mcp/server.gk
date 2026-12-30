@@ -127,7 +127,7 @@ func isLegacyVersion(version: string): bool {
 
 func serverInfo(): map[string]any {
   return map[string]any{
-    "name": "tamk", "title": "tamk — Termux APK Manager Kit",
+    "name": "tamk", "title": "tamk — Toolkit for Android Management and Compilation",
     "version": serverConfig.DisplayVersion(),
   }
 }

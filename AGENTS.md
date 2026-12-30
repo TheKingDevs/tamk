@@ -1,6 +1,6 @@
 # T.A.M.K — Agent Instructions
 
-**T.A.M.K (Termux APK Manager Kit)** v1.0.0 — Professional automation framework for native Android app development directly in Termux. Built with Go and Kotlin.
+**T.A.M.K (Toolkit for Android Management and Compilation)** v1.0.0 — the K in tamk is a wildcard letter standing for the C in Compilation — Professional automation framework for native Android app development directly in Termux. Built with Go and Kotlin.
 
 ## DYNAMIC INDEX
 
@@ -248,7 +248,7 @@ tamk/
 > export/import/ci/ota/template/mcp/preview/scan commands,
 > the honest-preview-fidelity and channel-aware-update fixes
 > from the real-Termux validation, Java as a first-class
-> project language with the `javaLab` template, the hard
+> project language with the `taker` template, the hard
 > 16 KB page-alignment gate, and the git-describe update fix
 > (channel from the base tag; a stable channel with no stable
 > release answers honestly, naming the prerelease as a manual

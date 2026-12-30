@@ -195,7 +195,7 @@ func versionHeader(isTerminal bool, width int, style bannerStyle, version string
 		return ""
 	}
 	return renderBanner(width, []string{
-		"Termux APK Manager Kit",
+		"Toolkit for Android Management and Compilation",
 		"v" + version,
 	}, style) + "\n\n"
 }

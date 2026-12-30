@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 )
 
-var wizardCaptions = []string{"Termux APK Manager Kit", "Terminal Wizard · v9.9.9"}
+var wizardCaptions = []string{"Toolkit for Android Management and Compilation", "Terminal Wizard · v9.9.9"}
 
 func maxLineWidth(s string) int {
 	max := 0
@@ -38,7 +38,7 @@ func TestRenderBannerFullWithColor(t *testing.T) {
 	}
 	// Captions sit beside the robot, on the caption rows.
 	lines := strings.Split(plain, "\n")
-	if !strings.Contains(lines[8], "Termux APK Manager Kit") {
+	if !strings.Contains(lines[8], "Toolkit for Android Management and Compilation") {
 		t.Errorf("line 8 = %q, want subtitle beside head", lines[8])
 	}
 }
@@ -70,7 +70,7 @@ func TestRenderBannerNarrowTerminals(t *testing.T) {
 		t.Errorf("compact banner missing art or version:\n%s", compact)
 	}
 	if lines := strings.Split(compact, "\n"); len(lines) != 9 ||
-		!strings.Contains(lines[7], "Termux APK Manager Kit") {
+		!strings.Contains(lines[7], "Toolkit for Android Management and Compilation") {
 		t.Errorf("compact banner captions not beside robot:\n%s", compact)
 	}
 	// 38 columns: compact art and captions still fit whole.

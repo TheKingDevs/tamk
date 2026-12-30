@@ -224,7 +224,7 @@ func TestValidInvocations() {
       it("list templates both ways", () => {
           var out, err = runCLI([]string{"templates"})
           expect(err).toBeNull()
-          expect(containsAll(out, []string{"simple", "notify", "counter", "Counter", "javaLab", "JavaLab", "ui_apk (xml) · java", "Java task list", "webLab", "WebLab"})).toBe(true)
+          expect(containsAll(out, []string{"simple", "notify", "counter", "Counter", "taker", "Taker", "ui_apk (xml) · java", "Taker task inbox", "webLab", "WebLab"})).toBe(true)
           var out2, err2 = runCLI([]string{"create", "--list-templates"})
           expect(err2).toBeNull()
           expect(out2).toBe(out)
@@ -251,7 +251,7 @@ func TestCreateFlagValidation() {
           var cases = [][]string{
             []string{"create", "--template", "simple", "--type", "webapp"},
             []string{"create", "--template", "counter", "--framework", "xml"},
-            []string{"create", "--template", "javaLab", "--language", "kotlin"},
+            []string{"create", "--template", "taker", "--language", "kotlin"},
             []string{"create", "--name", "MyApp", "--type", "ui_apk", "--language", "rust"},
             []string{"create", "--template", "simple", "--url", "https://example.com"},
             []string{"create", "--template", "webLab", "--icon", "site"},
@@ -272,7 +272,7 @@ func TestRenderingFitsPhoneWidth() {
   describe("rendering at 44 columns", () => {
       it("keeps the banner inside the width", () => {
           for (width of []int{80, 58, 44, 37}) {
-            var banner = renderBanner(width, []string{"Termux APK Manager Kit", "Terminal Wizard"}, styleNone)
+            var banner = renderBanner(width, []string{"Toolkit for Android Management and Compilation", "Terminal Wizard"}, styleNone)
             expect(maxLineRunes(banner) <= width).toBe(true)
           }
         })
@@ -294,7 +294,7 @@ func TestRenderingFitsPhoneWidth() {
         })
       it("shows the version header only on a terminal", () => {
           expect(versionHeader(false, 80, styleNone, "2.0.0-beta")).toBe("")
-          expect(testStrings.Contains(versionHeader(true, 80, styleNone, "2.0.0-beta"), "Termux APK Manager Kit")).toBe(true)
+          expect(testStrings.Contains(versionHeader(true, 80, styleNone, "2.0.0-beta"), "Toolkit for Android Management and Compilation")).toBe(true)
         })
       it("stacks the device list and matrix at 44 columns", () => {
           var devices = []testUsecase.DeviceInfo{
@@ -320,7 +320,7 @@ func TestRenderingFitsPhoneWidth() {
           expect(screen).toContain("secret/project.keystore")
           var console = renderSuccessScreen("tool", "", "console", "", "./tool", "", "", 44)
           expect(console).toContain("cd tool && tamk run")
-          var javaScreen = renderSuccessScreenLang("JavaLab", "javaLab", "ui_apk", "xml", "java", "./JavaLab", "com.developer.javalab", "", 44)
+          var javaScreen = renderSuccessScreenLang("Taker", "taker", "ui_apk", "xml", "java", "./Taker", "com.developer.taker", "", 44)
           expect(maxLineRunes(javaScreen) <= 44).toBe(true)
           expect(javaScreen).toContain("Language")
           expect(javaScreen).toContain("java")

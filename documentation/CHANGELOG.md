@@ -6,6 +6,25 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Changed
+
+- **tamk now expands to Toolkit for Android Management and
+  Compilation** (the K is a wildcard letter standing for the C
+  in Compilation), replacing the old expansion on every surface:
+  banner, version, help, installers, MCP, README and docs. The
+  command, repository and binary names are unchanged.
+- **The `javaLab` template is now `taker`** (app `Taker`), a
+  redesigned task inbox: true-black dark theme by default with
+  an orange accent (no green tint), one-tap Dark/Light/Auto
+  segmented theme selector, search, categories, duration
+  badges and chips, visible delete plus long-press delete with
+  undo, and an original clipboard-and-clock launcher icon.
+  `javaLab` remains a deprecated creation alias, never listed.
+  This fixes the theme toggle needing two taps to leave dark on
+  a dark system (the old cycle passed through "system", which
+  looked unchanged) and long-press delete never firing (the
+  row's checkbox consumed the gesture).
+
 ### Added
 
 - **Java is a first-class project language** (official and
@@ -76,9 +95,7 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   or build failure before isolation also failed collection with a
   null `Join-Path` base. It now collects whatever exists and says
   so when isolation never ran; the original step failure remains
-  the job's failure. The Gecko scan-tool PATH test fixture now
-  uses a Windows-resolvable `jadx.bat` name, matching the official
-  line.
+  the job's failure.
 - **Preview fidelity tells the truth about this environment, and
   update respects its channel** (official and experimental Gecko
   lines): `list_previews`/`tamk preview --list` now probe for a
@@ -98,79 +115,36 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   a prerelease build updates to the next prerelease or the stable
   after it, a stable build is never pushed onto a prerelease,
   drafts/same-version/downgrades are never offered, and version
-  ordering is full semver including prereleases — effective on
-  the experimental line from v2.0.0-beta.4 and on the official
-  line from its next stable release, so already-published
+  ordering is full semver including prereleases — effective from
+  the next publication of each line, so already-published
   binaries that refused prerelease targets need one last manual
   download.
 
+### Added
 
-### Changed
-
-- **Experimental Gecko beta v2.0.0-beta.6 prerelease**: the
-  git-describe `tamk update` fix above on the experimental
-  line, built with the Gecko toolchain (master `6c45553`,
-  clean tree, unstripped artifacts; network-confined
-  `gpm`/driver, checksum-database transparency verification
-  and the `crypto/tls` cross-signature fix, evaluated
-  against the full 646-case beta suite). The published
-  v2.0.0-beta.5 updates to it through `tamk update`;
-  reaching it from v2.0.0-beta.2 or v2.0.0-beta.3 is one
-  last manual download. See
-  documentation/BETA_RELEASE_NOTES.md.
-- **Experimental Gecko beta v2.0.0-beta.5 prerelease**: Java
-  as a first-class project language (the `javaLab` template,
-  `--language kotlin|java|mixed`) and the hard 16 KB
-  page-alignment gate above, plus the Windows test-fixture
-  and artifact-collection fixes, on the experimental line,
-  built with the Gecko toolchain (master `e4c53d66e`, clean
-  tree, unstripped artifacts). The published v2.0.0-beta.4
-  updates to it through `tamk update`; reaching it from
-  v2.0.0-beta.2 or v2.0.0-beta.3 is one last manual download.
-  See documentation/BETA_RELEASE_NOTES.md.
-- **Experimental Gecko beta v2.0.0-beta.4 prerelease**: the
-  Termux-validation fixes above (honest preview fidelity per
-  environment, internal WebApp wireframe fallback, footer
-  inside the PNG, opencode MCP setup documented,
-  channel-aware update) on the experimental line, built with
-  the Gecko toolchain (master `e4c53d66e`, clean tree,
-  unstripped artifacts). Reaching it from v2.0.0-beta.2 or
-  v2.0.0-beta.3 is one last manual download, because those
-  binaries refuse prerelease targets; from v2.0.0-beta.4 on,
-  beta-to-beta is `tamk update`. See
-  documentation/BETA_RELEASE_NOTES.md.
-- **Experimental Gecko beta v2.0.0-beta.3 prerelease**: MCP
-  server, PNG preview, security scan and pinned scan tools on
-  the experimental line, built with the Gecko toolchain
-  (master `e4c53d66e`, clean tree, unstripped artifacts).
-  See documentation/BETA_RELEASE_NOTES.md.
+- **Pinned deep-scan tools in setup**: `tamk setup --scan-tools`
+  downloads the official jadx 1.5.7 and apktool 3.0.3 releases
+  (about 90 MB together, so the default setup never fetches them),
+  verifies each artifact against its pinned SHA-256 before
+  extracting or running anything, installs atomically under
+  `$TAMK_HOME/tools/scan/`, and probes the staged copies before
+  they land. Re-running is idempotent (a healthy pinned copy
+  downloads nothing), a corrupt copy is repaired, and `--force`
+  re-downloads. Both run as jars through the resolved JDK, so the
+  same layout works on Termux, Linux, macOS and Windows with no
+  shell wrapper. Resolution precedence for `scan --deep` and
+  `doctor` is explicit path, `TAMK_JADX`/`TAMK_APKTOOL`, the
+  managed pinned copy, then `PATH`; absence is doctor `info`,
+  never a build-environment failure, and a skipped deep scan
+  names `tamk setup --scan-tools`. No MCP setup/download tool was
+  added: `scan_app` deep simply uses the managed copies when
+  installed.
 
 ### Added
 
-- **Pinned jadx/apktool in setup** (official and experimental
-  Gecko lines): `tamk setup --scan-tools` downloads jadx 1.5.7
-  and apktool 3.0.3 from their official releases, verified
-  against pinned SHA-256 digests before anything is extracted
-  or run, into the managed tools directory
-  (`tools/<platform>/scan/`), atomically and idempotently;
-  `--force` re-downloads intact copies, a corrupted copy is
-  repaired, and a JDK 21+ preflight runs before any download.
-  The default `tamk setup` never downloads them (about 90 MB
-  together, only `scan --deep` needs them) and a scan never
-  downloads anything. Resolution precedence for scan and
-  doctor: explicit path, `TAMK_JADX`/`TAMK_APKTOOL`, the pinned
-  managed copy, then `PATH`, with version and origin reported;
-  doctor lists them as optional (`info` when absent, never a
-  build-environment failure) naming `tamk setup --scan-tools`.
-  No MCP setup/download tool was added; `scan_app` deep uses
-  the managed copies when installed.
-
-### Added
-
-- **App preview without installing, and a full security scan**
-  (official and experimental Gecko lines): `tamk preview`
-  renders one screen to PNG — a real headless-Chromium
-  screenshot for WebApps (network off unless
+- **App preview without installing, and a full security scan**:
+  `tamk preview` renders one screen to PNG — a real
+  headless-Chromium screenshot for WebApps (network off unless
   `--allow-network`), the Android CLI preview engine for Compose
   `@Preview` when installed, and a labeled approximate wireframe
   for XML layouts, Compose without that engine and console apps;
@@ -204,51 +178,43 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   accepted, and stdout carries JSON-RPC only. No HTTP transport,
   no shell tool, no silent downloads. See documentation/MCP.md.
 
-### Changed
-
-- **Experimental Gecko beta v2.0.0-beta.2 prerelease**: same
-  command surface as v2.0.0-beta.1, rebuilt and re-proven
-  with the current Gecko toolchain (master `e4c53d66e`,
-  clean tree, unstripped artifacts). The beta.1 artifacts
-  recorded no toolchain identity; `scripts/release-beta.sh`
-  now prints the toolchain and warns when it predates
-  `e4c53d66e`. Strip stays opt-in via `TAMK_BETA_STRIP=1`.
-
 ### Added
 
 - **Doctor, profiles, lockfile, quality commands, Gradle bridge,
-  launch, generated CI, OTA and community templates** (mirrored
-  into the experimental Gecko line and published in the
-  v2.0.0-beta.1 prerelease): `tamk doctor [--json]`
-  measures the machine (tools, versions, paths, disk, memory,
-  devices, project) without changing it and exits non-zero on
-  failure. Build profiles in `tamk.config`
+  launch, generated CI, OTA and community templates**:
+  `tamk doctor [--json]` measures the machine (tools, versions,
+  paths, disk, memory, devices, project) without changing it and
+  exits non-zero on failure. Build profiles in `tamk.config`
   (development/staging/production written into new projects, plus
   built-in debug/release) carry API URL, package/version suffix,
-  target and their own signing key. Every build writes
-  `tamk.lock.json` (SHA-256 pins) and `.tamk/build-report.json`;
-  `tamk lock [--check]`, `tamk build --locked` and
-  `--report-json` gate CI on them. `tamk lint` (tamk's own
-  rules, not Android Lint), `tamk test` (JUnit 5 JVM tests) and
+  target and their own signing key; `version_code` and per-project
+  `dependencies` are recorded in the config. Every build writes
+  `tamk.lock.json` (SHA-256 pins for tool archives and resolved
+  dependencies; changed bytes under the same coordinate are
+  refused) and `.tamk/build-report.json` (real duration, cache
+  state, artifact sizes and delta); `tamk lock [--check]` and
+  `tamk build --locked` gate CI on it. Tool downloads are verified
+  against SHA-256 pins measured from the official archives,
+  including the Windows tool set. `tamk lint` (tamk's own rules,
+  not Android Lint), `tamk test` (JUnit 5 JVM tests) and
   `tamk analyze` (APK/AAB permissions, components, native libs,
-  sizes, signature) check the generated app, all with `--json`
-  schemaVersion 1. `tamk launch` builds, installs, opens the app
-  and follows logs in one command. `tamk export` writes a
-  standard Gradle project and `tamk import` reads a simple one
-  without executing it, refusing unsupported constructs by name.
-  `tamk ota` publishes signed updates for internal WebApp assets
-  only. `tamk template` installs signed community templates with
-  a pinned author fingerprint (no central registry), created
-  with `tamk create --template author/name@version --name MyApp`.
-  `tamk ci generate` writes a GitHub Actions workflow for the
-  project; the optional Play internal job is experimental and
-  has not been executed against Google Play. The keystore
-  password order is `--password`, `TAMK_KEYSTORE_PASSWORD` (the
-  CI path), then the masked prompt; non-interactive create
-  without any of them keeps the well-known default with its loud
-  warning. Human reports wrap to the terminal width (44 columns
-  included); keys, fingerprints and config snippets are printed
-  unwrapped so they stay copy-pasteable.
+  sizes, signature) check the generated app. `tamk launch` builds,
+  installs, opens the app and follows logs in one command.
+  `tamk export` writes a standard Gradle project and
+  `tamk import` reads a simple one without executing it, refusing
+  unsupported constructs by name. WebApp native capabilities
+  (share, clipboard, vibrate, device info, secure storage) are
+  denied by default and generated only when declared in
+  `tamk.config`. `tamk ota` publishes signed updates for internal
+  WebApp assets only, with sequence/channel/runtime checks and
+  rollback by forward publish. `tamk template` installs signed
+  community templates with a pinned author fingerprint (no central
+  registry). `tamk ci generate` writes a GitHub Actions workflow
+  for the project; the optional Play internal job is experimental
+  and has not been executed against Google Play. The keystore
+  password is read from `TAMK_KEYSTORE_PASSWORD` (the CI path)
+  before the prompt. See
+  documentation/DOCTOR_PROFILES_QUALITY.md.
 
 ### Added
 
@@ -315,6 +281,17 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **JDK directory order is numeric, not lexicographic**: when
+  several JVMs sit side by side (`$PREFIX/lib/jvm` on Termux,
+  `/usr/lib/jvm`, the macOS JVM root) and the pinned
+  `java-21-openjdk` is absent, the resolver now tries the newest
+  version first by numeric component. As text, `java-9-openjdk`
+  sorted ahead of `java-17-openjdk` and `21.0.2` ahead of
+  `21.0.10`, so the older JDK shadowed the newer one. Build-tools
+  resolution never had the defect: the managed copy lives in one
+  flat pinned directory (no version subdirectories to order), and
+  tool versions already compared numerically per component
+  (`35.0.10` > `35.0.2`, now pinned by a regression case).
 - **Device input validation and output format**: an address that
   starts with a digit and contains dots is an IP address, which is
   only numbers and dots, so a letter inside it (for example

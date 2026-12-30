@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# T.A.M.K - Termux APK Manager Kit • macOS Installer
+# T.A.M.K - Toolkit for Android Management and Compilation • macOS Installer
 # Supports: macOS (Intel & Apple Silicon)
 #
 # Installs the single self-contained binary into ~/.local/bin. No
@@ -249,7 +249,7 @@ check_path() {
 
 main() {
 
-    tamk_installer_banner "Termux APK Manager Kit" "Installer · macOS"
+    tamk_installer_banner "Toolkit for Android Management and Compilation" "Installer · macOS"
 
     check_macos
     check_go "$(repo_root)"

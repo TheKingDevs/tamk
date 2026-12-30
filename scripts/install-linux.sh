@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# T.A.M.K - Termux APK Manager Kit • Linux Installer
+# T.A.M.K - Toolkit for Android Management and Compilation • Linux Installer
 # Supports: Debian, Ubuntu, Arch, Fedora, Alpine, and derivatives
 #
 # Installs the single self-contained binary into ~/.local/bin. No
@@ -268,7 +268,7 @@ check_path() {
 
 main() {
 
-    tamk_installer_banner "Termux APK Manager Kit" "Installer · Linux"
+    tamk_installer_banner "Toolkit for Android Management and Compilation" "Installer · Linux"
 
     detect_distro
     check_go "$(repo_root)"

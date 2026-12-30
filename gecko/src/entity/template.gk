@@ -33,6 +33,9 @@ export interface NamedTemplate {
   // and "webLab" all select the webLab template; the canonical
   // spelling is what gets recorded.
   Name: string
+  // Aliases are former spellings still accepted on input. They
+  // never appear in listings; the canonical Name is recorded.
+  Aliases: []string
   // DefaultName is the app name used when the user does not give
   // one. An informed name always wins.
   DefaultName: string
@@ -63,12 +66,13 @@ export var NamedTemplates = []NamedTemplate{
     Description: "Compose tap counter",
   },
   NamedTemplate{
-    Name: "javaLab",
-    DefaultName: "JavaLab",
+    Name: "taker",
+    Aliases: []string{"javaLab"},
+    DefaultName: "Taker",
     Type: ProjectTypeUIAPK,
     Framework: UIFrameworkXML,
     Language: LanguageJava,
-    Description: "Java task list: XML views, persistence, light/dark theme, tests",
+    Description: "Taker task inbox in Java: XML views, search, categories, persistence, dark/light theme, tests",
   },
   NamedTemplate{
     Name: "webLab",
@@ -87,12 +91,17 @@ export func LookupNamedTemplate(name: string): (NamedTemplate, bool) {
     if (templateStrings.EqualFold(trimmed, tmpl.Name)) {
       return tmpl, true
     }
+    for (alias of tmpl.Aliases) {
+      if (templateStrings.EqualFold(trimmed, alias)) {
+        return tmpl, true
+      }
+    }
   }
   return NamedTemplate{}, false
 }
 
 // NamedTemplateNames lists the canonical names for error messages,
-// e.g. "simple, counter, javaLab, webLab".
+// e.g. "simple, counter, taker, webLab".
 export func NamedTemplateNames(): string {
   var names = make([]string, len(NamedTemplates))
   for (i, tmpl of NamedTemplates) {

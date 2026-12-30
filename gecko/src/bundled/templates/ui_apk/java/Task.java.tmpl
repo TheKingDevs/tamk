@@ -1,15 +1,31 @@
 package {{PACKAGE}};
 
-/** One task in the JavaLab list. */
+/** One task in the Taker inbox. */
 public final class Task {
+    public static final String CATEGORY_PERSONAL = "Personal";
+    public static final String CATEGORY_WORK = "Work";
+    public static final String CATEGORY_WELLBEING = "Wellbeing";
+
     private final long id;
     private final String title;
+    private final String category;
+    private final int durationMinutes;
+    private final String note;
     private boolean done;
 
     public Task(long id, String title, boolean done) {
+        this(id, title, done, CATEGORY_PERSONAL, 0, "");
+    }
+
+    public Task(long id, String title, boolean done, String category,
+            int durationMinutes, String note) {
         this.id = id;
         this.title = title;
         this.done = done;
+        this.category = category == null || category.isEmpty()
+                ? CATEGORY_PERSONAL : category;
+        this.durationMinutes = Math.max(0, durationMinutes);
+        this.note = note == null ? "" : note;
     }
 
     public long id() {
@@ -26,5 +42,33 @@ public final class Task {
 
     public void setDone(boolean done) {
         this.done = done;
+    }
+
+    public String category() {
+        return category;
+    }
+
+    public int durationMinutes() {
+        return durationMinutes;
+    }
+
+    public String note() {
+        return note;
+    }
+
+    /** Short badge text: "20m", "2h", or "?" when unscheduled. */
+    public String durationLabel() {
+        if (durationMinutes <= 0) {
+            return "?";
+        }
+        if (durationMinutes % 60 == 0) {
+            return (durationMinutes / 60) + "h";
+        }
+        return durationMinutes + "m";
+    }
+
+    /** True when the task is due soon enough to earn the red badge. */
+    public boolean urgent() {
+        return durationMinutes > 0 && durationMinutes <= 20;
     }
 }

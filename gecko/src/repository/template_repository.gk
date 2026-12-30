@@ -41,7 +41,7 @@ export class TemplateRepository {
   // webLab (internal assets vs external URL). Templates that reuse a
   // plain starter (counter, webLab) return that starter's mappings;
   // simple returns the notification variant of the XML starter and
-  // javaLab the Java task list.
+  // taker the Java task list.
   GetNamedTemplateMappings(ctx: templateContext.Context, template: string, isInternal: bool): ([]templateEntity.TemplateMapping, error) {
     throw "TemplateRepository.GetNamedTemplateMappings is not implemented"
   }

@@ -9,6 +9,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Persists the task list in SharedPreferences as JSON. Small,
@@ -17,9 +18,10 @@ import java.util.List;
  * class as the single place that knows the storage format.
  */
 public final class TaskStore {
-    private static final String PREFS = "javalab";
+    private static final String PREFS = "taker";
     private static final String KEY_TASKS = "tasks";
     private static final String KEY_THEME = "theme";
+    private static final String KEY_SEEDED = "seeded";
 
     public static final int THEME_SYSTEM = 0;
     public static final int THEME_LIGHT = 1;
@@ -33,21 +35,48 @@ public final class TaskStore {
 
     public List<Task> load() {
         List<Task> tasks = new ArrayList<>();
-        String raw = prefs.getString(KEY_TASKS, "[]");
+        String raw = prefs.getString(KEY_TASKS, null);
+        if (raw == null) {
+            if (!prefs.getBoolean(KEY_SEEDED, false)) {
+                tasks = seedTasks();
+                save(tasks);
+                prefs.edit().putBoolean(KEY_SEEDED, true).apply();
+            }
+            return tasks;
+        }
         try {
-            JSONArray array = new JSONArray(raw == null ? "[]" : raw);
+            JSONArray array = new JSONArray(raw);
             for (int i = 0; i < array.length(); i++) {
                 JSONObject item = array.getJSONObject(i);
                 tasks.add(new Task(
                         item.optLong("id", i + 1L),
                         item.optString("title", ""),
-                        item.optBoolean("done", false)));
+                        item.optBoolean("done", false),
+                        item.optString("category", Task.CATEGORY_PERSONAL),
+                        item.optInt("duration", 0),
+                        item.optString("note", "")));
             }
         } catch (JSONException ignored) {
             // Corrupt storage must not crash the app: start empty
             // and let the next save overwrite the bad value.
             return new ArrayList<>();
         }
+        return tasks;
+    }
+
+    /** First-run examples so the inbox design is visible at once. */
+    static List<Task> seedTasks() {
+        List<Task> tasks = new ArrayList<>();
+        tasks.add(new Task(1, "Review the proposal", false,
+                Task.CATEGORY_WORK, 120, "Today"));
+        tasks.add(new Task(2, "Book a health check", false,
+                Task.CATEGORY_PERSONAL, 20, "Today"));
+        tasks.add(new Task(3, "Water the plants", false,
+                Task.CATEGORY_WELLBEING, 15, "Today"));
+        tasks.add(new Task(4, "Pick up groceries", false,
+                Task.CATEGORY_PERSONAL, 0, "@Grocery store"));
+        tasks.add(new Task(5, "Read a chapter", false,
+                Task.CATEGORY_PERSONAL, 0, "Sometime"));
         return tasks;
     }
 
@@ -59,6 +88,9 @@ public final class TaskStore {
                 item.put("id", task.id());
                 item.put("title", task.title());
                 item.put("done", task.done());
+                item.put("category", task.category());
+                item.put("duration", task.durationMinutes());
+                item.put("note", task.note());
             } catch (JSONException ignored) {
                 continue;
             }
@@ -67,12 +99,36 @@ public final class TaskStore {
         prefs.edit().putString(KEY_TASKS, array.toString()).apply();
     }
 
+    /** Dark is the Taker default; the choice persists. */
     public int theme() {
-        return prefs.getInt(KEY_THEME, THEME_SYSTEM);
+        return prefs.getInt(KEY_THEME, THEME_DARK);
     }
 
     public void setTheme(int theme) {
         prefs.edit().putInt(KEY_THEME, theme).apply();
+    }
+
+    /**
+     * One tap, one visible change: dark goes straight to light
+     * (never through "system", which can look identical to the
+     * current theme and made the old toggle need two taps),
+     * light goes to system, system goes to dark.
+     */
+    public static int nextTheme(int current) {
+        switch (current) {
+            case THEME_DARK:
+                return THEME_LIGHT;
+            case THEME_LIGHT:
+                return THEME_SYSTEM;
+            default:
+                return THEME_DARK;
+        }
+    }
+
+    /** Whether a theme choice renders dark on this system. */
+    public static boolean isDark(int theme, boolean systemNight) {
+        return theme == THEME_DARK
+                || (theme == THEME_SYSTEM && systemNight);
     }
 
     /** Next free id for a new task. */
@@ -93,5 +149,20 @@ public final class TaskStore {
             }
         }
         return open;
+    }
+
+    /** Case-insensitive search over title, category and note. */
+    public static List<Task> filter(List<Task> tasks, String query) {
+        List<Task> visible = new ArrayList<>();
+        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        for (Task task : tasks) {
+            if (needle.isEmpty()
+                    || task.title().toLowerCase(Locale.ROOT).contains(needle)
+                    || task.category().toLowerCase(Locale.ROOT).contains(needle)
+                    || task.note().toLowerCase(Locale.ROOT).contains(needle)) {
+                visible.add(task);
+            }
+        }
+        return visible;
     }
 }

@@ -48,8 +48,8 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		Use:           "tamk",
 		Version:       config.DisplayVersion(),
-		Short:         "Termux APK Manager Kit — build Android APKs from any platform",
-		Long:          `T.A.M.K (Termux APK Manager Kit) v` + config.DisplayVersion() + ` — Professional automation framework for native Android app development.`,
+		Short:         "Toolkit for Android Management and Compilation — build Android APKs from any platform",
+		Long:          `T.A.M.K (Toolkit for Android Management and Compilation) v` + config.DisplayVersion() + ` — Professional automation framework for native Android app development.`,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			logger.Init(verbose)
 		},

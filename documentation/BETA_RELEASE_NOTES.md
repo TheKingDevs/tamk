@@ -14,6 +14,16 @@ the binary says `(experimental)`.
   tree (no uncommitted changes), artifacts unstripped so
   panic traces keep symbol names.
 
+## What's new in this build
+
+- tamk expands to **Toolkit for Android Management and
+  Compilation** (the K is a wildcard for the C), and the Java
+  template is now **taker** (app Taker; `javaLab` remains a
+  deprecated creation alias): true-black dark theme by default
+  with orange accent, one-tap Dark/Light/Auto selector, search,
+  categories, duration badges, visible and long-press delete
+  with undo.
+
 ## What is new since v2.0.0-beta.5
 
 - **Built with the current Gecko toolchain** — master
