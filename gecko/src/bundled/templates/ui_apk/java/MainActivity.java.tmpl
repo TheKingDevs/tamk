@@ -1,0 +1,185 @@
+package {{PACKAGE}};
+
+import android.app.Activity;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+
+/**
+ * JavaLab: a small, complete Java Android app.
+ *
+ * It demonstrates the pieces most apps need on day one: an XML
+ * layout wired from Java, a list with an adapter, persistence in
+ * SharedPreferences, a persisted light/dark/system theme, window
+ * insets for edge-to-edge, and structured logging through
+ * TamkLog (read it back with 'tamk logs'). Resources live in res/;
+ * user-visible text belongs in res/values/strings.xml.
+ */
+public final class MainActivity extends Activity {
+    private TaskStore store;
+    private List<Task> tasks;
+    private TaskAdapter adapter;
+    private TextView summary;
+    private TextView empty;
+    private EditText input;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        store = new TaskStore(this);
+        applyTheme();
+        super.onCreate(savedInstanceState);
+        TamkLog.init(this);
+        TamkLog.i("app", "started");
+        setContentView(R.layout.activity_main);
+        applyWindowInsets();
+
+        tasks = store.load();
+        summary = findViewById(R.id.txt_summary);
+        empty = findViewById(R.id.txt_empty);
+        input = findViewById(R.id.input_task);
+        ListView list = findViewById(R.id.list_tasks);
+        adapter = new TaskAdapter(this, tasks, (task, done) -> {
+            task.setDone(done);
+            store.save(tasks);
+            refreshSummary();
+        });
+        list.setAdapter(adapter);
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            Task removed = tasks.remove(position);
+            store.save(tasks);
+            adapter.notifyDataSetChanged();
+            refreshSummary();
+            Toast.makeText(this, getString(R.string.task_removed, removed.title()),
+                    Toast.LENGTH_SHORT).show();
+            return true;
+        });
+
+        Button add = findViewById(R.id.btn_add);
+        add.setOnClickListener(view -> addTask());
+        input.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                addTask();
+                return true;
+            }
+            return false;
+        });
+
+        Button theme = findViewById(R.id.btn_theme);
+        theme.setOnClickListener(view -> cycleTheme());
+        refreshSummary();
+    }
+
+    private void addTask() {
+        String title = input.getText().toString().trim();
+        if (title.isEmpty()) {
+            input.setError(getString(R.string.task_empty_error));
+            return;
+        }
+        tasks.add(new Task(TaskStore.nextId(tasks), title, false));
+        store.save(tasks);
+        input.setText("");
+        adapter.notifyDataSetChanged();
+        refreshSummary();
+        TamkLog.i("tasks", "task added");
+    }
+
+    private void refreshSummary() {
+        int open = TaskStore.openCount(tasks);
+        summary.setText(getResources().getQuantityString(
+                R.plurals.open_tasks, open, open));
+        empty.setVisibility(tasks.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    private void cycleTheme() {
+        int next = (store.theme() + 1) % 3;
+        store.setTheme(next);
+        recreate();
+    }
+
+    private void applyTheme() {
+        int mode = store.theme();
+        boolean dark = mode == TaskStore.THEME_DARK
+                || (mode == TaskStore.THEME_SYSTEM
+                && (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES);
+        setTheme(dark ? R.style.AppTheme_Dark : R.style.AppTheme);
+    }
+
+    /**
+     * Edge-to-edge: on Android 15+ the app draws behind the
+     * transparent system bars, so the root is padded by the real
+     * window insets and its background carries the theme color.
+     */
+    private void applyWindowInsets() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        }
+        TypedValue value = new TypedValue();
+        getTheme().resolveAttribute(R.attr.appBackground, value, true);
+        int background = value.data;
+
+        ViewGroup content = findViewById(android.R.id.content);
+        View layout = content.getChildAt(0);
+        content.removeView(layout);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(background);
+        root.addView(layout, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+
+        boolean lightBars = isLightColor(background);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int appearance = lightBars
+                        ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                        : 0;
+                controller.setSystemBarsAppearance(appearance,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        }
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout());
+                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right,
+                        Math.max(bars.bottom, ime.bottom));
+            } else {
+                view.setPadding(insets.getSystemWindowInsetLeft(),
+                        insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(),
+                        insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
+        root.post(root::requestApplyInsets);
+    }
+
+    private static boolean isLightColor(int color) {
+        double luminance = 0.299 * Color.red(color)
+                + 0.587 * Color.green(color)
+                + 0.114 * Color.blue(color);
+        return luminance > 160;
+    }
+}

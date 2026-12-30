@@ -127,8 +127,8 @@ func showBanner() {
   println("")
 }
 
-func showSuccessBanner(name: string, template: string, projType: string, framework: string, projPath: string, pkg: string, iconLabel: string) {
-  print(wizardOs.Stdout, renderSuccessScreen(name, template, projType, framework, projPath, pkg, iconLabel, termWidth()))
+func showSuccessBanner(name: string, template: string, projType: string, framework: string, language: string, projPath: string, pkg: string, iconLabel: string) {
+  print(wizardOs.Stdout, renderSuccessScreenLang(name, template, projType, framework, language, projPath, pkg, iconLabel, termWidth()))
 }
 
 // renderSuccessScreen is the post-password confirmation, with
@@ -140,6 +140,10 @@ func showSuccessBanner(name: string, template: string, projType: string, framewo
 // double-line box was wider than the terminal and left residue
 // on the next line.
 func renderSuccessScreen(name: string, template: string, projType: string, framework: string, projPath: string, pkg: string, iconLabel: string, width: int): string {
+  return renderSuccessScreenLang(name, template, projType, framework, "", projPath, pkg, iconLabel, width)
+}
+
+func renderSuccessScreenLang(name: string, template: string, projType: string, framework: string, language: string, projPath: string, pkg: string, iconLabel: string, width: int): string {
   if (width <= 0) {
     width = termWidth()
   }
@@ -166,6 +170,9 @@ func renderSuccessScreen(name: string, template: string, projType: string, frame
     fields = append(fields, [2]string{"Template", template})
   }
   fields = append(fields, [2]string{"Type", projectTypeLabel(projType, framework)})
+  if (language != "") {
+    fields = append(fields, [2]string{"Language", language})
+  }
   if (iconLabel != "") {
     fields = append(fields, [2]string{"Icon", iconLabel})
   }
@@ -416,43 +423,44 @@ func createProjectInteractive(ctx: wizardContext.Context, uc: *wizardUsecase.Cre
     }
     println("")
   }
-  println(`  ${tint(wizardLogger.AnsiGreen, "[4]")} console`)
-  println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Kotlin CLI scripts and automation")}`)
+  var consoleChoice = len(wizardEntity.NamedTemplates) + 1
+  var customChoice = consoleChoice + 1
+  println(`  ${tint(wizardLogger.AnsiGreen, `[${consoleChoice}]`)} console`)
+  println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Kotlin, Java or mixed CLI scripts and automation")}`)
   println("")
-  println(`  ${tint(wizardLogger.AnsiPurple, "[5]")} custom`)
+  println(`  ${tint(wizardLogger.AnsiPurple, `[${customChoice}]`)} custom`)
   println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Choose engine and framework yourself")}`)
   println("")
   var templateName = ""
   var projType: wizardEntity.ProjectType
   var uiFw: wizardEntity.UIFramework
+  var language: wizardEntity.Language
   var custom = false
   while (inputErr == null) {
-    var choice = wizardStrings.TrimSpace(askQ("Template (1-5 or name)", "1"))
-    var valid = true
-    switch () {
-      case choice == "1" || wizardStrings.EqualFold(choice, "simple"): {
-        templateName = "simple"
-      }
-      case choice == "2" || wizardStrings.EqualFold(choice, "counter"): {
-        templateName = "counter"
-      }
-      case choice == "3" || wizardStrings.EqualFold(choice, "webLab"): {
-        templateName = "webLab"
-      }
-      case choice == "4" || wizardStrings.EqualFold(choice, "console"): {
-        projType = wizardEntity.ProjectTypeConsole
-      }
-      case choice == "5" || wizardStrings.EqualFold(choice, "custom"): {
-        custom = true
-      }
-      default {
-        fieldError("Invalid template. Use 1-5 or a name: simple, counter, webLab, console, custom.")
-        valid = false
+    var choice = wizardStrings.TrimSpace(askQ(`Template (1-${customChoice} or name)`, "1"))
+    var matched = false
+    for (i, tmpl of wizardEntity.NamedTemplates) {
+      if (choice == `${i + 1}` || wizardStrings.EqualFold(choice, tmpl.Name)) {
+        templateName = tmpl.Name
+        matched = true
+        break
       }
     }
-    if (valid) {
-      break
+    if (!matched) {
+      switch () {
+        case choice == `${consoleChoice}` || wizardStrings.EqualFold(choice, "console"): {
+          projType = wizardEntity.ProjectTypeConsole
+        }
+        case choice == `${customChoice}` || wizardStrings.EqualFold(choice, "custom"): {
+          custom = true
+        }
+        default {
+          fieldError(`Invalid template. Use 1-${customChoice} or a name: ${wizardEntity.NamedTemplateNames()}, console, custom.`)
+          continue
+        }
+      }
     }
+    break
   }
   if (inputErr != null) {
     return wizardClosedError(inputErr)
@@ -461,6 +469,7 @@ func createProjectInteractive(ctx: wizardContext.Context, uc: *wizardUsecase.Cre
     var tmpl, _ = wizardEntity.LookupNamedTemplate(templateName)
     projType = tmpl.Type
     uiFw = tmpl.Framework
+    language = tmpl.EffectiveLanguage()
   }
   if (custom) {
     // Stage 2 (custom only): only the engine question.
@@ -470,7 +479,7 @@ func createProjectInteractive(ctx: wizardContext.Context, uc: *wizardUsecase.Cre
     println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "CLI scripts and automation")}`)
     println("")
     println(`  ${tint(wizardLogger.AnsiGreen, "[2]")} Native Android (UI/APK)`)
-    println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Native XML/Kotlin interface")}`)
+    println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Native XML interface, Kotlin or Java")}`)
     println("")
     println(`  ${tint(wizardLogger.AnsiPurple, "[3]")} Universal WebApp (HTML/JS)`)
     println(`    ${tint(wizardLogger.AnsiGray, "└─")} ${tint(wizardLogger.AnsiGray, "Hybrid WebView")}`)
@@ -562,6 +571,44 @@ func createProjectInteractive(ctx: wizardContext.Context, uc: *wizardUsecase.Cre
       uiFw = wizardEntity.UIFrameworkXML
     }
   }
+  if (templateName == "") {
+    // Stage: only the language question. Compose and the
+    // WebApp runtime are Kotlin, so there the choice is
+    // Kotlin alone or Kotlin plus Java (mixed).
+    clearStage()
+    stageTitle("LANGUAGE")
+    var kotlinOnly = projType == wizardEntity.ProjectTypeWebApp || uiFw == wizardEntity.UIFrameworkCompose
+    println(`  ${tint(wizardLogger.AnsiCyan, "[1]")} Kotlin`)
+    if (kotlinOnly) {
+      println(`  ${tint(wizardLogger.AnsiGreen, "[2]")} Mixed (Kotlin runtime + Java sources)`)
+      println("")
+      var choice = askQ("Language (1-2)", "1")
+      if (wizardStrings.TrimSpace(choice) == "2") {
+        language = wizardEntity.LanguageMixed
+      } else {
+        language = wizardEntity.LanguageKotlin
+      }
+    } else {
+      println(`  ${tint(wizardLogger.AnsiGreen, "[2]")} Java`)
+      println(`  ${tint(wizardLogger.AnsiPurple, "[3]")} Mixed (Kotlin + Java together)`)
+      println("")
+      var choice = askQ("Language (1-3)", "1")
+      switch (wizardStrings.TrimSpace(choice)) {
+        case "2": {
+          language = wizardEntity.LanguageJava
+        }
+        case "3": {
+          language = wizardEntity.LanguageMixed
+        }
+        default {
+          language = wizardEntity.LanguageKotlin
+        }
+      }
+    }
+    if (inputErr != null) {
+      return wizardClosedError(inputErr)
+    }
+  }
   if (projType == wizardEntity.ProjectTypeWebApp) {
     webURL = "file:///android_asset/index.html"
     // Stage: only the web content question (webLab internal or
@@ -643,6 +690,7 @@ func createProjectInteractive(ctx: wizardContext.Context, uc: *wizardUsecase.Cre
       WebMode:       webMode,
       AuthReturnURL: authReturnURL,
       UIFramework:   uiFw,
+      Language:      language,
       IconImage:     iconImage,
       IconSource:    iconSource,
     })
@@ -653,12 +701,12 @@ func createProjectInteractive(ctx: wizardContext.Context, uc: *wizardUsecase.Cre
   // field on it, so a favicon fallback warning is never lost to
   // the stage clears in between.
   clearStage()
-  showSuccessBanner(name, templateName, `${projType}`, `${output.Project.UIFramework}`, output.ProjectPath, output.Project.PackageName, iconLabel)
+  showSuccessBanner(name, templateName, `${projType}`, `${output.Project.UIFramework}`, `${output.Project.Language}`, output.ProjectPath, output.Project.PackageName, iconLabel)
   return null
 }
 
 func wizardClosedError(inputErr: error): error {
-  return error(`wizard canceled: ${inputErr} (run 'tamk create --template <simple|counter|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)`, inputErr)
+  return error(`wizard canceled: ${inputErr} (run 'tamk create --template <simple|counter|javaLab|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)`, inputErr)
 }
 
 // askWebAppIcon asks which launcher icon an external WebApp
@@ -750,10 +798,11 @@ func createProjectFromFlags(ctx: wizardContext.Context, uc: *wizardUsecase.Creat
   var webURL = opts.webURL
   var webModeStr = opts.webMode
   var framework = opts.framework
+  var languageStr = opts.language
   var iconChoice = opts.icon
   var iconFile = opts.iconFile
   var authReturnURL = opts.authReturn
-  // A named template implies type/framework and supplies the
+  // A named template implies type/framework/language and supplies the
   // default app name. Explicitly typed flags that conflict are
   // errors (never silently overridden or dropped); flags left
   // at their defaults take the template's values. The use case
@@ -776,6 +825,10 @@ func createProjectFromFlags(ctx: wizardContext.Context, uc: *wizardUsecase.Creat
       return error(`--template ${tmpl.Name} uses the ${tmpl.Framework} framework; --framework ${framework} conflicts (drop --framework or pick another template)`)
     }
     framework = `${tmpl.Framework}`
+    if (opts.flagChanged("language") && languageStr != `${tmpl.EffectiveLanguage()}`) {
+      return error(`--template ${tmpl.Name} is a ${tmpl.EffectiveLanguage()} project; --language ${languageStr} conflicts (drop --language or pick another template)`)
+    }
+    languageStr = `${tmpl.EffectiveLanguage()}`
     if (name == "") {
       name = tmpl.DefaultName
     }
@@ -849,6 +902,24 @@ func createProjectFromFlags(ctx: wizardContext.Context, uc: *wizardUsecase.Creat
     }
   } else if (framework == "compose") {
     return error("the compose framework is only available for ui_apk projects")
+  }
+  var language: wizardEntity.Language
+  switch (languageStr) {
+    case "", "kotlin": {
+      language = wizardEntity.LanguageKotlin
+    }
+    case "java": {
+      language = wizardEntity.LanguageJava
+    }
+    case "mixed": {
+      language = wizardEntity.LanguageMixed
+    }
+    default {
+      return error(`unsupported language ${quote(languageStr)}: use kotlin, java or mixed`)
+    }
+  }
+  if (language == wizardEntity.LanguageJava && (projType == wizardEntity.ProjectTypeWebApp || uiFw == wizardEntity.UIFrameworkCompose)) {
+    language = wizardEntity.LanguageMixed
   }
   if (projType == wizardEntity.ProjectTypeWebApp && webMode == wizardEntity.WebContentExternal && webURL == "") {
     return error("external webapp projects require --url (e.g. --url https://example.com)")
@@ -949,12 +1020,13 @@ func createProjectFromFlags(ctx: wizardContext.Context, uc: *wizardUsecase.Creat
       WebMode:       webMode,
       AuthReturnURL: authReturnURL,
       UIFramework:   uiFw,
+      Language:      language,
       IconImage:     iconImage,
       IconSource:    iconSource,
     })
   if (err != null) {
     return err
   }
-  showSuccessBanner(name, templateName, `${projType}`, `${output.Project.UIFramework}`, output.ProjectPath, output.Project.PackageName, iconLabel)
+  showSuccessBanner(name, templateName, `${projType}`, `${output.Project.UIFramework}`, `${output.Project.Language}`, output.ProjectPath, output.Project.PackageName, iconLabel)
   return null
 }

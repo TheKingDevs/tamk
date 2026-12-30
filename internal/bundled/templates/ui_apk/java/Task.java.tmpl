@@ -1,0 +1,30 @@
+package {{PACKAGE}};
+
+/** One task in the JavaLab list. */
+public final class Task {
+    private final long id;
+    private final String title;
+    private boolean done;
+
+    public Task(long id, String title, boolean done) {
+        this.id = id;
+        this.title = title;
+        this.done = done;
+    }
+
+    public long id() {
+        return id;
+    }
+
+    public String title() {
+        return title;
+    }
+
+    public boolean done() {
+        return done;
+    }
+
+    public void setDone(boolean done) {
+        this.done = done;
+    }
+}

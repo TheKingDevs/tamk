@@ -36,14 +36,20 @@ func NewCreateProjectUseCase(cfg: *projectCreateConfig.Config, projRepo: *projec
 
 interface CreateProjectInput {
   Name: string
-  // Template is a named template ("simple", "counter", "webLab";
-  // case-insensitive). It implies Type (and UIFramework for
-  // ui_apk) and supplies DefaultName when Name is empty; an
+  // Template is a named template ("simple", "counter", "javaLab",
+  // "webLab"; case-insensitive). It implies Type (and UIFramework
+  // for ui_apk) and supplies DefaultName when Name is empty; an
   // informed Name always wins. Type/UIFramework may be left empty
   // with a template, but a value that conflicts with the template
   // is an error, never silently overridden.
   Template: string
   Type: projectCreateEntity.ProjectType
+  // Language is the primary source language: kotlin (default),
+  // java or mixed. A named template implies its language; a
+  // conflicting value is an error. Compose and WebApp runtimes
+  // are Kotlin, so java there means mixed (Kotlin runtime plus
+  // Java sources) and is recorded as such.
+  Language: projectCreateEntity.Language
   Version: string
   Company: string
   Password: string
@@ -95,6 +101,10 @@ func (uc: *CreateProjectUseCase) Execute(ctx: projectCreateContext.Context, inpu
     if (input.UIFramework != "" && input.UIFramework != tmpl.Framework) {
       return null, error(`template ${tmpl.Name} uses the ${tmpl.Framework} framework; framework ${input.UIFramework} conflicts`)
     }
+    if (input.Language != "" && input.Language != tmpl.EffectiveLanguage()) {
+      return null, error(`template ${tmpl.Name} is a ${tmpl.EffectiveLanguage()} project; language ${input.Language} conflicts (drop the language or pick another template)`)
+    }
+    input.Language = tmpl.EffectiveLanguage()
     input.Template = tmpl.Name
     input.Type = tmpl.Type
     input.UIFramework = tmpl.Framework
@@ -108,6 +118,21 @@ func (uc: *CreateProjectUseCase) Execute(ctx: projectCreateContext.Context, inpu
     default {
       return null, error(`unsupported UI framework ${quote(input.UIFramework)}: use xml or compose`)
     }
+  }
+  switch (input.Language) {
+    case "", projectCreateEntity.LanguageKotlin, projectCreateEntity.LanguageJava, projectCreateEntity.LanguageMixed: {
+    }
+    default {
+      return null, error(`unsupported language ${quote(input.Language)}: use kotlin, java or mixed`)
+    }
+  }
+  if (input.Language == "") {
+    input.Language = projectCreateEntity.LanguageKotlin
+  }
+  if (input.Language == projectCreateEntity.LanguageJava && (input.Type == projectCreateEntity.ProjectTypeWebApp || input.UIFramework == projectCreateEntity.UIFrameworkCompose)) {
+    // The WebApp runtime and Compose are Kotlin; Java sources
+    // compile alongside, which is exactly mixed.
+    input.Language = projectCreateEntity.LanguageMixed
   }
   if (input.UIFramework == projectCreateEntity.UIFrameworkCompose && input.Type != projectCreateEntity.ProjectTypeUIAPK) {
     return null, error(`the compose framework is only available for ui_apk projects`)
@@ -254,6 +279,7 @@ func (uc: *CreateProjectUseCase) Execute(ctx: projectCreateContext.Context, inpu
     Name:          input.Name,
     Type:          input.Type,
     Template:      input.Template,
+    Language:      input.Language,
     Version:       input.Version,
     VersionCode:   1,
     Company:       input.Company,
@@ -365,6 +391,9 @@ func (uc: *CreateProjectUseCase) createWebAppStructure(ctx: projectCreateContext
   if (isInternal) {
     dirs = append(dirs, "src/main/assets/css", "src/main/assets/js")
   }
+  if (input.Language.UsesJava()) {
+    dirs = append(dirs, "src/main/java/" + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/"))
+  }
   for (var d of dirs) {
     var path = projectCreateConfig.SecurePath(projectPath, d)
     {
@@ -394,7 +423,12 @@ func (uc: *CreateProjectUseCase) createUIAPKStructure(ctx: projectCreateContext.
     "res/drawable",
     "res/mipmap-anydpi-v26",
     "res/xml",
-    "src/main/kotlin/" + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/"),
+  }
+  if (input.Language.UsesKotlin()) {
+    dirs = append(dirs, "src/main/kotlin/" + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/"))
+  }
+  if (input.Language.UsesJava()) {
+    dirs = append(dirs, "src/main/java/" + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/"))
   }
   for (var d of dirs) {
     var path = projectCreateConfig.SecurePath(projectPath, d)
@@ -422,7 +456,7 @@ func (uc: *CreateProjectUseCase) mappingsFor(ctx: projectCreateContext.Context, 
   if (input.Template != "") {
     return uc.tmplRepo.GetNamedTemplateMappings(ctx, input.Template, isInternal)
   }
-  return uc.tmplRepo.GetMappings(ctx, projectType, isInternal)
+  return uc.tmplRepo.GetMappingsForLanguage(ctx, projectType, isInternal, input.Language)
 }
 
 // processMappings applies template mappings to create project files.
@@ -449,6 +483,16 @@ func (uc: *CreateProjectUseCase) processMappings(ctx: projectCreateContext.Conte
         file = "MainActivity.kt"
       }
       dest = "src/main/kotlin/" + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/") + "/" + file
+    }
+    for (var prefix of []string{"src/main/java/", "src/test/java/", "src/test/kotlin/"}) {
+      if (projectCreateStrings.HasPrefix(dest, prefix)) {
+        var file = projectCreateStrings.TrimPrefix(dest, prefix)
+        if (file == "") {
+          file = "MainActivity.java"
+        }
+        dest = prefix + projectCreateStrings.ReplaceAll(project.PackageName, ".", "/") + "/" + file
+        break
+      }
     }
     var content = tmplContent
     if (!m.Binary) {
@@ -490,12 +534,11 @@ func (uc: *CreateProjectUseCase) createConsoleStructure(ctx: projectCreateContex
     }
   }
   var placeholders = uc.makePlaceholders(project, input)
-  var tmplContent, err = uc.tmplRepo.LoadTemplateForType(ctx, "console", "Main.kt.tmpl")
+  var mappings, err = uc.mappingsFor(ctx, input, "console", false)
   if (err != null) {
-    return error(`required template Main.kt.tmpl not found`, err)
+    return err
   }
-  var content = uc.tmplRepo.ApplyPlaceholdersFor("src/Main.kt", tmplContent, placeholders)
-  return uc.tmplRepo.WriteTemplate(ctx, projectPath, "src/Main.kt", content)
+  return uc.processMappings(ctx, project, projectPath, mappings, placeholders, null)
 }
 
 func (uc: *CreateProjectUseCase) makePlaceholders(project: *projectCreateEntity.Project, input: CreateProjectInput): map[string]string {

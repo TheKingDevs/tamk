@@ -386,6 +386,44 @@ func (uc: *DoctorUseCase) projectChecks(projectPath: string): []DoctorCheck {
         })
     }
   }
+  // Language: recorded intent plus the sources actually on disk,
+  // and which compilers this project needs.
+  {
+    var kotlinCount = 0
+    var javaCount = 0
+    if (project.Type == doctorEntity.ProjectTypeConsole) {
+      var srcDir = doctorFilepath.Join(projectPath, "src")
+      for (var f of collectSourcesByExt(srcDir, ".kt")) {
+        if (!doctorStrings.Contains(doctorFilepath.ToSlash(f), "/src/test/")) {
+          kotlinCount++
+        }
+      }
+      for (var f of collectSourcesByExt(srcDir, ".java")) {
+        if (!doctorStrings.Contains(doctorFilepath.ToSlash(f), "/src/test/")) {
+          javaCount++
+        }
+      }
+    } else {
+      var sources = discoverProjectSources(projectPath,
+        doctorFilepath.Join(projectPath, "src", "main", "kotlin"))
+      kotlinCount = len(sources.kotlin)
+      javaCount = len(sources.java)
+    }
+    var needs = "javac (JDK 21)"
+    if (projectNeedsKotlin(project, projectPath, false) || kotlinCount > 0) {
+      needs = "kotlinc and javac (JDK 21)"
+    }
+    var status = "ok"
+    var detail = `${project.Language}, ${kotlinCount:d} Kotlin and ${javaCount:d} Java source(s); needs ${needs}`
+    if (kotlinCount+javaCount == 0 && project.Type != doctorEntity.ProjectTypeWebApp) {
+      status = "warn"
+      detail += "; no sources found"
+    }
+    checks = append(checks, DoctorCheck{
+        ID: "project.language", Name: "project language", Status: status,
+        Detail: detail,
+      })
+  }
   var profiles = project.SortedProfileNames()
   if (len(profiles) > 0) {
     checks = append(checks, DoctorCheck{

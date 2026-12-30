@@ -21,13 +21,14 @@ type FileChangeHandler func(path: string)
 type ExtSet map[string]bool
 
 // WatchExtensions are the file kinds a dev session reacts to.
-// tamk.config is watched so an external WebApp session notices a
-// web_url edit instead of serving the old address forever.
 var WatchExtensions = ExtSet{
   ".html": true, ".css": true, ".js": true,
   ".json": true, ".png": true, ".jpg": true,
   ".jpeg": true, ".svg": true, ".webp": true,
-  ".xml": true, ".kt": true, ".config": true,
+  ".xml": true, ".kt": true, ".java": true,
+  // tamk.config: an external WebApp dev session watches it so a
+  // web_url edit reloads clients instead of going unnoticed.
+  ".config": true,
 }
 
 // IgnoreDirs are directory names never watched, wherever they sit

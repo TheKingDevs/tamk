@@ -1,0 +1,28 @@
+package {{PACKAGE}};
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+/** JVM tests: run with 'tamk test'. */
+class TaskStoreTest {
+    @Test
+    void nextIdContinuesAfterTheLargest() {
+        List<Task> tasks = List.of(
+                new Task(2, "a", false),
+                new Task(7, "b", true));
+        assertEquals(8, TaskStore.nextId(tasks));
+        assertEquals(1, TaskStore.nextId(List.of()));
+    }
+
+    @Test
+    void openCountIgnoresDoneTasks() {
+        List<Task> tasks = List.of(
+                new Task(1, "a", false),
+                new Task(2, "b", true),
+                new Task(3, "c", false));
+        assertEquals(2, TaskStore.openCount(tasks));
+    }
+}

@@ -133,8 +133,8 @@ T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvol
 
 | Funcionalidade | Descricao |
 | :--- | :--- |
-| **Templates Nomeados** | `tamk create --template simple\|counter\|webLab`: app de notificacoes (XML), contador (Compose) e WebApp, com nome padrao e tipo implicito; `tamk templates` lista todos |
-| **3 Tipos de Projeto** | UI APK nativo (XML ou Jetpack Compose), Console Kotlin, WebApp hibrido (WebView) |
+| **Templates Nomeados** | `tamk create --template simple\|counter\|javaLab\|webLab`: app de notificacoes (XML/Kotlin), contador (Compose), lista de tarefas (XML/Java) e WebApp, com nome padrao e tipo implicito; `tamk templates` lista todos |
+| **3 Tipos de Projeto** | UI APK nativo (XML ou Jetpack Compose), Console, WebApp hibrido (WebView); linguagem Kotlin, Java ou mista (`--language kotlin\|java\|mixed`, ver [documentation/JAVA.md](documentation/JAVA.md)) |
 | **Jetpack Compose** | `tamk create -t ui_apk --framework compose`: Material3, dependencias AndroidX (AAR) resolvidas do Google Maven/Maven Central com cache local, APK e AAB assinados |
 | **WebApp com URL Remota** | Site externo na WebView, barras do sistema no tema da página (edge-to-edge com insets), login Google em Custom Tab e `web_url` do `tamk.config` relida a cada build |
 | **Assets Web Protegidos** | WebApp interno: HTML/CSS/JS cifrados (AES-GCM) no build de distribuição, descriptografados em runtime; `--debug` legível |
@@ -199,7 +199,7 @@ tamk version
 | Comando | Descricao |
 | :--- | :--- |
 | `tamk create` | Assistente interativo de criacao de projeto (template, detalhes, senha) |
-| `tamk create --template simple` | Cria pelo template nomeado (`simple`, `counter`, `webLab`), sem perguntas |
+| `tamk create --template simple` | Cria pelo template nomeado (`simple`, `counter`, `javaLab`, `webLab`), sem perguntas |
 | `tamk templates` | Lista os templates nomeados (nome, app padrao, tipo, descricao) |
 | `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
@@ -210,7 +210,7 @@ tamk version
 | `tamk build --profile staging` | Perfis de build no `tamk.config` (development/staging/production): API URL, sufixo de pacote/versao e chave proprios; `--locked` exige o `tamk.lock.json`, `--report-json` imprime o relatorio do build |
 | `tamk lock [--check]` | Escreve/verifica o `tamk.lock.json` com SHA-256 das dependencias e ferramentas |
 | `tamk lint [--strict] [--json]` | Checa o projeto como escrito (regras do tamk, nao o Android Lint) |
-| `tamk test [--json]` | Testes unitarios JVM (JUnit 5) de `src/test/kotlin` |
+| `tamk test [--json]` | Testes unitarios JVM (JUnit 5) de `src/test/kotlin` e `src/test/java` |
 | `tamk analyze <app.apk\|app.aab>` | Inspeciona o pacote: permissoes, componentes, libs nativas, tamanhos, assinatura |
 | `tamk preview [-p projeto] [--list] [--screen nome] [-o png]` | Preview da tela em PNG sem instalar o app: WebApp interno e screenshot real (Chromium headless, rede desligada salvo `--allow-network`), Compose `@Preview` e fiel com o motor do Android CLI instalado, XML/Compose sem motor/console viram wireframe aproximado rotulado no resultado e no PNG; `--faithful` recusa a aproximacao e nomeia o setup |
 | `tamk scan <app.apk\|app.aab> [--deep] [--json] [-o relatorio.json]` | Scan de seguranca do pacote: componentes exportados, permissoes, deep links, debuggable/backup/cleartext, assinatura, indicadores DEX (bridge WebView, carga dinamica, crypto fraca, TLS, SQL/shell), segredos so por fingerprint, endpoints, ofuscacao e guard, com plano de correcao ordenado; `--deep` usa jadx/apktool instalados (precedencia: caminho explicito, `TAMK_JADX`/`TAMK_APKTOOL`, copia pinada do `tamk setup --scan-tools`, PATH) e reporta os ausentes como pulados nomeando esse comando, sem download silencioso |
@@ -248,6 +248,7 @@ de origem. Os tipos continuam existindo para os starters simples
 | :--- | :--- | :--- | :--- |
 | `simple` | `notify` | `ui_apk` (xml) | Laboratorio de notificacoes em XML: tema claro/escuro persistido, permissao `POST_NOTIFICATIONS` (Android 13+, em runtime com explicacao), canais por importancia e todos os estilos (basica editavel, BigText, BigPicture, Inbox, progresso, acoes, resposta direta, agrupada, silenciosa, urgente, agendada) |
 | `counter` | `Counter` | `ui_apk` (compose) | Contador de toques em Jetpack Compose |
+| `javaLab` | `JavaLab` | `ui_apk` (xml) · java | Lista de tarefas em Java: XML, persistencia, tema claro/escuro, teste JUnit (ver [documentation/JAVA.md](documentation/JAVA.md)) |
 | `webLab` | `WebLab` | `webapp` | WebApp interno (assets/) ou externo (URL remota) |
 
 ```bash
@@ -256,7 +257,8 @@ tamk create --list-templates       # a mesma lista
 tamk create --template simple      # cria ./notify
 tamk create --template counter --name MeuContador
 tamk create --template webLab --web-mode external --url https://example.com
-tamk create --name MyApp --type ui_apk   # starter simples por tipo
+tamk create --template javaLab           # cria ./JavaLab (XML, Java)
+tamk create --name MyApp --type ui_apk --language java   # starter Java por tipo
 ```
 
 - O nome do template ignora maiusculas/minusculas: `weblab`,
@@ -264,7 +266,7 @@ tamk create --name MyApp --type ui_apk   # starter simples por tipo
   (`webLab`) e a registrada no `tamk.config`.
 - O nome padrao so vale quando `--name` nao e informado; nome
   informado sempre vence.
-- Com `--template`, `--type`/`--framework` podem ser omitidos;
+- Com `--template`, `--type`/`--framework`/`--language` podem ser omitidos;
   informar um valor conflitante e erro, nao sobrescrita silenciosa.
 - No wizard (`tamk create` sem flags) a primeira etapa e a escolha
   do template (ou `console`/`custom` para os starters por tipo);
@@ -283,9 +285,10 @@ tamk create
   1. Template:
       [1] simple   → notify (XML, notificacoes)
       [2] counter  → Counter (Compose)
-      [3] webLab   → WebLab (WebApp interno/externo)
-      [4] console  → Kotlin CLI
-      [5] custom   → escolher engine e framework
+      [3] javaLab  → JavaLab (XML, Java)
+      [4] webLab   → WebLab (WebApp interno/externo)
+      [5] console  → CLI Kotlin/Java/mista
+      [6] custom   → escolher engine, framework e linguagem
   2. Nome do projeto (padrao: o do template)
   3. Company (empresa responsavel; pacote com.<company>.<projeto>)
   4. Versao (semver)

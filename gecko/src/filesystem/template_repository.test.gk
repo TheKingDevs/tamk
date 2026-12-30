@@ -5,6 +5,7 @@ import tmplTestOs from "os"
 import tmplTestFilepath from "path/filepath"
 import tmplTestStrings from "strings"
 import tmplTestConfig from "tamk/config"
+import tmplTestEntity from "tamk/entity"
 import { describe as tmplDescribe, expect as tmplExpect, it as tmplIt } from "gecko/test"
 
 // The same cases as the Go original (escaping by destination,
@@ -138,6 +139,7 @@ func TestTemplateMappings() {
           var cases = [][]string{
             []string{"simple", "ui_apk", "false"},
             []string{"counter", "ui_apk", "true"},
+            []string{"javaLab", "ui_apk", "false"},
             []string{"webLab", "webapp", "true"},
             []string{"webLab", "webapp", "false"},
           }
@@ -152,6 +154,34 @@ func TestTemplateMappings() {
           }
           var _, bogusErr = repo.GetNamedTemplateMappings(tmplTestContext.Background(), "bogus", false)
           tmplExpect(bogusErr).not.toBeNull()
+        })
+      tmplIt("points every language starter mapping at an embedded template", () => {
+          var repo = tmplRepo()
+          defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
+          var cases = []tmplTestEntity.Language{tmplTestEntity.LanguageKotlin, tmplTestEntity.LanguageJava, tmplTestEntity.LanguageMixed}
+          for (language of cases) {
+            for (projectType of []string{"ui_apk", "console"}) {
+              var mappings, err = repo.GetMappingsForLanguage(tmplTestContext.Background(), projectType, false, language)
+              tmplExpect(err).toBeNull()
+              tmplExpect(len(mappings) > 0).toBe(true)
+              for (mapping of mappings) {
+                var _, loadErr = repo.LoadTemplateForType(tmplTestContext.Background(), projectType, mapping.Template)
+                tmplExpect(loadErr).toBeNull()
+              }
+            }
+            var composeMappings, composeErr = repo.GetMappingsForLanguage(tmplTestContext.Background(), "ui_apk", true, language)
+            tmplExpect(composeErr).toBeNull()
+            for (mapping of composeMappings) {
+              var _, loadErr = repo.LoadTemplateForType(tmplTestContext.Background(), "ui_apk", mapping.Template)
+              tmplExpect(loadErr).toBeNull()
+            }
+          }
+          var javaConsole, javaErr = repo.GetMappingsForLanguage(tmplTestContext.Background(), "console", false, tmplTestEntity.LanguageJava)
+          tmplExpect(javaErr).toBeNull()
+          tmplExpect(javaConsole[0].Dest).toBe("src/Main.java")
+          var mixedConsole, mixedErr = repo.GetMappingsForLanguage(tmplTestContext.Background(), "console", false, tmplTestEntity.LanguageMixed)
+          tmplExpect(mixedErr).toBeNull()
+          tmplExpect(len(mixedConsole)).toBe(2)
         })
       tmplIt("refuses an unknown project type", () => {
           var repo = tmplRepo()

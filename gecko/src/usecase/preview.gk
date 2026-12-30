@@ -99,6 +99,7 @@ interface PreviewCatalog {
   Project: string `json:"project"`
   Type: string `json:"type"`
   Framework: string `json:"framework,omitempty"`
+  Language: string `json:"language,omitempty"`
   Entries: []PreviewEntry `json:"entries"`
 }
 
@@ -124,6 +125,7 @@ func ListPreviews(projectPath: string): (PreviewCatalog, error) {
     Project:       project.Name,
     Type:          string(project.Type),
     Framework:     string(project.UIFramework),
+    Language:      string(project.Language),
     Entries:       []PreviewEntry{},
   }
   switch (project.Type) {
@@ -135,7 +137,7 @@ func ListPreviews(projectPath: string): (PreviewCatalog, error) {
       catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "webapp", Source: source, Fidelity: PreviewFaithful})
     }
     case previewEntity.ProjectTypeConsole: {
-      catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "console", Source: "src/main/kotlin", Fidelity: PreviewApproximate})
+      catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "console", Source: "src", Fidelity: PreviewApproximate})
     }
     case previewEntity.ProjectTypeUIAPK: {
       if (project.UIFramework == previewEntity.UIFrameworkCompose) {
@@ -406,7 +408,7 @@ func previewCacheKey(opts: PreviewOptions, project: *previewEntity.Project, entr
 // hashPreviewSources folds the files a preview can show into the
 // cache key. Bounded: at most 2000 files, 64 MiB hashed.
 func hashPreviewSources(h: previewHash.Hash, projectPath: string, project: *previewEntity.Project) {
-  var roots = []string{"tamk.config", "res", "src/main/kotlin", "src/main/assets"}
+  var roots = []string{"tamk.config", "res", "src/main/kotlin", "src/main/java", "src/main/assets", "src/Main.kt", "src/Main.java", "src/Helper.java"}
   var files: []string
   for (var root of roots) {
     var full = previewFilepath.Join(projectPath, previewFilepath.FromSlash(root))
@@ -947,23 +949,25 @@ func webWireNode(projectPath: string, project: *previewEntity.Project): *WireNod
 
 func consoleWireNode(projectPath: string, project: *previewEntity.Project): *WireNode {
   var root = &WireNode{Kind: "console", Text: project.Name}
-  var printlnPattern = previewRegexp.MustCompile(`println\(\s*"([^"]{1,80})"`)
-  previewFilepath.WalkDir(previewFilepath.Join(projectPath, "src", "main", "kotlin"), func(path: string, e: previewOs.DirEntry, err: error): error {
-      if (err != null || e.IsDir() || !previewStrings.HasSuffix(path, ".kt")) {
-        return null
+  var printlnPattern = previewRegexp.MustCompile(`(?:println|System\.out\.println)\(\s*"([^"]{1,80})"`)
+  var srcDir = previewFilepath.Join(projectPath, "src")
+  var files = append(collectSourcesByExt(srcDir, ".kt"), collectSourcesByExt(srcDir, ".java")...)
+  for (var path of files) {
+    if (previewStrings.Contains(previewFilepath.ToSlash(path), "/src/test/")) {
+      continue
+    }
+    var data, readErr = previewOs.ReadFile(path) // #nosec G304 -- project sources the owner pointed preview at
+    if (readErr != null) {
+      continue
+    }
+    for (var match of printlnPattern.FindAllStringSubmatch(string(data), -1)) {
+      var text = previewRegexp.MustCompile(`\$\{[^}]*\}|\$\w+`).ReplaceAllString(match[1], "…")
+      text = previewStrings.ReplaceAll(text, `\"`, `"`)
+      if (len(root.Children) < 24) {
+        root.Children = append(root.Children, &WireNode{Kind: "line", Text: text})
       }
-      var data, readErr = previewOs.ReadFile(path) // #nosec G304 -- project sources
-      if (readErr != null) {
-        return null
-      }
-      for (var match of printlnPattern.FindAllStringSubmatch(string(data), -1)) {
-        var text = previewRegexp.MustCompile(`\$\{[^}]*\}|\$\w+`).ReplaceAllString(match[1], "…")
-        if (len(root.Children) < 24) {
-          root.Children = append(root.Children, &WireNode{Kind: "line", Text: text})
-        }
-      }
-      return null
-    })
+    }
+  }
   return root
 }
 

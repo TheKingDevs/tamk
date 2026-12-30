@@ -55,7 +55,7 @@ func TestProjectConfigFieldsPerType() {
                 UIFramework: projTestEntity.UIFrameworkCompose, MinSDK: 24, TargetSDK: 36,
               },
               absent: []string{"\"web_url\"", "\"web_mode\""},
-              present: []string{"\"ui_framework\": \"compose\"", "\"min_sdk\": 24", "\"target_sdk\": 36"},
+              present: []string{"\"ui_framework\": \"compose\"", "\"language\": \"kotlin\"", "\"min_sdk\": 24", "\"target_sdk\": 36"},
             },
             ProjectCase{
               name: "webapp",
@@ -123,6 +123,23 @@ func TestProjectConfigFieldsPerType() {
           expect(loaded.WebURL).toBe("")
           expect(loaded.WebMode == "").toBe(true)
           expect(loaded.UIFramework == projTestEntity.UIFrameworkCompose).toBe(true)
+          expect(loaded.Language == projTestEntity.LanguageKotlin).toBe(true)
+        })
+      it("round-trips the recorded language", () => {
+          var repo = new ProjectRepository()
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          var project = &projTestEntity.Project{
+            Type: projTestEntity.ProjectTypeUIAPK, Template: "javaLab", Language: projTestEntity.LanguageJava,
+            Name: "JavaLab", Version: "1.0.0", Company: "Dev", PackageName: "com.dev.javalab",
+            UIFramework: projTestEntity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
+          }
+          expect(repo.Save(projTestContext.Background(), project, dir)).toBeNull()
+          expect(projTestStrings.Contains(readConfig(dir), "\"language\": \"java\"")).toBe(true)
+          var loaded, err = repo.Load(projTestContext.Background(), dir)
+          expect(err).toBeNull()
+          expect(loaded.Language == projTestEntity.LanguageJava).toBe(true)
+          expect(loaded.Template).toBe("javaLab")
         })
       it("round-trips the security config only when enabled", () => {
           var repo = new ProjectRepository()

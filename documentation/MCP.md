@@ -123,16 +123,16 @@ resolution). Results report paths relative to the root.
 
 | Tool | Kind | What it does |
 | :--- | :--- | :--- |
-| `list_templates` | read | Named templates (`simple`, `counter`, `webLab`) with default name, type, framework |
+| `list_templates` | read | Named templates (`simple`, `counter`, `javaLab`, `webLab`) with default name, type, framework, language, plus the `languages` list |
 | `list_apps` | read | Tamk projects under the workspace (bounded scan, no symlink following) |
-| `create_app` | write | Create a project by template or type; refuses to overwrite |
+| `create_app` | write | Create a project by template or type, with optional `language` (`kotlin`/`java`/`mixed`); refuses to overwrite |
 | `build_app` | write | Signed APK/AAB, hardened by default; returns paths, sizes, SHA-256, duration |
 | `analyze_app` | read | Inspect an APK/AAB: package, permissions, components, sizes, signature |
 | `list_previews` | read | Screens `preview_app` can render, with the fidelity and engine generation would deliver in this environment right now, plus the setup step when degraded |
 | `preview_app` | write | Render a screen to PNG and return it as image content, without installing the app |
 | `scan_app` | read | Security audit of an APK/AAB with findings and an ordered correction plan; `deep` adds jadx/apktool |
 | `lint_app` | read | Tamk's own project rules (not Android Lint) |
-| `test_app` | write | Run JUnit 5 JVM tests from `src/test/kotlin` |
+| `test_app` | write | Run JUnit 5 JVM tests from `src/test/kotlin` and/or `src/test/java` |
 | `doctor` | read | Machine/project diagnosis, changes nothing |
 | `list_devices` | read | Known devices with ids and real adb states |
 | `adb_connect` | write | Connect a paired Wi-Fi device, emulator, USB serial or known id; remembers it |
@@ -143,7 +143,7 @@ resolution). Results report paths relative to the root.
 | `import_gradle` | write | Import a simple Gradle project without executing it; `report_only` previews |
 | `lock_project` | write | Write `tamk.lock.json` (SHA-256 dependency pins) |
 | `check_lock` | read | Verify dependencies against the lockfile |
-| `list_libraries` | read | Library catalog with install state |
+| `list_libraries` | read | Library catalog with install state and the languages each entry serves |
 
 Annotations (`readOnlyHint`, `destructiveHint`,
 `idempotentHint`, `openWorldHint`) are honest per tool; hosts

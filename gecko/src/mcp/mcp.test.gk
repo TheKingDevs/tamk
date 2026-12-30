@@ -150,7 +150,7 @@ func TestMCPLegacyHandshake() {
           expect(call["resultType"]).toBe(null)
           var structured, _ = call["structuredContent"].(map[string]any)
           var templates, _ = structured["templates"].([]any)
-          expect(len(templates)).toBe(3)
+          expect(len(templates)).toBe(4)
         })
     })
 }

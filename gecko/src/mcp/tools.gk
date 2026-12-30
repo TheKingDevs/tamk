@@ -64,7 +64,7 @@ func (svc: *Services) catalog(): []ToolDef {
   return []ToolDef{
     {
       name: "list_templates", title: "List project templates",
-      description: "List the named templates create_app accepts (simple, counter, webLab), with the default app name, project type and framework each implies. Plain starters by type (ui_apk, webapp, console) are also available in create_app.",
+      description: "List the named templates create_app accepts (simple, counter, javaLab, webLab), with the default app name, project type, framework and language each implies. Plain starters by type (ui_apk, webapp, console) and language (kotlin, java, mixed) are also available in create_app.",
       inputSchema: schemaObject(map[string]any{}, null),
       readOnly: true, idempotent: true, timeout: toolTimeout("read"),
       handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
@@ -73,7 +73,7 @@ func (svc: *Services) catalog(): []ToolDef {
     },
     {
       name: "list_apps", title: "List apps in the workspace",
-      description: "Find tamk projects under the workspace root (directories with a readable tamk.config), with path, name, template, type and package. Bounded scan; symlinks are not followed.",
+      description: "Find tamk projects under the workspace root (directories with a readable tamk.config), with path, name, template, type, language and package. Bounded scan; symlinks are not followed.",
       inputSchema: schemaObject(map[string]any{
           "max_depth": schemaInt("How deep to scan below the workspace root (default 4, max 8).", 1, 8),
           "limit": schemaInt("Maximum projects to return (default 100, max 500).", 1, 500),
@@ -85,12 +85,13 @@ func (svc: *Services) catalog(): []ToolDef {
     },
     {
       name: "create_app", title: "Create an app project",
-      description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, webLab) or a type (ui_apk, webapp, console). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
+      description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, javaLab, webLab) or a type (ui_apk, webapp, console) with an optional language (kotlin, java, mixed; default kotlin). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
       inputSchema: schemaObject(map[string]any{
           "name": schemaString("App/project name; also the folder name. Defaults to the template's app name when a template is given."),
-          "template": schemaStringEnum("Named template; implies type and framework.", []string{"simple", "counter", "webLab"}),
+          "template": schemaStringEnum("Named template; implies type, framework and language.", []string{"simple", "counter", "javaLab", "webLab"}),
           "type": schemaStringEnum("Project type when no template is given.", []string{"ui_apk", "webapp", "console"}),
           "framework": schemaStringEnum("UI framework for ui_apk (default xml; counter implies compose).", []string{"xml", "compose"}),
+          "language": schemaStringEnum("Primary source language (default kotlin; javaLab implies java). Compose and WebApp runtimes are Kotlin, so java there is recorded as mixed.", []string{"kotlin", "java", "mixed"}),
           "version": schemaString("Version, SEMVER (default 1.0.0)."),
           "company": schemaString("Company responsible; the package becomes com.<company>.<name> (default Developer)."),
           "directory": schemaString("Parent folder inside the workspace (default: the workspace root)."),
@@ -173,7 +174,7 @@ func (svc: *Services) catalog(): []ToolDef {
     },
     {
       name: "lint_app", title: "Lint a project",
-      description: "Check a project as written with tamk's own rules (not Android Lint): manifest shape, exported components, debuggable/backup/cleartext flags, sensitive permissions, SDK levels, profile/OTA configuration and secret coverage. Read-only.",
+      description: "Check a project as written with tamk's own rules (not Android Lint): manifest shape, exported components, debuggable/backup/cleartext flags, sensitive permissions, SDK levels, profile/OTA configuration, source language shape and secret coverage. Read-only.",
       inputSchema: schemaObject(map[string]any{
           "project": projectProp,
           "strict": schemaBool("Treat warnings as failures too."),
@@ -185,7 +186,7 @@ func (svc: *Services) catalog(): []ToolDef {
     },
     {
       name: "test_app", title: "Run project unit tests",
-      description: "Compile src/main/kotlin and src/test/kotlin and run the project's JUnit 5 JVM tests. Executes project code, the same trust level as building it. Instrumented tests need a device and are not faked.",
+      description: "Compile main and test sources (Kotlin, Java or both, under src/main and src/test) and run the project's JUnit 5 JVM tests. Executes project code, the same trust level as building it. Instrumented tests need a device and are not faked.",
       inputSchema: schemaObject(map[string]any{
           "project": projectProp,
         }, null),
@@ -350,12 +351,14 @@ func (svc: *Services) listTemplates(): (any, error) {
     templates = append(templates, map[string]any{
         "name": tmpl.Name, "defaultName": tmpl.DefaultName,
         "type": string(tmpl.Type), "framework": string(tmpl.Framework),
+        "language": string(tmpl.EffectiveLanguage()),
         "description": tmpl.Description,
       })
   }
   return map[string]any{
     "templates": templates,
     "types": []string{"ui_apk", "webapp", "console"},
+    "languages": []string{"kotlin", "java", "mixed"},
   }, null
 }
 
@@ -370,7 +373,7 @@ func (svc: *Services) createApp(ctx: toolsContext.Context, args: map[string]any)
   var template = argString(args, "template")
   var projType = argString(args, "type")
   if (template == "" && projType == "") {
-    return null, error("create_app needs a template (simple, counter, webLab) or a type (ui_apk, webapp, console); call list_templates first")
+    return null, error("create_app needs a template (simple, counter, javaLab, webLab) or a type (ui_apk, webapp, console); call list_templates first")
   }
   var parent, err = svc.ws.resolve(argString(args, "directory"))
   if (err != null) {
@@ -434,6 +437,7 @@ func (svc: *Services) createApp(ctx: toolsContext.Context, args: map[string]any)
       WebMode: toolsEntity.WebContentMode(webMode),
       AuthReturnURL: argString(args, "auth_return_url"),
       UIFramework: toolsEntity.UIFramework(argString(args, "framework")),
+      Language: toolsEntity.Language(argString(args, "language")),
     })
   if (createErr != null) {
     return null, createErr
@@ -447,6 +451,7 @@ func (svc: *Services) createApp(ctx: toolsContext.Context, args: map[string]any)
     "template": output.Project.Template,
     "type": string(output.Project.Type),
     "framework": string(output.Project.UIFramework),
+    "language": string(output.Project.Language),
     "version": output.Project.Version,
     "packageName": output.Project.PackageName,
     "nextSteps": []string{`build_app with project "${svc.ws.relative(output.ProjectPath)}"`},
@@ -484,7 +489,7 @@ func (svc: *Services) buildApp(ctx: toolsContext.Context, args: map[string]any):
     return null, error("keystore password required: set TAMK_KEYSTORE_PASSWORD in the MCP server environment (never as a tool argument), then retry")
   }
   svc.build.WarnIncapableAlignmentTool(ctx, targets)
-  var preflightErr = svc.build.PreflightBuildToolsFor(ctx, debug, targets)
+  var preflightErr = svc.build.PreflightBuildToolsForProject(ctx, projPath, argBool(args, "guardian"), debug, targets)
   if (preflightErr != null) {
     return null, error(`${preflightErr}. MCP never downloads tools silently; run 'tamk setup' once, then retry`)
   }

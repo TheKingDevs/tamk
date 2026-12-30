@@ -1,0 +1,28 @@
+/**
+ * Project: {{NAME}}
+ * Version: {{VERSION}}
+ * Company: {{COMPANY}}
+ *
+ * Run with 'tamk run'. Java 17 language level; see
+ * documentation/JAVA.md for resources and references.
+ */
+public final class Main {
+    private Main() {
+    }
+
+    public static void main(String[] args) {
+        System.out.println("=== {{NAME}} v{{VERSION}} ===");
+        System.out.println("Company: {{COMPANY}}");
+        System.out.println();
+        System.out.println("Calculator: 2 + 3 = " + add(2, 3));
+        System.out.println("Text: reverse(\"hello\") = " + reverse("hello"));
+    }
+
+    static int add(int a, int b) {
+        return a + b;
+    }
+
+    static String reverse(String text) {
+        return new StringBuilder(text).reverse().toString();
+    }
+}

@@ -1,0 +1,22 @@
+package {{PACKAGE}};
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.TextView;
+
+/**
+ * Plain Java starter. The javaLab template shows a fuller app
+ * (list, persistence, theme, tests); documentation/JAVA.md covers
+ * the language support, resources and references.
+ */
+public final class MainActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        TamkLog.init(this);
+        TamkLog.i("app", "started");
+        setContentView(R.layout.activity_main);
+        TextView title = findViewById(R.id.txt_title);
+        title.setText(R.string.welcome_msg);
+    }
+}

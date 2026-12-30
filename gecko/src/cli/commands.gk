@@ -224,7 +224,9 @@ func newLintCmd(): *commandsCobra.Command {
     Long: `Check the project without executing its code: manifest shape,
 exported components, debuggable/backup/cleartext flags, sensitive
 permissions, SDK levels, profile and OTA configuration, secret
-coverage in .gitignore, and secret-looking fields in tamk.config.
+coverage in .gitignore, secret-looking fields in tamk.config,
+and source shape for Kotlin and Java (recorded language vs files,
+Java class/package shape, cleartext URLs, debug output).
 
 These are tamk's own rules, not Android Lint; the output says so
 instead of claiming the official tool's coverage. Errors fail the
@@ -275,9 +277,9 @@ func newTestCmd(cfg: *commandsConfig.Config, toolMgr: *commandsTools.ToolManager
   var jsonOut = false
   var cmd = &commandsCobra.Command{
     Use:   "test",
-    Short: "Run the project's JVM unit tests (src/test/kotlin)",
-    Long: `Compile src/main/kotlin and src/test/kotlin and run JUnit 5
-tests on the JVM. The test runner is downloaded once from Maven
+    Short: "Run the project's JVM unit tests (Kotlin and/or Java)",
+    Long: `Compile main and test sources (Kotlin, Java or both, under
+src/main and src/test) and run JUnit 5 tests on the JVM. The test runner is downloaded once from Maven
 Central and verified by SHA-256 before use.
 
 Scope is pure logic: code that calls Android APIs at runtime hits

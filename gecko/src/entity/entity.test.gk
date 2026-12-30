@@ -217,6 +217,8 @@ func TestNamedTemplates() {
             "SIMPLE": "simple",
             "counter": "counter",
             "Counter": "counter",
+            "javaLab": "javaLab",
+            "JAVALAB": "javaLab",
             "webLab": "webLab",
             "weblab": "webLab",
             "WEBLAB": "webLab",
@@ -233,7 +235,7 @@ func TestNamedTemplates() {
           }
         })
       it("keeps the catalog contract the CLI lists", () => {
-          expect(len(NamedTemplates)).toBe(3)
+          expect(len(NamedTemplates)).toBe(4)
           expect(NamedTemplates[0].Name).toBe("simple")
           expect(NamedTemplates[0].DefaultName).toBe("notify")
           expect(NamedTemplates[0].Type).toBe(ProjectTypeUIAPK)
@@ -242,19 +244,27 @@ func TestNamedTemplates() {
           expect(NamedTemplates[1].DefaultName).toBe("Counter")
           expect(NamedTemplates[1].Type).toBe(ProjectTypeUIAPK)
           expect(NamedTemplates[1].Framework).toBe(UIFrameworkCompose)
-          expect(NamedTemplates[2].Name).toBe("webLab")
-          expect(NamedTemplates[2].DefaultName).toBe("WebLab")
-          expect(NamedTemplates[2].Type).toBe(ProjectTypeWebApp)
-          expect(`${NamedTemplates[2].Framework}`).toBe("")
+          expect(NamedTemplates[2].Name).toBe("javaLab")
+          expect(NamedTemplates[2].DefaultName).toBe("JavaLab")
+          expect(NamedTemplates[2].Type).toBe(ProjectTypeUIAPK)
+          expect(NamedTemplates[2].Framework).toBe(UIFrameworkXML)
+          expect(NamedTemplates[2].Language).toBe(LanguageJava)
+          expect(NamedTemplates[2].EffectiveLanguage()).toBe(LanguageJava)
+          expect(NamedTemplates[0].EffectiveLanguage()).toBe(LanguageKotlin)
+          expect(NamedTemplates[3].Name).toBe("webLab")
+          expect(NamedTemplates[3].DefaultName).toBe("WebLab")
+          expect(NamedTemplates[3].Type).toBe(ProjectTypeWebApp)
+          expect(`${NamedTemplates[3].Framework}`).toBe("")
           for (tmpl of NamedTemplates) {
             expect(tmpl.Description == "").toBe(false)
           }
-          expect(NamedTemplateNames()).toBe("simple, counter, webLab")
+          expect(NamedTemplateNames()).toBe("simple, counter, javaLab, webLab")
         })
       it("labels the engine each template implies", () => {
           expect(NamedTemplates[0].TypeLabel()).toBe("ui_apk (xml)")
           expect(NamedTemplates[1].TypeLabel()).toBe("ui_apk (compose)")
-          expect(NamedTemplates[2].TypeLabel()).toBe("webapp")
+          expect(NamedTemplates[2].TypeLabel()).toBe("ui_apk (xml) · java")
+          expect(NamedTemplates[3].TypeLabel()).toBe("webapp")
         })
       it("cleans a recorded template that no longer matches", () => {
           var project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Template: "SIMPLE"}
@@ -266,6 +276,33 @@ func TestNamedTemplates() {
           project = &Project{Type: ProjectTypeConsole, Template: "counter"}
           project.NormalizeTypeFields()
           expect(project.Template).toBe("")
+          // Language: default/invalid become kotlin, java on a
+          // Kotlin runtime (WebApp/Compose) becomes mixed, and a
+          // recorded javaLab only survives a java project.
+          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML}
+          project.NormalizeTypeFields()
+          expect(project.Language).toBe(LanguageKotlin)
+          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Language: "rust"}
+          project.NormalizeTypeFields()
+          expect(project.Language).toBe(LanguageKotlin)
+          project = &Project{Type: ProjectTypeWebApp, Language: LanguageJava}
+          project.NormalizeTypeFields()
+          expect(project.Language).toBe(LanguageMixed)
+          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkCompose, Language: LanguageJava}
+          project.NormalizeTypeFields()
+          expect(project.Language).toBe(LanguageMixed)
+          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Template: "javaLab", Language: LanguageJava}
+          project.NormalizeTypeFields()
+          expect(project.Template).toBe("javaLab")
+          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Template: "javaLab", Language: LanguageKotlin}
+          project.NormalizeTypeFields()
+          expect(project.Template).toBe("")
+          expect(LanguageKotlin.UsesKotlin()).toBe(true)
+          expect(LanguageKotlin.UsesJava()).toBe(false)
+          expect(LanguageJava.UsesKotlin()).toBe(false)
+          expect(LanguageJava.UsesJava()).toBe(true)
+          expect(LanguageMixed.UsesKotlin()).toBe(true)
+          expect(LanguageMixed.UsesJava()).toBe(true)
         })
       it("carries template files and mappings", () => {
           var tmpl = Template{

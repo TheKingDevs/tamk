@@ -22,7 +22,7 @@ func NewSetupEnvironmentUseCase(cfg: *environmentSetupConfig.Config): *SetupEnvi
 
 // setupToolNames is every tool `tamk setup` provisions: the JDK
 // (via pkg on Termux), the native packaging tools and all jars.
-var setupToolNames = []string{"keytool", "java", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
+var setupToolNames = []string{"keytool", "java", "javac", "aapt2", "zipalign", "kotlinc", "apksigner", "d8", "r8", "bundletool"}
 
 func (uc: *SetupEnvironmentUseCase) toolManager(): *environmentSetupTools.ToolManager {
   return environmentSetupTools.New(environmentSetupTools.ConfigFor(uc.cfg))

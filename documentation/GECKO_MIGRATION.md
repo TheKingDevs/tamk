@@ -2009,3 +2009,25 @@ library AAR on both lines (`.so` at offset 163840, independent
 about a second). Beta suite: 641/641; linux/amd64, android/arm64
 and windows/amd64 builds produced. No new release was published
 in this slice.
+
+## Java first-class support (2026-12-29)
+
+Mirrored from the official line (main `c58a6db`): Java is a
+first-class project language next to Kotlin, with the `javaLab`
+named template (XML task list in pure Java), `--language
+kotlin|java|mixed` on create by flag and wizard, mixed
+Kotlin+Java compilation in both directions (Kotlin first with
+Java as symbols, then `javac` 17; D8/R8 desugar for the manifest
+minSdk), no Kotlin compiler or kotlin-stdlib for a pure-Java XML
+app, generated `TamkLog`/`TamkBuildProfile`/signature guard in
+Java for Java-only builds, and the language carried through
+test, lint, preview, doctor, Gradle export/import, the library
+catalog and MCP. Compose and the WebApp runtime stay Kotlin
+(`java` there records `mixed`); Guardian stays a Kotlin module
+and the build log says so. Reference:
+[documentation/JAVA.md](JAVA.md). Beta suite: 643/643;
+linux/amd64, android/arm64 and windows/amd64 builds produced;
+the linux binary created javaLab, ran its JUnit tests and lint,
+and built signed release APK (141.9 KB, no kotlin-stdlib in the
+DEX) and AAB, with analyze/scan/preview agreeing. No new release
+was published in this slice.

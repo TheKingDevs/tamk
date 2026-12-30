@@ -30,14 +30,21 @@ export class TemplateRepository {
     throw "TemplateRepository.GetMappings is not implemented"
   }
 
+  // GetMappingsForLanguage is GetMappings with the primary source
+  // language (kotlin, java or mixed) selecting the starter.
+  GetMappingsForLanguage(ctx: templateContext.Context, projectType: string, isInternal: bool, language: templateEntity.Language): ([]templateEntity.TemplateMapping, error) {
+    throw "TemplateRepository.GetMappingsForLanguage is not implemented"
+  }
+
   // GetNamedTemplateMappings returns the file mappings for a named
   // template (entity.NamedTemplates). isInternal only matters for
   // webLab (internal assets vs external URL). Templates that reuse a
   // plain starter (counter, webLab) return that starter's mappings;
-  // simple returns the notification variant of the XML starter.
+  // simple returns the notification variant of the XML starter and
+  // javaLab the Java task list.
   GetNamedTemplateMappings(ctx: templateContext.Context, template: string, isInternal: bool): ([]templateEntity.TemplateMapping, error) {
     throw "TemplateRepository.GetNamedTemplateMappings is not implemented"
   }
 }
 
-export { LoadTemplateForType, ApplyPlaceholdersFor, WriteTemplate, GetMappings, GetNamedTemplateMappings }
+export { LoadTemplateForType, ApplyPlaceholdersFor, WriteTemplate, GetMappings, GetMappingsForLanguage, GetNamedTemplateMappings }
