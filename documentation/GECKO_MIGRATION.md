@@ -2031,3 +2031,35 @@ the linux binary created javaLab, ran its JUnit tests and lint,
 and built signed release APK (141.9 KB, no kotlin-stdlib in the
 DEX) and AAB, with analyze/scan/preview agreeing. No new release
 was published in this slice.
+
+## Prerelease v2.0.0-beta.5 published (2026-12-30)
+
+With the owner's explicit approval, `v2.0.0-beta.5` was
+published as a prerelease (not draft) at
+<https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.5>,
+tag on beta commit `ce5ac08`. New since v2.0.0-beta.4: Java
+as a first-class project language with the `javaLab`
+template, the hard 16 KB page-alignment gate, and the Windows
+test-fixture and artifact-collection fixes. Artifacts were
+built unstripped with the clean Gecko master `e4c53d66e`
+toolchain after the full beta suite passed 643/643 on it.
+Six assets with `SHA256SUMS.txt`; the downloaded linux/amd64
+artifact verified by checksum, reported
+`v2.0.0-beta.5 (experimental)` with commit `ce5ac08`,
+`doctor --json` returned valid schemaVersion 1 output, MCP
+`tools/list` answered the 21 tools over stdio, templates
+listed `javaLab`, and the downloaded binary created JavaLab,
+passed its lint and 2/2 JUnit tests, and rendered the labeled
+approximate preview PNG. The `Tags` workflow validated the
+tag and skipped the Go release jobs, so no asset or note was
+overwritten.
+
+Update behavior against the real releases, proven end to
+end: a disposable copy of the published v2.0.0-beta.4
+linux/amd64 binary ran `tamk update`, found
+2.0.0-beta.4 -> 2.0.0-beta.5, downloaded it with checksum
+verification and the atomic swap, and afterwards reported
+`v2.0.0-beta.5 (experimental)` commit `ce5ac08` — the first
+published-beta to published-beta update. Reaching beta.5
+from beta.2/beta.3 remains one last manual download.
+Windows/macOS beta artifacts remain cross-built only.
