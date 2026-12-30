@@ -1,45 +1,70 @@
 package {{PACKAGE}};
 
 import android.content.Context;
+import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.drawable.GradientDrawable;
+import android.util.TypedValue;
+import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
-import android.widget.CheckBox;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.List;
 
-/** Renders tasks with a checkbox; toggling reports back to the activity. */
+/**
+ * Renders inbox rows: duration badge, title, note, category chip
+ * and a visible delete action. The badge itself toggles done, so
+ * no focusable checkbox sits in the row swallowing the long-press
+ * that deletes (the old row's checkbox consumed it, which is why
+ * long-pressing a task never removed it).
+ */
 public final class TaskAdapter extends BaseAdapter {
-    public interface OnTaskToggled {
+    public interface Listener {
         void onToggled(Task task, boolean done);
+
+        void onDelete(Task task);
     }
 
+    private final Context context;
     private final LayoutInflater inflater;
-    private final List<Task> tasks;
-    private final OnTaskToggled listener;
+    private final List<Task> visible = new ArrayList<>();
+    private final Listener listener;
 
-    public TaskAdapter(Context context, List<Task> tasks, OnTaskToggled listener) {
+    public TaskAdapter(Context context, Listener listener) {
+        this.context = context;
         this.inflater = LayoutInflater.from(context);
-        this.tasks = tasks;
         this.listener = listener;
+    }
+
+    /** Replaces the visible rows (already search-filtered). */
+    public void submit(List<Task> tasks) {
+        visible.clear();
+        visible.addAll(tasks);
+        notifyDataSetChanged();
     }
 
     @Override
     public int getCount() {
-        return tasks.size();
+        return visible.size();
     }
 
     @Override
     public Task getItem(int position) {
-        return tasks.get(position);
+        return visible.get(position);
     }
 
     @Override
     public long getItemId(int position) {
-        return tasks.get(position).id();
+        return visible.get(position).id();
+    }
+
+    @Override
+    public boolean hasStableIds() {
+        return true;
     }
 
     @Override
@@ -49,15 +74,97 @@ public final class TaskAdapter extends BaseAdapter {
             row = inflater.inflate(R.layout.item_task, parent, false);
         }
         Task task = getItem(position);
-        CheckBox check = row.findViewById(R.id.task_done);
+        TextView badge = row.findViewById(R.id.task_badge);
         TextView title = row.findViewById(R.id.task_title);
+        TextView note = row.findViewById(R.id.task_note);
+        TextView chip = row.findViewById(R.id.task_category);
+        TextView delete = row.findViewById(R.id.task_delete);
+
         title.setText(task.title());
         title.setPaintFlags(task.done()
                 ? title.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG
                 : title.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
-        check.setOnCheckedChangeListener(null);
-        check.setChecked(task.done());
-        check.setOnCheckedChangeListener((button, checked) -> listener.onToggled(task, checked));
+        title.setAlpha(task.done() ? 0.45f : 1f);
+        note.setText(task.note().isEmpty() ? task.category() : task.note());
+        chip.setText(task.category());
+        chip.setBackground(pill(categoryColor(task.category()), 999));
+        chip.setTextColor(Color.WHITE);
+
+        badge.setText(task.done() ? "✓" : task.durationLabel());
+        badge.setBackground(circle(badgeColor(task)));
+        badge.setTextColor(badgeTextColor(task));
+        badge.setContentDescription(context.getString(
+                task.done() ? R.string.mark_open : R.string.mark_done,
+                task.title()));
+        badge.setOnClickListener(view -> {
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            listener.onToggled(task, !task.done());
+        });
+        delete.setContentDescription(
+                context.getString(R.string.delete_task, task.title()));
+        delete.setOnClickListener(view -> {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            listener.onDelete(task);
+        });
+        // Long-press anywhere on the row deletes too, with the
+        // same undo path as the visible action.
+        row.setOnLongClickListener(view -> {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            listener.onDelete(task);
+            return true;
+        });
         return row;
+    }
+
+    private int badgeColor(Task task) {
+        if (task.done()) {
+            return resolve(R.attr.appSurfaceTint);
+        }
+        if (task.urgent()) {
+            return Color.rgb(0xF4, 0x3F, 0x5E);
+        }
+        if (task.durationMinutes() > 0) {
+            return resolve(R.attr.appAccent);
+        }
+        return resolve(R.attr.appSurfaceTint);
+    }
+
+    private int badgeTextColor(Task task) {
+        if (task.done() || task.durationMinutes() <= 0) {
+            return resolve(R.attr.appTextSecondary);
+        }
+        return resolve(R.attr.appOnAccent);
+    }
+
+    private int categoryColor(String category) {
+        switch (category) {
+            case Task.CATEGORY_WORK:
+                return Color.rgb(0x0A, 0x64, 0xFF);
+            case Task.CATEGORY_WELLBEING:
+                return Color.rgb(0x16, 0xA3, 0x4A);
+            default:
+                return Color.rgb(0x7C, 0x3A, 0xED);
+        }
+    }
+
+    private int resolve(int attr) {
+        TypedValue value = new TypedValue();
+        context.getTheme().resolveAttribute(attr, value, true);
+        return value.data;
+    }
+
+    private GradientDrawable circle(int color) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.OVAL);
+        drawable.setColor(color);
+        return drawable;
+    }
+
+    private GradientDrawable pill(int color, int radiusDp) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.RECTANGLE);
+        drawable.setCornerRadius(radiusDp);
+        drawable.setColor(color);
+        return drawable;
     }
 }

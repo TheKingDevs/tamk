@@ -6,7 +6,7 @@
 
 ### O que é o T.A.M.K?
 
-Framework de automação para desenvolver, compilar e assinar APKs Android diretamente no Termux. Suporta UI nativa (XML em Kotlin ou Java, ou Jetpack Compose com Material3), Console (Kotlin, Java ou misto) e WebApps (WebView HTML/CSS/JS). Java é linguagem de primeira classe, com template próprio (`javaLab`); ver [JAVA.md](JAVA.md). Projetos Compose (`tamk create -t ui_apk --framework compose`) baixam as bibliotecas AndroidX na primeira compilacao e reutilizam o cache local depois; o minimo e Android 7 (API 24).
+Framework de automação para desenvolver, compilar e assinar APKs Android diretamente no Termux. Suporta UI nativa (XML em Kotlin ou Java, ou Jetpack Compose com Material3), Console (Kotlin, Java ou misto) e WebApps (WebView HTML/CSS/JS). Java é linguagem de primeira classe, com template próprio (`taker`); ver [JAVA.md](JAVA.md). Projetos Compose (`tamk create -t ui_apk --framework compose`) baixam as bibliotecas AndroidX na primeira compilacao e reutilizam o cache local depois; o minimo e Android 7 (API 24).
 
 ### Quais os requisitos?
 

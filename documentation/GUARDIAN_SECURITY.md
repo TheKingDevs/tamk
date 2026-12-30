@@ -1,6 +1,6 @@
 # T.A.M.K Guardian Security System
 
-> **T.A.M.K (Termux APK Manager Kit)** — Security documentation for APK protection
+> **T.A.M.K (Toolkit for Android Management and Compilation)** — Security documentation for APK protection
 
 ---
 
@@ -525,5 +525,5 @@ internal/
 
 <div align="center">
   <sub><strong>T.A.M.K Guardian Security v1.0</strong></sub><br>
-  <sub>Termux APK Manager Kit — Security Documentation</sub>
+  <sub>Toolkit for Android Management and Compilation — Security Documentation</sub>
 </div>

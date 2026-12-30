@@ -228,7 +228,7 @@ func TestCreateTemplateInvalidAndConflicts() {
   var _, err = uc.Execute(projectCreateTemplateTestContext.Background(), CreateProjectInput{
       Template: "bogus", Version: "1.0.0", Company: "Developer",
     })
-  if (err == null || !projectCreateTemplateTestStrings.Contains(err.Error(), "simple, counter, javaLab, webLab")) {
+  if (err == null || !projectCreateTemplateTestStrings.Contains(err.Error(), "simple, counter, taker, webLab")) {
     t.Errorf("invalid template error = %v, want the valid list", err)
   }
   _, err = uc.Execute(projectCreateTemplateTestContext.Background(), CreateProjectInput{
@@ -244,7 +244,7 @@ func TestCreateTemplateInvalidAndConflicts() {
     t.Errorf("framework conflict error = %v", err)
   }
   _, err = uc.Execute(projectCreateTemplateTestContext.Background(), CreateProjectInput{
-      Template: "javaLab", Language: projectCreateTemplateTestEntity.LanguageKotlin, Version: "1.0.0", Company: "Developer",
+      Template: "taker", Language: projectCreateTemplateTestEntity.LanguageKotlin, Version: "1.0.0", Company: "Developer",
     })
   if (err == null || !projectCreateTemplateTestStrings.Contains(err.Error(), "conflicts")) {
     t.Errorf("language conflict error = %v", err)

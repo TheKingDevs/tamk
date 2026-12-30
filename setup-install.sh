@@ -5,7 +5,7 @@
 # under bash when the invoking shell is not bash already.
 [ -z "${BASH_VERSION:-}" ] && exec bash "$0" "$@"
 # =============================================================================
-# T.A.M.K - Termux APK Manager Kit • Legacy Installer
+# T.A.M.K - Toolkit for Android Management and Compilation • Legacy Installer
 # This script redirects to the platform-specific installer.
 # =============================================================================
 
@@ -103,7 +103,7 @@ TAMK_INSTALLER_ART_COMPACT
     echo ""
 }
 
-tamk_installer_banner "Termux APK Manager Kit" "Installer · v${VERSION}"
+tamk_installer_banner "Toolkit for Android Management and Compilation" "Installer · v${VERSION}"
 
 # Detect platform
 detect_platform() {

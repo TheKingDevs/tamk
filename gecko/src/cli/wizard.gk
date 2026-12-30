@@ -113,12 +113,12 @@ func showBanner() {
   if (!clearEnabled(wizardTerm.IsTerminal(int(wizardOs.Stdout.Fd())), wizardOs.Getenv("TERM"))) {
     // Pipe, log, CI or dumb terminal: a plain title line, no
     // banner art and no escape sequences in captured output.
-    println(`Termux APK Manager Kit · Terminal Wizard · v${wizardConfig.DisplayVersion()} (experimental)`)
+    println(`Toolkit for Android Management and Compilation · Terminal Wizard · v${wizardConfig.DisplayVersion()} (experimental)`)
     println("")
     return
   }
   var w = termWidth()
-  println(renderBanner(w, []string{"Termux APK Manager Kit", `Wizard · v${wizardConfig.DisplayVersion()} (experimental)`}, currentBannerStyle()))
+  println(renderBanner(w, []string{"Toolkit for Android Management and Compilation", `Wizard · v${wizardConfig.DisplayVersion()} (experimental)`}, currentBannerStyle()))
   println("")
   // One column short of the terminal: a rule exactly as wide as
   // the screen leaves some terminals in pending-wrap and the
@@ -706,7 +706,7 @@ func createProjectInteractive(ctx: wizardContext.Context, uc: *wizardUsecase.Cre
 }
 
 func wizardClosedError(inputErr: error): error {
-  return error(`wizard canceled: ${inputErr} (run 'tamk create --template <simple|counter|javaLab|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)`, inputErr)
+  return error(`wizard canceled: ${inputErr} (run 'tamk create --template <simple|counter|taker|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)`, inputErr)
 }
 
 // askWebAppIcon asks which launcher icon an external WebApp

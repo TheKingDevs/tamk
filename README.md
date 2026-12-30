@@ -1,4 +1,4 @@
-# T.A.M.K — Termux APK Manager Kit
+# T.A.M.K — Toolkit for Android Management and Compilation
 
 > ## Beta experimental v2.0.0-beta.6 (Gecko) — para testar
 >
@@ -68,7 +68,7 @@
 > para beta mais nova, quem está no estável nunca é empurrado
 > para prerelease, sem downgrade nem reinstalação. A beta.5
 > soma o Java como linguagem de projeto de primeira classe
-> (template `javaLab`, `--language kotlin|java|mixed`, projeto
+> (template `taker`, `--language kotlin|java|mixed`, projeto
 > só Java sem compilador Kotlin e sem kotlin-stdlib no APK;
 > referência em `documentation/JAVA.md`) e o gate duro de
 > alinhamento de 16 KB: build de distribuição mirando
@@ -127,7 +127,7 @@
 > [documentation/BETA_RELEASE_NOTES.md](documentation/BETA_RELEASE_NOTES.md).
 
 
-T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvolvimento Android nativo diretamente no Termux. Escrito em Go com Clean Architecture v4. Permite criar, compilar, assinar e instalar APKs Android sem um PC.
+T.A.M.K (Toolkit for Android Management and Compilation) v1.0.0 — framework de automacao para desenvolvimento Android nativo diretamente no Termux. Escrito em Go com Clean Architecture v4. Permite criar, compilar, assinar e instalar APKs Android sem um PC.
 
 <p align="center">
   <img src="assets/images/logo.png" alt="T.A.M.K Logo" width="300">
@@ -152,7 +152,7 @@ T.A.M.K (Termux APK Manager Kit) v1.0.0 — framework de automacao para desenvol
 
 | Funcionalidade | Descricao |
 | :--- | :--- |
-| **Templates Nomeados** | `tamk create --template simple\|counter\|javaLab\|webLab`: app de notificacoes (XML/Kotlin), contador (Compose), lista de tarefas (XML/Java) e WebApp, com nome padrao e tipo implicito; `tamk templates` lista todos |
+| **Templates Nomeados** | `tamk create --template simple\|counter\|taker\|webLab`: app de notificacoes (XML/Kotlin), contador (Compose), lista de tarefas (XML/Java) e WebApp, com nome padrao e tipo implicito; `tamk templates` lista todos |
 | **3 Tipos de Projeto** | UI APK nativo (XML ou Jetpack Compose), Console, WebApp hibrido (WebView); linguagem Kotlin, Java ou mista (`--language kotlin\|java\|mixed`, ver [documentation/JAVA.md](documentation/JAVA.md)) |
 | **Jetpack Compose** | `tamk create -t ui_apk --framework compose`: Material3, dependencias AndroidX (AAR) resolvidas do Google Maven/Maven Central com cache local, APK e AAB assinados |
 | **WebApp com URL Remota** | Site externo na WebView, barras do sistema no tema da página (edge-to-edge com insets), login Google em Custom Tab e `web_url` do `tamk.config` relida a cada build |
@@ -218,7 +218,7 @@ tamk version
 | Comando | Descricao |
 | :--- | :--- |
 | `tamk create` | Assistente interativo de criacao de projeto (template, detalhes, senha) |
-| `tamk create --template simple` | Cria pelo template nomeado (`simple`, `counter`, `javaLab`, `webLab`), sem perguntas |
+| `tamk create --template simple` | Cria pelo template nomeado (`simple`, `counter`, `taker`, `webLab`), sem perguntas |
 | `tamk templates` | Lista os templates nomeados (nome, app padrao, tipo, descricao) |
 | `tamk build` | Compila e assina APK (pede a senha da keystore; `-p <projeto>` builda de fora da pasta) |
 | `tamk dev [-p projeto]` | Modo desenvolvimento com HMR |
@@ -267,7 +267,7 @@ de origem. Os tipos continuam existindo para os starters simples
 | :--- | :--- | :--- | :--- |
 | `simple` | `notify` | `ui_apk` (xml) | Laboratorio de notificacoes em XML: tema claro/escuro persistido, permissao `POST_NOTIFICATIONS` (Android 13+, em runtime com explicacao), canais por importancia e todos os estilos (basica editavel, BigText, BigPicture, Inbox, progresso, acoes, resposta direta, agrupada, silenciosa, urgente, agendada) |
 | `counter` | `Counter` | `ui_apk` (compose) | Contador de toques em Jetpack Compose |
-| `javaLab` | `JavaLab` | `ui_apk` (xml) · java | Lista de tarefas em Java: XML, persistencia, tema claro/escuro, teste JUnit (ver [documentation/JAVA.md](documentation/JAVA.md)) |
+| `taker` | `Taker` | `ui_apk` (xml) · java | Lista de tarefas em Java: XML, persistencia, tema claro/escuro, teste JUnit (ver [documentation/JAVA.md](documentation/JAVA.md)) |
 | `webLab` | `WebLab` | `webapp` | WebApp interno (assets/) ou externo (URL remota) |
 
 ```bash
@@ -276,7 +276,7 @@ tamk create --list-templates       # a mesma lista
 tamk create --template simple      # cria ./notify
 tamk create --template counter --name MeuContador
 tamk create --template webLab --web-mode external --url https://example.com
-tamk create --template javaLab           # cria ./JavaLab (XML, Java)
+tamk create --template taker           # cria ./Taker (XML, Java)
 tamk create --name MyApp --type ui_apk --language java   # starter Java por tipo
 ```
 
@@ -304,7 +304,7 @@ tamk create
   1. Template:
       [1] simple   → notify (XML, notificacoes)
       [2] counter  → Counter (Compose)
-      [3] javaLab  → JavaLab (XML, Java)
+      [3] taker  → Taker (XML, Java)
       [4] webLab   → WebLab (WebApp interno/externo)
       [5] console  → CLI Kotlin/Java/mista
       [6] custom   → escolher engine, framework e linguagem

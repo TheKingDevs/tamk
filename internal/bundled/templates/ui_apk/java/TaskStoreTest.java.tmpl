@@ -1,6 +1,8 @@
 package {{PACKAGE}};
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -24,5 +26,45 @@ class TaskStoreTest {
                 new Task(2, "b", true),
                 new Task(3, "c", false));
         assertEquals(2, TaskStore.openCount(tasks));
+    }
+
+    @Test
+    void themeToggleLeavesDarkInOneTap() {
+        // Regression: the old cycle went dark -> system -> light,
+        // which looked unchanged on a dark system and needed a
+        // second tap to reach light.
+        assertEquals(TaskStore.THEME_LIGHT,
+                TaskStore.nextTheme(TaskStore.THEME_DARK));
+        assertEquals(TaskStore.THEME_SYSTEM,
+                TaskStore.nextTheme(TaskStore.THEME_LIGHT));
+        assertEquals(TaskStore.THEME_DARK,
+                TaskStore.nextTheme(TaskStore.THEME_SYSTEM));
+        assertTrue(TaskStore.isDark(TaskStore.THEME_DARK, false));
+        assertFalse(TaskStore.isDark(TaskStore.THEME_LIGHT, true));
+        assertTrue(TaskStore.isDark(TaskStore.THEME_SYSTEM, true));
+        assertFalse(TaskStore.isDark(TaskStore.THEME_SYSTEM, false));
+    }
+
+    @Test
+    void filterSearchesTitleCategoryAndNote() {
+        List<Task> tasks = TaskStore.seedTasks();
+        assertEquals(tasks.size(), TaskStore.filter(tasks, "").size());
+        assertEquals(1, TaskStore.filter(tasks, "proposal").size());
+        assertEquals(1, TaskStore.filter(tasks, "WORK").size());
+        assertEquals(1, TaskStore.filter(tasks, "grocery").size());
+        assertEquals(0, TaskStore.filter(tasks, "missing").size());
+    }
+
+    @Test
+    void durationBadgeLabels() {
+        assertEquals("?", new Task(1, "a", false).durationLabel());
+        assertEquals("20m", new Task(1, "a", false,
+                Task.CATEGORY_WORK, 20, "").durationLabel());
+        assertEquals("2h", new Task(1, "a", false,
+                Task.CATEGORY_WORK, 120, "").durationLabel());
+        assertTrue(new Task(1, "a", false,
+                Task.CATEGORY_WORK, 15, "").urgent());
+        assertFalse(new Task(1, "a", false,
+                Task.CATEGORY_WORK, 45, "").urgent());
     }
 }

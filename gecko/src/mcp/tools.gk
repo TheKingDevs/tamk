@@ -64,7 +64,7 @@ func (svc: *Services) catalog(): []ToolDef {
   return []ToolDef{
     {
       name: "list_templates", title: "List project templates",
-      description: "List the named templates create_app accepts (simple, counter, javaLab, webLab), with the default app name, project type, framework and language each implies. Plain starters by type (ui_apk, webapp, console) and language (kotlin, java, mixed) are also available in create_app.",
+      description: "List the named templates create_app accepts (simple, counter, taker, webLab), with the default app name, project type, framework and language each implies. Plain starters by type (ui_apk, webapp, console) and language (kotlin, java, mixed) are also available in create_app.",
       inputSchema: schemaObject(map[string]any{}, null),
       readOnly: true, idempotent: true, timeout: toolTimeout("read"),
       handler: func(ctx: toolsContext.Context, args: map[string]any): (any, error) {
@@ -85,13 +85,13 @@ func (svc: *Services) catalog(): []ToolDef {
     },
     {
       name: "create_app", title: "Create an app project",
-      description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, javaLab, webLab) or a type (ui_apk, webapp, console) with an optional language (kotlin, java, mixed; default kotlin). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
+      description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, taker, webLab) or a type (ui_apk, webapp, console) with an optional language (kotlin, java, mixed; default kotlin). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
       inputSchema: schemaObject(map[string]any{
           "name": schemaString("App/project name; also the folder name. Defaults to the template's app name when a template is given."),
-          "template": schemaStringEnum("Named template; implies type, framework and language.", []string{"simple", "counter", "javaLab", "webLab"}),
+          "template": schemaStringEnum("Named template; implies type, framework and language. javaLab is a deprecated alias of taker.", []string{"simple", "counter", "taker", "javaLab", "webLab"}),
           "type": schemaStringEnum("Project type when no template is given.", []string{"ui_apk", "webapp", "console"}),
           "framework": schemaStringEnum("UI framework for ui_apk (default xml; counter implies compose).", []string{"xml", "compose"}),
-          "language": schemaStringEnum("Primary source language (default kotlin; javaLab implies java). Compose and WebApp runtimes are Kotlin, so java there is recorded as mixed.", []string{"kotlin", "java", "mixed"}),
+          "language": schemaStringEnum("Primary source language (default kotlin; taker implies java). Compose and WebApp runtimes are Kotlin, so java there is recorded as mixed.", []string{"kotlin", "java", "mixed"}),
           "version": schemaString("Version, SEMVER (default 1.0.0)."),
           "company": schemaString("Company responsible; the package becomes com.<company>.<name> (default Developer)."),
           "directory": schemaString("Parent folder inside the workspace (default: the workspace root)."),
@@ -373,7 +373,7 @@ func (svc: *Services) createApp(ctx: toolsContext.Context, args: map[string]any)
   var template = argString(args, "template")
   var projType = argString(args, "type")
   if (template == "" && projType == "") {
-    return null, error("create_app needs a template (simple, counter, javaLab, webLab) or a type (ui_apk, webapp, console); call list_templates first")
+    return null, error("create_app needs a template (simple, counter, taker, webLab) or a type (ui_apk, webapp, console); call list_templates first")
   }
   var parent, err = svc.ws.resolve(argString(args, "directory"))
   if (err != null) {
