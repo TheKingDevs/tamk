@@ -1,8 +1,8 @@
 # Templates nomeados
 
 Um template nomeado é um ponto de partida pronto para o
-`tamk create`: ele implica o tipo do projeto (e o framework, no
-`ui_apk`) e traz um nome padrão de app. Template não é um tipo novo
+`tamk create`: ele implica o tipo do projeto (o framework, no
+`ui_apk`, e a linguagem) e traz um nome padrão de app. Template não é um tipo novo
 de projeto — depois de criado, o projeto é um `ui_apk` ou `webapp`
 comum, e `build`, `dev` e `install` funcionam igual. O
 `tamk.config` registra a origem no campo `template`.
@@ -14,7 +14,10 @@ Console, que não tem template nomeado:
 tamk create --name MyApp --type ui_apk            # XML simples
 tamk create --name MyApp --type ui_apk --framework compose
 tamk create --name MySite --type webapp --web-mode external --url https://example.com
+tamk create --name MyApp --type ui_apk --language java
+tamk create --name MyApp --type ui_apk --language mixed
 tamk create --name MinhaCLI --type console
+tamk create --name MinhaCLI --type console --language java
 ```
 
 ## Catálogo
@@ -23,6 +26,7 @@ tamk create --name MinhaCLI --type console
 | :--- | :--- | :--- | :--- |
 | `simple` | `notify` | `ui_apk` (xml) | Laboratório de notificações em XML: todos os estilos, canais e tema claro/escuro (abaixo) |
 | `counter` | `Counter` | `ui_apk` (compose) | Contador de toques em Jetpack Compose |
+| `javaLab` | `JavaLab` | `ui_apk` (xml) · java | Lista de tarefas em Java: XML, persistência, tema claro/escuro, teste JUnit — referência completa em [JAVA.md](JAVA.md) |
 | `webLab` | `WebLab` | `webapp` | WebApp interno (assets/) ou externo (URL remota) |
 
 ```bash
@@ -39,10 +43,12 @@ tamk create --list-templates    # a mesma lista
   (`--name` ausente nas flags, Enter no wizard). Nome informado
   sempre vence: `tamk create --template simple --name MeuApp`
   cria `./MeuApp`.
-- **Tipo/framework implícitos**: com `--template`, `--type` e
-  `--framework` podem ser omitidos. Informar um valor conflitante
+- **Tipo/framework/linguagem implícitos**: com `--template`,
+  `--type`, `--framework` e `--language` podem ser omitidos.
+  Informar um valor conflitante
   (`--template counter --type webapp`,
-  `--template simple --framework compose`) é erro, nunca
+  `--template simple --framework compose`,
+  `--template javaLab --language kotlin`) é erro, nunca
   sobrescrita silenciosa. Flags de WebApp (`--url`, `--web-mode`,
   `--icon`, `--auth-return-url`) só valem para o `webLab`.
 - **webLab externo**: `--template webLab --web-mode external
@@ -51,10 +57,11 @@ tamk create --list-templates    # a mesma lista
   `src/main/assets/`).
 - **Template inválido** falha listando os válidos.
 - **Wizard**: `tamk create` sem flags abre na escolha do template
-  (`simple`, `counter`, `webLab`, `console` ou `custom` para os
-  starters por tipo), depois detalhes (nome com o padrão do
-  template, company, versão), a etapa do framework/conteúdo web
-  quando aplicável e a senha da keystore — uma tela limpa por
+  (`simple`, `counter`, `javaLab`, `webLab`, `console` ou
+  `custom` para os starters por tipo), depois detalhes (nome
+  com o padrão do template, company, versão), a etapa do
+  framework/conteúdo web e da linguagem quando aplicável e a
+  senha da keystore — uma tela limpa por
   etapa. Flag e wizard geram o mesmo projeto para a mesma escolha.
 - **Embutido e override**: os arquivos dos templates vão embutidos
   no binário (binário autossuficiente) e aceitam override do
@@ -112,3 +119,30 @@ o roxo do protótipo inicial saiu):
 Projetos XML criados antes (ou pelo starter `--type ui_apk`)
 continuam iguais: a mudança é só no template de criação, e o build
 de um projeto existente não muda.
+
+## O template `javaLab` (JavaLab)
+
+O `javaLab` é o template em Java: uma lista de tarefas em XML
+escrita só em Java (sem runtime Kotlin no APK/AAB), com o mesmo
+pipeline dos demais templates — build assinado APK/AAB, release
+endurecido, `tamk test`, lint, preview, analyze/scan e ponte
+Gradle:
+
+- **Tarefas**: adicionar, tocar para concluir/reabrir e
+  pressionar para remover; a lista persiste no aparelho
+  (`SharedPreferences` + JSON) e sobrevive a fechar o app.
+- **Tema**: Sistema (padrão), Claro ou Escuro, com a escolha
+  salva no aparelho; insets edge-to-edge e recursos de string
+  com plurais.
+- **Código**: `MainActivity`, `Task`, `TaskStore` e
+  `TaskAdapter` em `src/main/java/<pacote>/`, log via `TamkLog`
+  e teste JUnit em `src/test/java/<pacote>/TaskStoreTest.java`.
+- **Permissões**: nenhuma além do padrão — o template não pede
+  o que não usa.
+
+Java também existe fora do template: `--language java|mixed`
+nos starters por tipo (XML, console; Compose/WebApp registram
+`mixed`, porque o runtime deles é Kotlin). A referência
+completa — compilação, interoperabilidade Kotlin/Java,
+exemplos, limites e links oficiais — está em
+[JAVA.md](JAVA.md).

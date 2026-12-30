@@ -92,8 +92,9 @@ set is provisioned the same way from the official build-tools zip.
   flags, sensitive permissions, SDK levels, profile/OTA config,
   `.gitignore` secret coverage, secret-looking config fields. These
   are tamk's own rules, not Android Lint, and the output says so.
-- `tamk test [--json]` compiles `src/main/kotlin` +
-  `src/test/kotlin` and runs JUnit 5 on the JVM (runner downloaded
+- `tamk test [--json]` compiles the Kotlin and/or Java sources
+  (`src/main/kotlin`, `src/main/java`, `src/test/kotlin`,
+  `src/test/java`) and runs JUnit 5 on the JVM (runner downloaded
   once, SHA-256 verified). Scope is pure logic; Android API calls
   hit platform stubs. Instrumented tests are not faked — use
   `tamk launch` to run the app.

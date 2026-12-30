@@ -131,6 +131,7 @@ type appInfo struct {
 	Template    string `json:"template,omitempty"`
 	Type        string `json:"type"`
 	Framework   string `json:"framework,omitempty"`
+	Language    string `json:"language,omitempty"`
 	Version     string `json:"version"`
 	PackageName string `json:"packageName,omitempty"`
 }
@@ -189,6 +190,7 @@ func (s *Server) listApps(maxDepth, limit int) ([]appInfo, bool, error) {
 					Template:    project.Template,
 					Type:        string(project.Type),
 					Framework:   string(project.UIFramework),
+					Language:    string(project.Language),
 					Version:     project.Version,
 					PackageName: project.PackageName,
 				})

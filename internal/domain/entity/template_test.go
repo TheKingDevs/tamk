@@ -11,6 +11,8 @@ func TestLookupNamedTemplateCaseInsensitive(t *testing.T) {
 		"SIMPLE":  "simple",
 		"counter": "counter",
 		"Counter": "counter",
+		"javaLab": "javaLab",
+		"JAVALAB": "javaLab",
 		"webLab":  "webLab",
 		"weblab":  "webLab",
 		"WEBLAB":  "webLab",
@@ -34,6 +36,7 @@ func TestNamedTemplateCatalog(t *testing.T) {
 	want := []NamedTemplate{
 		{Name: "simple", DefaultName: "notify", Type: ProjectTypeUIAPK, Framework: UIFrameworkXML},
 		{Name: "counter", DefaultName: "Counter", Type: ProjectTypeUIAPK, Framework: UIFrameworkCompose},
+		{Name: "javaLab", DefaultName: "JavaLab", Type: ProjectTypeUIAPK, Framework: UIFrameworkXML, Language: LanguageJava},
 		{Name: "webLab", DefaultName: "WebLab", Type: ProjectTypeWebApp},
 	}
 	if len(NamedTemplates) != len(want) {
@@ -41,14 +44,14 @@ func TestNamedTemplateCatalog(t *testing.T) {
 	}
 	for i, w := range want {
 		got := NamedTemplates[i]
-		if got.Name != w.Name || got.DefaultName != w.DefaultName || got.Type != w.Type || got.Framework != w.Framework {
+		if got.Name != w.Name || got.DefaultName != w.DefaultName || got.Type != w.Type || got.Framework != w.Framework || got.EffectiveLanguage() != w.EffectiveLanguage() {
 			t.Errorf("template %d = %+v, want %+v", i, got, w)
 		}
 		if got.Description == "" {
 			t.Errorf("template %s has no description for the listing", got.Name)
 		}
 	}
-	if names := NamedTemplateNames(); names != "simple, counter, webLab" {
+	if names := NamedTemplateNames(); names != "simple, counter, javaLab, webLab" {
 		t.Errorf("NamedTemplateNames() = %q", names)
 	}
 }

@@ -67,6 +67,10 @@ func stageXMLKotlinSources(project *entity.Project, projPath, scratch string) (s
 		return "", nil
 	}
 	srcDir := filepath.Join(projPath, "src", "main", "kotlin")
+	if _, err := os.Stat(srcDir); err != nil {
+		// Java-only project: no Kotlin MainActivity to stage.
+		return "", nil
+	}
 	needsFix := false
 	err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || filepath.Base(path) != "MainActivity.kt" {

@@ -45,6 +45,14 @@ func ExportGradle(projectPath, outDir string, force bool) (string, error) {
 		return "", fmt.Errorf("%s already exists and is not empty; pass --force to overwrite the export", outDir)
 	}
 	compose := project.UIFramework == entity.UIFrameworkCompose
+	sources := discoverProjectSources(projectPath,
+		filepath.Join(projectPath, "src", "main", "kotlin"))
+	usesKotlin := sources.usesKotlin() || compose ||
+		project.Type == entity.ProjectTypeWebApp
+	hasTests := len(collectSourcesByExt(filepath.Join(projectPath, "src", "test", "java"), ".java"))+
+		len(collectSourcesByExt(filepath.Join(projectPath, "src", "test", "kotlin"), ".kt"))+
+		len(collectSourcesByExt(filepath.Join(projectPath, "src", "test", "java"), ".kt"))+
+		len(collectSourcesByExt(filepath.Join(projectPath, "src", "test", "kotlin"), ".java")) > 0
 	dependencies := project.Dependencies
 	if len(dependencies) == 0 {
 		if compose {
@@ -89,8 +97,11 @@ include(":app")
 	}
 	plugins := `plugins {
     id("com.android.application") version "` + agpVersion + `" apply false
-    id("org.jetbrains.kotlin.android") version "` + kotlinGradleVer + `" apply false
 `
+	if usesKotlin {
+		plugins += `    id("org.jetbrains.kotlin.android") version "` + kotlinGradleVer + `" apply false
+`
+	}
 	if compose {
 		plugins += `    id("org.jetbrains.kotlin.plugin.compose") version "` + kotlinGradleVer + `" apply false
 `
@@ -99,7 +110,11 @@ include(":app")
 	if err := write("build.gradle.kts", plugins); err != nil {
 		return "", err
 	}
-	if err := write("gradle.properties", "org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\nkotlin.code.style=official\n"); err != nil {
+	gradleProperties := "org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\n"
+	if usesKotlin {
+		gradleProperties += "kotlin.code.style=official\n"
+	}
+	if err := write("gradle.properties", gradleProperties); err != nil {
 		return "", err
 	}
 	if err := write("gradle/wrapper/gradle-wrapper.properties", `distributionBase=GRADLE_USER_HOME
@@ -122,7 +137,7 @@ zipStorePath=wrapper/dists
 	if err := writeBytes("gradlew.bat", []byte(gradlewBatScript), 0o644); err != nil {
 		return "", err
 	}
-	if err := write("app/build.gradle.kts", gradleAppBuild(project, compose, dependencies)); err != nil {
+	if err := write("app/build.gradle.kts", gradleAppBuildFor(project, compose, usesKotlin, hasTests, dependencies)); err != nil {
 		return "", err
 	}
 	if err := write("keystore.properties.example", `# Copy to keystore.properties and fill in your signing key.
@@ -159,9 +174,19 @@ keyPassword=
 		return "", err
 	}
 	packageDir := filepath.FromSlash(strings.ReplaceAll(project.PackageName, ".", "/"))
-	if err := copyTree(filepath.Join(projectPath, "src", "main", "kotlin"),
-		filepath.Join(outDir, "app", "src", "main", "java")); err != nil {
-		return "", err
+	// Both language roots land in the Gradle java root, the
+	// standard layout Android Studio expects for Kotlin and Java.
+	for _, root := range []string{sourceRootKotlin, sourceRootJava} {
+		if err := copyTree(filepath.Join(projectPath, "src", "main", root),
+			filepath.Join(outDir, "app", "src", "main", "java")); err != nil {
+			return "", err
+		}
+	}
+	for _, root := range []string{sourceRootKotlin, sourceRootJava} {
+		if err := copyTree(filepath.Join(projectPath, "src", "test", root),
+			filepath.Join(outDir, "app", "src", "test", "java")); err != nil {
+			return "", err
+		}
 	}
 	// Generated sources the tamk build normally injects, written out
 	// so the Gradle project is self-contained.
@@ -170,18 +195,37 @@ keyPassword=
 	if err := os.MkdirAll(generatedDir, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(generatedDir, "TamkLog.kt"),
-		[]byte(appLogSource(project.PackageName)), 0o644); err != nil {
-		return "", err
-	}
-	profileSource := "package " + project.PackageName + "\n\nobject TamkBuildProfile {\n" +
-		"    const val NAME: String = \"production\"\n" +
-		"    const val API_URL: String = " + kotlinStringLiteral(profile.APIURL) + "\n" +
-		"    const val APPLICATION_ID: String = " + kotlinStringLiteral(project.PackageName) + "\n" +
-		"    const val VERSION_NAME: String = " + kotlinStringLiteral(project.Version) + "\n" +
-		"    const val DEBUG: Boolean = false\n}\n"
-	if err := os.WriteFile(filepath.Join(generatedDir, "TamkBuildProfile.kt"), []byte(profileSource), 0o644); err != nil {
-		return "", err
+	if usesKotlin {
+		if err := os.WriteFile(filepath.Join(generatedDir, "TamkLog.kt"),
+			[]byte(appLogSource(project.PackageName)), 0o644); err != nil {
+			return "", err
+		}
+		profileSource := "package " + project.PackageName + "\n\nobject TamkBuildProfile {\n" +
+			"    const val NAME: String = \"production\"\n" +
+			"    const val API_URL: String = " + kotlinStringLiteral(profile.APIURL) + "\n" +
+			"    const val APPLICATION_ID: String = " + kotlinStringLiteral(project.PackageName) + "\n" +
+			"    const val VERSION_NAME: String = " + kotlinStringLiteral(project.Version) + "\n" +
+			"    const val DEBUG: Boolean = false\n}\n"
+		if err := os.WriteFile(filepath.Join(generatedDir, "TamkBuildProfile.kt"), []byte(profileSource), 0o644); err != nil {
+			return "", err
+		}
+	} else {
+		if err := os.WriteFile(filepath.Join(generatedDir, "TamkLog.java"),
+			[]byte(strings.ReplaceAll(appLogJava, "__PACKAGE__", project.PackageName)), 0o644); err != nil {
+			return "", err
+		}
+		profileSource := "package " + project.PackageName + ";\n\n" +
+			"/** Build profile constants generated by tamk. */\n" +
+			"public final class TamkBuildProfile {\n" +
+			"    public static final String NAME = \"production\";\n" +
+			"    public static final String API_URL = " + javaStringLiteral(profile.APIURL) + ";\n" +
+			"    public static final String APPLICATION_ID = " + javaStringLiteral(project.PackageName) + ";\n" +
+			"    public static final String VERSION_NAME = " + javaStringLiteral(project.Version) + ";\n" +
+			"    public static final boolean DEBUG = false;\n\n" +
+			"    private TamkBuildProfile() {\n    }\n}\n"
+		if err := os.WriteFile(filepath.Join(generatedDir, "TamkBuildProfile.java"), []byte(profileSource), 0o644); err != nil {
+			return "", err
+		}
 	}
 	if project.Type == entity.ProjectTypeWebApp {
 		webURL, err := effectiveWebURL(project)
@@ -196,9 +240,12 @@ keyPassword=
 	return outDir, nil
 }
 
-func gradleAppBuild(project *entity.Project, compose bool, dependencies []string) string {
+func gradleAppBuildFor(project *entity.Project, compose, usesKotlin, hasTests bool, dependencies []string) string {
 	var b strings.Builder
-	b.WriteString("plugins {\n    id(\"com.android.application\")\n    id(\"org.jetbrains.kotlin.android\")\n")
+	b.WriteString("plugins {\n    id(\"com.android.application\")\n")
+	if usesKotlin {
+		b.WriteString("    id(\"org.jetbrains.kotlin.android\")\n")
+	}
 	if compose {
 		b.WriteString("    id(\"org.jetbrains.kotlin.plugin.compose\")\n")
 	}
@@ -229,7 +276,9 @@ func gradleAppBuild(project *entity.Project, compose bool, dependencies []string
 	b.WriteString("            proguardFiles(getDefaultProguardFile(\"proguard-android-optimize.txt\"), \"proguard-rules.pro\")\n")
 	b.WriteString("            if (keystorePropertiesFile.exists()) {\n                signingConfig = signingConfigs.getByName(\"release\")\n            }\n        }\n    }\n")
 	b.WriteString("    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n")
-	b.WriteString("    kotlinOptions {\n        jvmTarget = \"17\"\n    }\n")
+	if usesKotlin {
+		b.WriteString("    kotlinOptions {\n        jvmTarget = \"17\"\n    }\n")
+	}
 	if compose {
 		b.WriteString("    buildFeatures {\n        compose = true\n    }\n")
 	}
@@ -239,7 +288,14 @@ func gradleAppBuild(project *entity.Project, compose bool, dependencies []string
 	for _, dependency := range sorted {
 		b.WriteString("    implementation(\"" + dependency + "\")\n")
 	}
+	if hasTests {
+		b.WriteString("    testImplementation(\"org.junit.jupiter:junit-jupiter:5.11.4\")\n")
+		b.WriteString("    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n")
+	}
 	b.WriteString("}\n")
+	if hasTests {
+		b.WriteString("\ntasks.withType<Test> {\n    useJUnitPlatform()\n}\n")
+	}
 	return b.String()
 }
 
@@ -311,6 +367,56 @@ func copyTree(src, dst string) error {
 	})
 }
 
+// copySourcesByLanguage copies one Gradle source root into a tamk
+// source base (src/main or src/test), routing .java files to java/
+// and .kt files to kotlin/, preserving the package path. Generated
+// tamk classes are skipped (the build regenerates them).
+func copySourcesByLanguage(src, dstBase string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to copy symlink %s", path)
+		}
+		if info.IsDir() {
+			return nil
+		}
+		switch filepath.Base(path) {
+		case "TamkLog.kt", "TamkLog.java", "TamkBuildProfile.kt",
+			"TamkBuildProfile.java", "TamkWebRuntime.kt":
+			return nil
+		}
+		root := sourceRootJava
+		if strings.HasSuffix(path, ".kt") {
+			root = sourceRootKotlin
+		}
+		target := filepath.Join(dstBase, root, rel)
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- copying the imported project's own sources; symlinks refused above
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
+
 // ImportReport lists what an import would do or refuse.
 type ImportReport struct {
 	Project     *entity.Project
@@ -367,6 +473,26 @@ func AnalyzeGradleImport(dir string) (ImportReport, error) {
 	} else {
 		project.Type = entity.ProjectTypeUIAPK
 		project.UIFramework = entity.UIFrameworkXML
+	}
+	// Language from the actual sources under java/ and kotlin/.
+	var kotlinCount, javaCount int
+	for _, root := range []string{sourceRootJava, sourceRootKotlin} {
+		base := filepath.Join(dir, "app", "src", "main", root)
+		kotlinCount += len(collectSourcesByExt(base, ".kt"))
+		javaCount += len(collectSourcesByExt(base, ".java"))
+	}
+	switch {
+	case kotlinCount > 0 && javaCount > 0:
+		project.Language = entity.LanguageMixed
+	case javaCount > 0:
+		project.Language = entity.LanguageJava
+	default:
+		project.Language = entity.LanguageKotlin
+	}
+	if project.Type == entity.ProjectTypeWebApp || project.UIFramework == entity.UIFrameworkCompose {
+		if project.Language == entity.LanguageJava {
+			project.Language = entity.LanguageMixed
+		}
 	}
 	for _, match := range regexp.MustCompile(`implementation\("([^"]+)"\)`).FindAllStringSubmatch(appBuild, -1) {
 		project.Dependencies = append(project.Dependencies, match[1])
@@ -530,10 +656,19 @@ func ImportGradle(dir, outDir, name string) (string, error) {
 	if err := copyTree(filepath.Join(dir, "app", "src", "main", "assets"), filepath.Join(outDir, "src", "main", "assets")); err != nil {
 		return "", err
 	}
-	// Kotlin sources may live under java/ or kotlin/ in Gradle.
-	for _, sourceRoot := range []string{"java", "kotlin"} {
-		if err := copyTree(filepath.Join(dir, "app", "src", "main", sourceRoot),
-			filepath.Join(outDir, "src", "main", "kotlin")); err != nil {
+	// Sources may live under java/ or kotlin/ in Gradle; they land
+	// in the tamk root matching their language. Generated tamk
+	// sources from an export are skipped: the build regenerates
+	// them, and a copied copy would duplicate the class.
+	for _, sourceRoot := range []string{sourceRootJava, sourceRootKotlin} {
+		if err := copySourcesByLanguage(
+			filepath.Join(dir, "app", "src", "main", sourceRoot),
+			filepath.Join(outDir, "src", "main")); err != nil {
+			return "", err
+		}
+		if err := copySourcesByLanguage(
+			filepath.Join(dir, "app", "src", "test", sourceRoot),
+			filepath.Join(outDir, "src", "test")); err != nil {
 			return "", err
 		}
 	}

@@ -112,6 +112,7 @@ type PreviewCatalog struct {
 	Project       string         `json:"project"`
 	Type          string         `json:"type"`
 	Framework     string         `json:"framework,omitempty"`
+	Language      string         `json:"language,omitempty"`
 	Entries       []PreviewEntry `json:"entries"`
 }
 
@@ -137,6 +138,7 @@ func ListPreviews(projectPath string) (PreviewCatalog, error) {
 		Project:       project.Name,
 		Type:          string(project.Type),
 		Framework:     string(project.UIFramework),
+		Language:      string(project.Language),
 		Entries:       []PreviewEntry{},
 	}
 	switch project.Type {
@@ -147,7 +149,7 @@ func ListPreviews(projectPath string) (PreviewCatalog, error) {
 		}
 		catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "webapp", Source: source, Fidelity: PreviewFaithful})
 	case entity.ProjectTypeConsole:
-		catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "console", Source: "src/main/kotlin", Fidelity: PreviewApproximate})
+		catalog.Entries = append(catalog.Entries, PreviewEntry{Name: "main", Kind: "console", Source: "src", Fidelity: PreviewApproximate})
 	case entity.ProjectTypeUIAPK:
 		if project.UIFramework == entity.UIFrameworkCompose {
 			catalog.Entries = append(catalog.Entries, discoverComposePreviews(projectPath)...)
@@ -408,7 +410,7 @@ func previewCacheKey(opts PreviewOptions, project *entity.Project, entry Preview
 // hashPreviewSources folds the files a preview can show into the
 // cache key. Bounded: at most 2000 files, 64 MiB hashed.
 func hashPreviewSources(h hash.Hash, projectPath string, project *entity.Project) {
-	roots := []string{"tamk.config", "res", "src/main/kotlin", "src/main/assets"}
+	roots := []string{"tamk.config", "res", "src/main/kotlin", "src/main/java", "src/main/assets", "src/Main.kt", "src/Main.java", "src/Helper.java"}
 	var files []string
 	for _, root := range roots {
 		full := filepath.Join(projectPath, filepath.FromSlash(root))
@@ -906,23 +908,25 @@ func webWireNode(projectPath string, project *entity.Project) *wireNode {
 
 func consoleWireNode(projectPath string, project *entity.Project) *wireNode {
 	root := &wireNode{Kind: "console", Text: project.Name}
-	printlnPattern := regexp.MustCompile(`println\(\s*"([^"]{1,80})"`)
-	filepath.WalkDir(filepath.Join(projectPath, "src", "main", "kotlin"), func(path string, e os.DirEntry, err error) error {
-		if err != nil || e.IsDir() || !strings.HasSuffix(path, ".kt") {
-			return nil
+	printlnPattern := regexp.MustCompile(`(?:println|System\.out\.println)\(\s*"([^"]{1,80})"`)
+	srcDir := filepath.Join(projectPath, "src")
+	files := append(collectSourcesByExt(srcDir, ".kt"), collectSourcesByExt(srcDir, ".java")...)
+	for _, path := range files {
+		if strings.Contains(filepath.ToSlash(path), "/src/test/") {
+			continue
 		}
-		data, err := os.ReadFile(path) // #nosec G304 G122 -- project sources the owner pointed preview at; walk stays in that tree
+		data, err := os.ReadFile(path) // #nosec G304 -- project sources the owner pointed preview at
 		if err != nil {
-			return nil
+			continue
 		}
 		for _, match := range printlnPattern.FindAllStringSubmatch(string(data), -1) {
 			text := regexp.MustCompile(`\$\{[^}]*\}|\$\w+`).ReplaceAllString(match[1], "…")
+			text = strings.ReplaceAll(text, `\"`, `"`)
 			if len(root.Children) < 24 {
 				root.Children = append(root.Children, &wireNode{Kind: "line", Text: text})
 			}
 		}
-		return nil
-	})
+	}
 	return root
 }
 

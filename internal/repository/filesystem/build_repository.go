@@ -94,7 +94,7 @@ var ignoredDirs = map[string]bool{
 func (r *BuildRepository) collectSourceFiles(projectPath string) []string {
 	var files []string
 	watchDirs := []string{"src", "res"}
-	watchFiles := []string{"AndroidManifest.xml", "tamk.config"}
+	watchFiles := []string{manifestDest, "tamk.config"}
 
 	for _, dir := range watchDirs {
 		dirPath := filepath.Join(projectPath, dir)

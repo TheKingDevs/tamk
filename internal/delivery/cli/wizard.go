@@ -134,8 +134,8 @@ func showBanner() {
 	fmt.Println()
 }
 
-func showSuccessBanner(name, template, projType, framework, projPath, pkg, iconLabel string) {
-	fmt.Print(renderSuccessScreen(name, template, projType, framework, projPath, pkg, iconLabel, termWidth()))
+func showSuccessBanner(name, template, projType, framework, language, projPath, pkg, iconLabel string) {
+	fmt.Print(renderSuccessScreenLang(name, template, projType, framework, language, projPath, pkg, iconLabel, termWidth()))
 }
 
 // renderSuccessScreen is the post-password confirmation, with the
@@ -147,6 +147,10 @@ func showSuccessBanner(name, template, projType, framework, projPath, pkg, iconL
 // No decorative rule: the old double-line box was wider than the
 // terminal and left "══" residue on the next line.
 func renderSuccessScreen(name, template, projType, framework, projPath, pkg, iconLabel string, width int) string {
+	return renderSuccessScreenLang(name, template, projType, framework, "", projPath, pkg, iconLabel, width)
+}
+
+func renderSuccessScreenLang(name, template, projType, framework, language, projPath, pkg, iconLabel string, width int) string {
 	if width <= 0 {
 		width = termWidth()
 	}
@@ -181,6 +185,9 @@ func renderSuccessScreen(name, template, projType, framework, projPath, pkg, ico
 		fields = append(fields, [2]string{"Template", template})
 	}
 	fields = append(fields, [2]string{"Type", projectTypeLabel(projType, framework)})
+	if language != "" {
+		fields = append(fields, [2]string{"Language", language})
+	}
 	if iconLabel != "" {
 		fields = append(fields, [2]string{"Icon", iconLabel})
 	}
@@ -407,7 +414,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	}
 	closed := func() error {
 		if inputErr != nil {
-			return fmt.Errorf("wizard canceled: %w (run 'tamk create --template <simple|counter|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
+			return fmt.Errorf("wizard canceled: %w (run 'tamk create --template <simple|counter|javaLab|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
 		}
 		return nil
 	}
@@ -427,31 +434,38 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		}
 		fmt.Println()
 	}
-	fmt.Printf("  %s console\n", tint(logger.AnsiGreen, "[4]"))
-	fmt.Printf("    %s Kotlin CLI scripts and automation\n\n", tint(logger.AnsiGray, "└─"))
-	fmt.Printf("  %s custom\n", tint(logger.AnsiPurple, "[5]"))
+	consoleChoice := len(entity.NamedTemplates) + 1
+	customChoice := consoleChoice + 1
+	fmt.Printf("  %s console\n", tint(logger.AnsiGreen, fmt.Sprintf("[%d]", consoleChoice)))
+	fmt.Printf("    %s Kotlin, Java or mixed CLI scripts and automation\n\n", tint(logger.AnsiGray, "└─"))
+	fmt.Printf("  %s custom\n", tint(logger.AnsiPurple, fmt.Sprintf("[%d]", customChoice)))
 	fmt.Printf("    %s Choose engine and framework yourself\n\n", tint(logger.AnsiGray, "└─"))
 
 	var templateName string
 	var projType entity.ProjectType
 	var uiFw entity.UIFramework
+	var language entity.Language
 	custom := false
 	for inputErr == nil {
-		choice := strings.TrimSpace(askQ("Template (1-5 or name)", "1"))
-		switch {
-		case choice == "1" || strings.EqualFold(choice, "simple"):
-			templateName = "simple"
-		case choice == "2" || strings.EqualFold(choice, "counter"):
-			templateName = "counter"
-		case choice == "3" || strings.EqualFold(choice, "webLab"):
-			templateName = "webLab"
-		case choice == "4" || strings.EqualFold(choice, "console"):
-			projType = entity.ProjectTypeConsole
-		case choice == "5" || strings.EqualFold(choice, "custom"):
-			custom = true
-		default:
-			fieldError("Invalid template. Use 1-5 or a name: simple, counter, webLab, console, custom.")
-			continue
+		choice := strings.TrimSpace(askQ(fmt.Sprintf("Template (1-%d or name)", customChoice), "1"))
+		matched := false
+		for i, tmpl := range entity.NamedTemplates {
+			if choice == fmt.Sprintf("%d", i+1) || strings.EqualFold(choice, tmpl.Name) {
+				templateName = tmpl.Name
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			switch {
+			case choice == fmt.Sprintf("%d", consoleChoice) || strings.EqualFold(choice, "console"):
+				projType = entity.ProjectTypeConsole
+			case choice == fmt.Sprintf("%d", customChoice) || strings.EqualFold(choice, "custom"):
+				custom = true
+			default:
+				fieldError(fmt.Sprintf("Invalid template. Use 1-%d or a name: %s, console, custom.", customChoice, entity.NamedTemplateNames()))
+				continue
+			}
 		}
 		break
 	}
@@ -462,6 +476,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		tmpl, _ := entity.LookupNamedTemplate(templateName)
 		projType = tmpl.Type
 		uiFw = tmpl.Framework
+		language = tmpl.EffectiveLanguage()
 	}
 
 	if custom {
@@ -471,7 +486,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		fmt.Printf("  %s Standard Console\n", tint(logger.AnsiCyan, "[1]"))
 		fmt.Printf("    %s CLI scripts and automation\n\n", tint(logger.AnsiGray, "└─"))
 		fmt.Printf("  %s Native Android (UI/APK)\n", tint(logger.AnsiGreen, "[2]"))
-		fmt.Printf("    %s Native XML/Kotlin interface\n\n", tint(logger.AnsiGray, "└─"))
+		fmt.Printf("    %s Native XML interface, Kotlin or Java\n\n", tint(logger.AnsiGray, "└─"))
 		fmt.Printf("  %s Universal WebApp (HTML/JS)\n", tint(logger.AnsiPurple, "[3]"))
 		fmt.Printf("    %s Hybrid WebView\n\n", tint(logger.AnsiGray, "└─"))
 
@@ -553,6 +568,40 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 			uiFw = entity.UIFrameworkCompose
 		} else {
 			uiFw = entity.UIFrameworkXML
+		}
+	}
+
+	if templateName == "" {
+		// Stage: only the language question. Compose and the
+		// WebApp runtime are Kotlin, so there the choice is
+		// Kotlin alone or Kotlin plus Java (mixed).
+		clearStage()
+		stageTitle("LANGUAGE")
+		kotlinOnly := projType == entity.ProjectTypeWebApp || uiFw == entity.UIFrameworkCompose
+		fmt.Printf("  %s Kotlin\n", tint(logger.AnsiCyan, "[1]"))
+		if kotlinOnly {
+			fmt.Printf("  %s Mixed (Kotlin runtime + Java sources)\n\n", tint(logger.AnsiGreen, "[2]"))
+			choice := askQ("Language (1-2)", "1")
+			if strings.TrimSpace(choice) == "2" {
+				language = entity.LanguageMixed
+			} else {
+				language = entity.LanguageKotlin
+			}
+		} else {
+			fmt.Printf("  %s Java\n", tint(logger.AnsiGreen, "[2]"))
+			fmt.Printf("  %s Mixed (Kotlin + Java together)\n\n", tint(logger.AnsiPurple, "[3]"))
+			choice := askQ("Language (1-3)", "1")
+			switch strings.TrimSpace(choice) {
+			case "2":
+				language = entity.LanguageJava
+			case "3":
+				language = entity.LanguageMixed
+			default:
+				language = entity.LanguageKotlin
+			}
+		}
+		if err := closed(); err != nil {
+			return err
 		}
 	}
 
@@ -639,6 +688,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 		WebMode:       webMode,
 		AuthReturnURL: authReturnURL,
 		UIFramework:   uiFw,
+		Language:      language,
 		IconImage:     iconImage,
 		IconSource:    iconSource,
 	})
@@ -650,7 +700,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	// field on it, so a favicon fallback warning is never lost to
 	// the stage clears in between.
 	clearStage()
-	showSuccessBanner(name, templateName, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName, iconLabel)
+	showSuccessBanner(name, templateName, string(projType), string(output.Project.UIFramework), string(output.Project.Language), output.ProjectPath, output.Project.PackageName, iconLabel)
 
 	return nil
 }
@@ -734,7 +784,7 @@ func loadLocalIcon(path string) (image.Image, error) {
 
 func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCase, opts createOptions) error {
 	name, projTypeStr, version, company := opts.name, opts.projType, opts.version, opts.company
-	webURL, webModeStr, framework := opts.webURL, opts.webMode, opts.framework
+	webURL, webModeStr, framework, languageStr := opts.webURL, opts.webMode, opts.framework, opts.language
 	iconChoice, iconFile, authReturnURL := opts.icon, opts.iconFile, opts.authReturn
 
 	// A named template implies type/framework and supplies the
@@ -760,6 +810,10 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 			return fmt.Errorf("--template %s uses the %s framework; --framework %s conflicts (drop --framework or pick another template)", tmpl.Name, tmpl.Framework, framework)
 		}
 		framework = string(tmpl.Framework)
+		if opts.flagChanged("language") && languageStr != string(tmpl.EffectiveLanguage()) {
+			return fmt.Errorf("--template %s is a %s project; --language %s conflicts (drop --language or pick another template)", tmpl.Name, tmpl.EffectiveLanguage(), languageStr)
+		}
+		languageStr = string(tmpl.EffectiveLanguage())
 		if name == "" {
 			name = tmpl.DefaultName
 		}
@@ -824,6 +878,21 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		}
 	} else if framework == "compose" {
 		return fmt.Errorf("the compose framework is only available for ui_apk projects")
+	}
+
+	var language entity.Language
+	switch languageStr {
+	case "", "kotlin":
+		language = entity.LanguageKotlin
+	case "java":
+		language = entity.LanguageJava
+	case "mixed":
+		language = entity.LanguageMixed
+	default:
+		return fmt.Errorf("unsupported language %q: use kotlin, java or mixed", languageStr)
+	}
+	if language == entity.LanguageJava && (projType == entity.ProjectTypeWebApp || uiFw == entity.UIFrameworkCompose) {
+		language = entity.LanguageMixed
 	}
 
 	if projType == entity.ProjectTypeWebApp && webMode == entity.WebContentExternal && webURL == "" {
@@ -920,6 +989,7 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		WebMode:       webMode,
 		AuthReturnURL: authReturnURL,
 		UIFramework:   uiFw,
+		Language:      language,
 		IconImage:     iconImage,
 		IconSource:    iconSource,
 	})
@@ -927,6 +997,6 @@ func createProjectFromFlags(ctx context.Context, uc *usecase.CreateProjectUseCas
 		return err
 	}
 
-	showSuccessBanner(name, templateName, string(projType), string(output.Project.UIFramework), output.ProjectPath, output.Project.PackageName, iconLabel)
+	showSuccessBanner(name, templateName, string(projType), string(output.Project.UIFramework), string(output.Project.Language), output.ProjectPath, output.Project.PackageName, iconLabel)
 	return nil
 }

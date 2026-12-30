@@ -506,10 +506,11 @@ func findJavac() string {
 	return path
 }
 
-// compileRClasses compiles every R.java under genDir into objDir.
-// Returns false when there is nothing to compile or no javac is
-// available (the caller decides whether that is fatal).
-func compileRClasses(ctx context.Context, genDir, objDir, sdkPath string, run func(*exec.Cmd) ([]byte, error)) (bool, error) {
+// compileRClassesWith compiles every R.java under genDir into
+// objDir with an explicit javac, so the build uses the JDK it
+// resolved in preflight instead of whatever a bare PATH lookup
+// finds. Returns false when there is nothing to compile.
+func compileRClassesWith(ctx context.Context, javac, genDir, objDir, sdkPath string, run func(*exec.Cmd) ([]byte, error)) (bool, error) {
 	var sources []string
 	_ = filepath.Walk(genDir, func(path string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() && filepath.Base(path) == "R.java" {
@@ -520,7 +521,6 @@ func compileRClasses(ctx context.Context, genDir, objDir, sdkPath string, run fu
 	if len(sources) == 0 {
 		return false, nil
 	}
-	javac := findJavac()
 	logger.Debug(fmt.Sprintf("R classes: %d source(s) under %s, javac %q", len(sources), genDir, javac))
 	if javac == "" {
 		return false, nil

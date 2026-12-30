@@ -6,6 +6,7 @@ const (
 	BuildPhaseAAPT2Compile  BuildPhase = "aapt2_compile"
 	BuildPhaseAAPT2Link     BuildPhase = "aapt2_link"
 	BuildPhaseKotlinCompile BuildPhase = "kotlin_compile"
+	BuildPhaseJavaCompile   BuildPhase = "java_compile"
 	BuildPhaseD8            BuildPhase = "d8"
 	BuildPhaseR8            BuildPhase = "r8"
 	BuildPhasePackageDEX    BuildPhase = "package_dex"

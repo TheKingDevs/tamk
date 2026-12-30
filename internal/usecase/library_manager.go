@@ -178,7 +178,21 @@ type LibraryCatalogEntry struct {
 	Version     string `json:"version"`
 	Category    string `json:"category"`
 	Description string `json:"description"`
-	Installed   bool   `json:"installed"`
+	// Languages names the project languages the library is meant
+	// for: plain Java libraries work from Kotlin too; Kotlin and
+	// Compose libraries need a Kotlin (or mixed) project.
+	Languages []string `json:"languages"`
+	Installed bool     `json:"installed"`
+}
+
+// libraryLanguages classifies one catalog entry by language.
+func libraryLanguages(key string, lib *LibraryInfo) []string {
+	if lib.Category == sourceRootKotlin || lib.Category == "kotlinx" ||
+		strings.HasPrefix(key, "compose-") || key == "activity-compose" ||
+		strings.HasSuffix(key, "-ktx") {
+		return []string{sourceRootKotlin}
+	}
+	return []string{sourceRootJava, sourceRootKotlin}
 }
 
 // Catalog returns every library in the registry, sorted by
@@ -201,6 +215,7 @@ func (m *LibraryManager) Catalog() ([]LibraryCatalogEntry, error) {
 			Version:     lib.Version,
 			Category:    category,
 			Description: lib.Description,
+			Languages:   libraryLanguages(key, lib),
 			Installed:   m.isInstalled(lib.Artifact),
 		})
 	}
@@ -237,7 +252,7 @@ func (m *LibraryManager) ListLibraries() error {
 			status = paintLib(logger.AnsiGreen, "[installed]")
 		}
 		fmt.Printf("    %s %s %s\n", paintLib(logger.AnsiCyan, fmt.Sprintf("%-30s", entry.Key)), entry.Version, status)
-		fmt.Printf("      %s\n", entry.Description)
+		fmt.Printf("      %s (%s)\n", entry.Description, strings.Join(entry.Languages, ", "))
 	}
 	if len(catalog) > 0 {
 		fmt.Println()

@@ -6,6 +6,34 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Added
+
+- **Java is a first-class project language** (official and
+  experimental Gecko lines), with the new `javaLab` template
+  (JavaLab: XML task list in pure Java — persistence, persisted
+  system/light/dark theme, edge-to-edge insets, `TamkLog`, JUnit
+  test, no unused permissions). Projects record
+  `"language": "kotlin" | "java" | "mixed"` in `tamk.config`
+  (absent means Kotlin, so old projects are untouched) and the
+  build discovers real `.kt`/`.java` sources in both roots, so
+  mixed Kotlin+Java compiles in both directions (Kotlin first
+  with Java as symbols, then `javac` 17 against android.jar, the
+  Kotlin output, R and library jars; D8/R8 desugar for the
+  manifest minSdk). A pure-Java XML app needs no Kotlin compiler
+  and ships no kotlin-stdlib; generated `TamkLog`,
+  `TamkBuildProfile` and the release signature guard are Java in
+  a Java-only build. `--language` works on create by flag and
+  wizard (Compose/WebApp record `mixed`, their runtime is
+  Kotlin; Guardian stays a Kotlin module and says so in the
+  build log), and test/lint/preview/doctor/Gradle export-import/
+  MCP/library catalog all carry the language. Reference with
+  examples, limits and official links:
+  [documentation/JAVA.md](JAVA.md).
+- **Scan no longer flags a package name as DEX source
+  metadata**: a segment such as `javalab` contains `.java` but
+  is not a source file name; the check now requires a real
+  `Name.kt`/`Name.java` file name.
+
 ### Fixed
 
 - **16 KB page alignment is aligned and verified, never assumed**

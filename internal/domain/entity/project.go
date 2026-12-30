@@ -18,6 +18,26 @@ const (
 
 type UIFramework string
 
+// Language is the project's primary source language. Mixed means
+// Kotlin and Java sources compile together; the build always
+// discovers the actual sources, so adding a .java file to a Kotlin
+// project (or the reverse) works without editing the config, and
+// this field records intent for creation, doctor and listings.
+type Language string
+
+const (
+	LanguageKotlin Language = "kotlin"
+	LanguageJava   Language = "java"
+	LanguageMixed  Language = "mixed"
+)
+
+// UsesKotlin reports whether the language needs the Kotlin compiler.
+func (l Language) UsesKotlin() bool { return l != LanguageJava }
+
+// UsesJava reports whether the language needs javac for app sources
+// (generated sources are Java in every project).
+func (l Language) UsesJava() bool { return l == LanguageJava || l == LanguageMixed }
+
 const (
 	UIFrameworkXML     UIFramework = "xml"
 	UIFrameworkCompose UIFramework = "compose"
@@ -32,6 +52,7 @@ type Project struct {
 	// created by --type or before named templates existed; the
 	// build never depends on it.
 	Template       string
+	Language       Language
 	Version        string
 	VersionCode    int
 	Company        string
@@ -136,13 +157,31 @@ func (p *Project) NormalizeTypeFields() {
 	if p.VersionCode < 1 {
 		p.VersionCode = 1
 	}
+	switch p.Language {
+	case LanguageJava, LanguageMixed:
+	case LanguageKotlin, "":
+		p.Language = LanguageKotlin
+	default:
+		p.Language = LanguageKotlin
+	}
+	if p.Type == ProjectTypeWebApp {
+		// The WebApp runtime and activity are Kotlin today; Java
+		// sources added by hand still compile (mixed discovery),
+		// but the recorded primary language stays honest.
+		if p.Language == LanguageJava {
+			p.Language = LanguageMixed
+		}
+	}
+	if p.UIFramework == UIFrameworkCompose && p.Language == LanguageJava {
+		p.Language = LanguageMixed
+	}
 	// A recorded template only survives when it still matches the
 	// type (and framework) it implies, in canonical spelling: a
 	// hand-edited or stale config must not claim an origin the
 	// project does not have, and cleaning it never breaks a build.
 	if p.Template != "" {
 		tmpl, ok := LookupNamedTemplate(p.Template)
-		if !ok || tmpl.Type != p.Type || tmpl.Framework != p.UIFramework {
+		if !ok || tmpl.Type != p.Type || tmpl.Framework != p.UIFramework || (tmpl.Language != "" && tmpl.Language != p.Language) {
 			p.Template = ""
 		} else {
 			p.Template = tmpl.Name

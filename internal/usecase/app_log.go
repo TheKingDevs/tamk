@@ -104,6 +104,7 @@ object TamkLog {
         Pattern.compile("(?i)bearer\\s+[A-Za-z0-9._\\-]+")
 
     /** Idempotent. Call once, as early as the entry point allows. */
+    @JvmStatic
     fun init(context: Context) {
         if (initialized) return
         synchronized(fileLock) {
@@ -125,18 +126,22 @@ object TamkLog {
         i("app", "log capture ready (" + context.packageName + ")")
     }
 
+    @JvmStatic
     fun i(category: String, message: String) {
         log(Log.INFO, category, message)
     }
 
+    @JvmStatic
     fun w(category: String, message: String) {
         log(Log.WARN, category, message)
     }
 
+    @JvmStatic
     fun e(category: String, message: String) {
         log(Log.ERROR, category, message)
     }
 
+    @JvmStatic
     fun e(category: String, message: String, error: Throwable) {
         log(Log.ERROR, category, message + ": " + error)
         val stack = Log.getStackTraceString(error)
@@ -150,6 +155,7 @@ object TamkLog {
      * priority; source is the page URL or file, logged without its
      * query string.
      */
+    @JvmStatic
     fun console(level: Int, message: String?, source: String?, line: Int) {
         val text = StringBuilder()
         text.append(message ?: "")
