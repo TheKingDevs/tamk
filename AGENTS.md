@@ -243,11 +243,13 @@ tamk/
 > On the `test`/`beta` branches this surface is the experimental
 > Gecko mirror (`gecko/src/cli/`): same commands, flags and help,
 > every version surface marked `(experimental)`, and nothing here
-> is official or stable. The published v2.0.0-beta.4
+> is official or stable. The published v2.0.0-beta.5
 > prerelease carries the doctor/lock/lint/test/analyze/launch/
 > export/import/ci/ota/template/mcp/preview/scan commands,
 > the honest-preview-fidelity and channel-aware-update fixes
-> from the real-Termux validation, and was built with Gecko
+> from the real-Termux validation, Java as a first-class
+> project language with the `javaLab` template, and the hard
+> 16 KB page-alignment gate, and was built with Gecko
 > master `e4c53d66e` from a clean tree, unstripped.
 
 ### All Commands

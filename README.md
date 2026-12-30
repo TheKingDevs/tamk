@@ -1,6 +1,6 @@
 # T.A.M.K — Termux APK Manager Kit
 
-> ## Beta experimental v2.0.0-beta.4 (Gecko) — para testar
+> ## Beta experimental v2.0.0-beta.5 (Gecko) — para testar
 >
 > **Esta branch (`beta`) é a versão experimental do tamk migrada
 > para a linguagem Gecko, publicada como prerelease. Ela não é a
@@ -11,7 +11,7 @@
 > (ex.: `tamk-beta`).
 >
 > **Baixar pronto (recomendado):**
-> [prerelease v2.0.0-beta.4](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.4)
+> [prerelease v2.0.0-beta.5](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.5)
 > — binários `tamk-linux-amd64`, `tamk-linux-arm64`,
 > `tamk-android-arm64` (Termux), `tamk-darwin-arm64` e
 > `tamk-windows-amd64.exe`, autossuficientes (templates e catálogo
@@ -66,9 +66,18 @@
 > configuração do opencode provada no aparelho e o
 > `tamk update` respeita o canal — quem já está em beta atualiza
 > para beta mais nova, quem está no estável nunca é empurrado
-> para prerelease, sem downgrade nem reinstalação.
+> para prerelease, sem downgrade nem reinstalação. A beta.5
+> soma o Java como linguagem de projeto de primeira classe
+> (template `javaLab`, `--language kotlin|java|mixed`, projeto
+> só Java sem compilador Kotlin e sem kotlin-stdlib no APK;
+> referência em `documentation/JAVA.md`) e o gate duro de
+> alinhamento de 16 KB: build de distribuição mirando
+> Android 15+ com biblioteca nativa alinha e verifica as duas
+> metades da exigência da Play, e ferramenta antiga sem a
+> flag reprova nomeando o conserto em vez de aprovar em
+> silêncio.
 >
-> **O que funciona (provado):** 635 testes da suíte Gecko, jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas, inclusive decodificação de recursos do apktool com o `aapt2` nativo no Termux/arm64); no
+> **O que funciona (provado):** 643 testes da suíte Gecko, jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas, inclusive decodificação de recursos do apktool com o `aapt2` nativo no Termux/arm64); no
 > Termux de um aparelho Android real, varredura exaustiva de todos
 > os comandos e subcomandos, criação de projeto de cada família de
 > template e builds release assinados dos templates `simple`,
@@ -96,9 +105,10 @@
 > - **`tamk update`** respeita o canal e nunca oferece downgrade
 >   nem reinstalação; mas binário já publicado antes da correção
 >   (beta.2/beta.3) recusa alvo prerelease, então chegar na
->   beta.4 a partir deles é um último download manual — da
->   beta.4 em diante, beta para beta volta a ser `tamk update`.
->   A beta.4 foi buildada com a toolchain Gecko
+>   beta.5 a partir deles é um último download manual — da
+>   beta.4 em diante, beta para beta é `tamk update` (a
+>   beta.4 publicada atualiza para a beta.5 pelo próprio
+>   comando). A beta.5 foi buildada com a toolchain Gecko
 >   master `e4c53d66e` de árvore limpa, sem strip, para panic
 >   manter nomes de símbolo.
 >
