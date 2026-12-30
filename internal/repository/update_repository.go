@@ -96,6 +96,34 @@ func selectBestRelease(releases []githubRelease, current valueobject.Version) *g
 	return best
 }
 
+// newestPrerelease picks the newest non-draft prerelease
+// strictly newer than current, for the stable-channel
+// no-target answer. It is only ever named, never offered.
+func newestPrerelease(releases []githubRelease, current valueobject.Version) *githubRelease {
+	var best *githubRelease
+	var bestVersion valueobject.Version
+	for i := range releases {
+		release := &releases[i]
+		if release.Draft || release.TagName == "" {
+			continue
+		}
+		v, err := valueobject.ParseVersion(strings.TrimPrefix(release.TagName, "v"))
+		if err != nil {
+			continue
+		}
+		if !release.Prerelease && v.Prerelease == "" {
+			continue
+		}
+		if !v.GreaterThan(current) {
+			continue
+		}
+		if best == nil || v.GreaterThan(bestVersion) {
+			best, bestVersion = release, v
+		}
+	}
+	return best
+}
+
 func (r *UpdateRepository) CheckForUpdates(ctx context.Context, currentVersion string) (*entity.UpdateInfo, error) {
 	if info, err := r.loadCache(); err == nil && info != nil {
 		if info.CurrentVersion == currentVersion {
@@ -136,6 +164,24 @@ func (r *UpdateRepository) CheckForUpdates(ctx context.Context, currentVersion s
 
 	best := selectBestRelease(releases, current)
 	if best == nil {
+		// A stable-channel build (a git-describe development
+		// build included) with only a newer prerelease on
+		// offer gets the honest named answer, not a parse
+		// error and not a silent "no updates": the command
+		// says no stable update exists and that the
+		// experimental prerelease is a manual download. It
+		// is never cached and never installable.
+		if current.Prerelease == "" {
+			if pre := newestPrerelease(releases, current); pre != nil {
+				return &entity.UpdateInfo{
+					CurrentVersion: currentVersion,
+					LatestVersion:  strings.TrimPrefix(pre.TagName, "v"),
+					Level:          entity.UpdateLevelOptional,
+					ReleaseDate:    pre.PublishedAt,
+					PrereleaseOnly: true,
+				}, nil
+			}
+		}
 		return nil, nil
 	}
 

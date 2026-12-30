@@ -44,6 +44,13 @@ func (uc *UpdateUseCase) Check(ctx context.Context) (*entity.UpdateInfo, error) 
 	if err != nil {
 		return nil, fmt.Errorf("update check failed: %w", err)
 	}
+	if info != nil && info.PrereleaseOnly {
+		// The named no-target answer for a stable build:
+		// pass it through so the command can say it plainly.
+		// It is never installable (isInstallableUpdate and
+		// Install both refuse it).
+		return info, nil
+	}
 	if info != nil && !isInstallableUpdate(info) {
 		// Never offer a downgrade, the same version, or a
 		// prerelease to a stable build, whatever the source
@@ -61,6 +68,9 @@ func (uc *UpdateUseCase) Check(ctx context.Context) (*entity.UpdateInfo, error) 
 // stable release after it), while a stable build is never
 // pushed onto a prerelease.
 func isInstallableUpdate(info *entity.UpdateInfo) bool {
+	if info.PrereleaseOnly {
+		return false
+	}
 	latest, err := valueobject.ParseVersion(strings.TrimPrefix(info.LatestVersion, "v"))
 	if err != nil {
 		return false
@@ -87,7 +97,7 @@ func (uc *UpdateUseCase) ShouldAutoInstall(info *entity.UpdateInfo) bool {
 // for the most common release kind was the bug. Critical installs
 // without asking (ShouldAutoInstall).
 func (uc *UpdateUseCase) ShouldPrompt(info *entity.UpdateInfo) bool {
-	return info != nil && !uc.ShouldAutoInstall(info)
+	return info != nil && !info.PrereleaseOnly && !uc.ShouldAutoInstall(info)
 }
 
 func (uc *UpdateUseCase) PrintUpdateInfo(info *entity.UpdateInfo) {
@@ -135,6 +145,9 @@ func formatReleaseNotes(notes string) string {
 func (uc *UpdateUseCase) Install(ctx context.Context, info *entity.UpdateInfo) error {
 	if info == nil {
 		return fmt.Errorf("no update info provided")
+	}
+	if info.PrereleaseOnly {
+		return fmt.Errorf("release %s is an experimental prerelease; a stable build is never updated onto it — download it manually from https://github.com/TheKingDevs/tamk/releases if you want to test it", info.LatestVersion)
 	}
 	if info.DownloadURL == "" {
 		return fmt.Errorf("release %s publishes no binary for %s/%s; install manually from https://github.com/TheKingDevs/tamk/releases",

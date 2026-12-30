@@ -53,3 +53,45 @@ func TestSelectBestReleaseChannelMatrix(t *testing.T) {
 		t.Errorf("draft offered: %+v", best)
 	}
 }
+
+// git-describe development builds keep their base channel:
+// the stable one is never offered the beta, the beta one is
+// offered the next beta, and neither is offered its own tag.
+func TestSelectBestReleaseDescribeBuilds(t *testing.T) {
+	releases := []githubRelease{
+		{TagName: "v2.0.0-beta.5", Prerelease: true},
+		{TagName: "v1.0.0"},
+	}
+	for _, tc := range []struct{ current, want string }{
+		{"1.0.0-177-g06f745c", ""},      // stable dev: beta never offered, own tag is older
+		{"2.0.0-beta.5-3-gabcdef0", ""}, // beta dev past beta.5: nothing newer yet
+		{"2.0.0-beta.4-9-gabcdef0", "v2.0.0-beta.5"},
+	} {
+		current, err := valueobject.ParseVersion(tc.current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		best := selectBestRelease(releases, current)
+		got := ""
+		if best != nil {
+			got = best.TagName
+		}
+		if got != tc.want {
+			t.Errorf("current %s: best = %q, want %q", tc.current, got, tc.want)
+		}
+	}
+	// The stable-channel no-target answer names the newest
+	// prerelease, drafts excluded, only when it is newer.
+	current, _ := valueobject.ParseVersion("1.0.0-177-g06f745c")
+	if pre := newestPrerelease(releases, current); pre == nil || pre.TagName != "v2.0.0-beta.5" {
+		t.Errorf("newestPrerelease = %+v, want v2.0.0-beta.5", pre)
+	}
+	withDraft := append([]githubRelease{{TagName: "v2.1.0-beta.1", Prerelease: true, Draft: true}}, releases...)
+	if pre := newestPrerelease(withDraft, current); pre == nil || pre.TagName != "v2.0.0-beta.5" {
+		t.Errorf("newestPrerelease with draft = %+v, want v2.0.0-beta.5", pre)
+	}
+	ahead, _ := valueobject.ParseVersion("3.0.0")
+	if pre := newestPrerelease(releases, ahead); pre != nil {
+		t.Errorf("newestPrerelease ahead = %+v, want nil", pre)
+	}
+}
