@@ -77,14 +77,14 @@ func paint(style bannerStyle, region int, text string) string {
 func renderBanner(width int, captions []string, style bannerStyle) string {
 	full, compact, err := assets.Logo()
 	if err != nil {
-		return renderTextBanner(captions, style)
+		return renderTextBanner(width, captions, style)
 	}
 	variant := full
 	if width < full.Width {
 		variant = compact
 	}
 	if width < variant.Width {
-		return renderTextBanner(captions, style)
+		return renderTextBanner(width, captions, style)
 	}
 
 	// Captions align with the wordmark column, derived from the
@@ -103,9 +103,13 @@ func renderBanner(width int, captions []string, style bannerStyle) string {
 		}
 		break
 	}
+	pad := (width - variant.Width) / 2
+	if pad < 0 {
+		pad = 0
+	}
 	beside := true
 	for _, caption := range captions {
-		if captionCol+utf8.RuneCountInString(caption) > width {
+		if pad+captionCol+utf8.RuneCountInString(caption) > width {
 			beside = false
 		}
 	}
@@ -127,20 +131,18 @@ func renderBanner(width int, captions []string, style bannerStyle) string {
 			}
 			lines[row] += strings.Repeat(" ", pad) + paint(style, paintCaption, caption)
 		}
-	} else {
-		for _, caption := range captions {
-			lines = append(lines, paint(style, paintCaption, caption))
-		}
-	}
-
-	pad := (width - variant.Width) / 2
-	if pad < 0 {
-		pad = 0
 	}
 	indent := strings.Repeat(" ", pad)
 	for i := range lines {
 		if lines[i] != "" {
 			lines[i] = indent + lines[i]
+		}
+	}
+	if !beside {
+		for _, caption := range captions {
+			for _, wrapped := range wrapCaption(caption, width-pad) {
+				lines = append(lines, indent+paint(style, paintCaption, wrapped))
+			}
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -169,10 +171,12 @@ func colorizeArtLine(line string, robotWidth int, style bannerStyle) string {
 // renderTextBanner is the fallback for terminals too narrow for
 // even the compact art: a clean wordmark with the captions under
 // it, wrapping as ordinary text instead of breaking the drawing.
-func renderTextBanner(captions []string, style bannerStyle) string {
+func renderTextBanner(width int, captions []string, style bannerStyle) string {
 	lines := []string{paint(style, paintWordmark, "TAMK")}
 	for _, caption := range captions {
-		lines = append(lines, paint(style, paintCaption, caption))
+		for _, wrapped := range wrapCaption(caption, width) {
+			lines = append(lines, paint(style, paintCaption, wrapped))
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -195,7 +199,31 @@ func versionHeader(isTerminal bool, width int, style bannerStyle, version string
 		return ""
 	}
 	return renderBanner(width, []string{
-		"Termux APK Manager Kit",
+		"Toolkit for Android Management and Compilation",
 		"v" + version,
 	}, style) + "\n\n"
+}
+
+// wrapCaption breaks a caption on word boundaries so a long
+// subtitle never overflows a narrow terminal.
+func wrapCaption(caption string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	var lines []string
+	current := ""
+	for _, word := range strings.Fields(caption) {
+		if current == "" {
+			current = word
+		} else if utf8.RuneCountInString(current)+1+utf8.RuneCountInString(word) <= width {
+			current += " " + word
+		} else {
+			lines = append(lines, current)
+			current = word
+		}
+	}
+	if current != "" {
+		lines = append(lines, current)
+	}
+	return lines
 }

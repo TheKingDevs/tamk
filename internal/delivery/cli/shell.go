@@ -263,7 +263,7 @@ func (s *shellState) showHelp() error {
 	entries := []entry{
 		{"help [topic]", "This list, or a command's full help: 'help device-use'"},
 		{"create [--template <name>]", "Create a project (wizard with no flags)"},
-		{"templates", "List the named templates (simple, counter, javaLab, webLab)"},
+		{"templates", "List the named templates (simple, counter, taker, webLab)"},
 		{"build [-p <project>]", "Build APK/AAB (--target, --debug, --guardian, --parallel)"},
 		{"dev [-p <project>] [--no-ws]", "Development mode with live preview"},
 		{"run [file]", "Execute a Kotlin/Java file"},

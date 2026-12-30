@@ -123,7 +123,7 @@ resolution). Results report paths relative to the root.
 
 | Tool | Kind | What it does |
 | :--- | :--- | :--- |
-| `list_templates` | read | Named templates (`simple`, `counter`, `javaLab`, `webLab`) with default name, type, framework, language, plus the `languages` list |
+| `list_templates` | read | Named templates (`simple`, `counter`, `taker`, `webLab`) with default name, type, framework, language, plus the `languages` list |
 | `list_apps` | read | Tamk projects under the workspace (bounded scan, no symlink following) |
 | `create_app` | write | Create a project by template or type, with optional `language` (`kotlin`/`java`/`mixed`); refuses to overwrite |
 | `build_app` | write | Signed APK/AAB, hardened by default; returns paths, sizes, SHA-256, duration |

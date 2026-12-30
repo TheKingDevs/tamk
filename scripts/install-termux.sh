@@ -5,7 +5,7 @@
 # under bash when the invoking shell is not bash already.
 [ -z "${BASH_VERSION:-}" ] && exec bash "$0" "$@"
 # =============================================================================
-# T.A.M.K - Termux APK Manager Kit • Installer
+# T.A.M.K - Toolkit for Android Management and Compilation • Installer
 # Supports: Termux (Android)
 #
 # Installs the single self-contained binary into $PREFIX/bin, the one
@@ -239,7 +239,7 @@ check_go() {
 
 main() {
 
-    tamk_installer_banner "Termux APK Manager Kit" "Installer · Termux (Android)"
+    tamk_installer_banner "Toolkit for Android Management and Compilation" "Installer · Termux (Android)"
 
     check_termux
     check_go "$(repo_root)"

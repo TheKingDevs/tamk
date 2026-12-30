@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 )
 
-var wizardCaptions = []string{"Termux APK Manager Kit", "Terminal Wizard · v9.9.9"}
+var wizardCaptions = []string{"Toolkit for Android Management and Compilation", "Terminal Wizard · v9.9.9"}
 
 func maxLineWidth(s string) int {
 	max := 0
@@ -30,16 +30,17 @@ func TestRenderBannerFullWithColor(t *testing.T) {
 	if !strings.Contains(plain, "Terminal Wizard · v9.9.9") {
 		t.Errorf("banner missing version caption:\n%s", plain)
 	}
-	if got := len(strings.Split(plain, "\n")); got != 10 {
-		t.Errorf("full banner = %d lines, want 10", got)
+	if got := len(strings.Split(plain, "\n")); got != 11 {
+		t.Errorf("full banner = %d lines, want 11", got)
 	}
 	if w := maxLineWidth(out); w > 80 {
 		t.Errorf("full banner width %d exceeds terminal 80", w)
 	}
-	// Captions sit beside the robot, on the caption rows.
+	// The long expansion no longer fits beside the robot at 80
+	// columns, so captions move below the art, whole.
 	lines := strings.Split(plain, "\n")
-	if !strings.Contains(lines[8], "Termux APK Manager Kit") {
-		t.Errorf("line 8 = %q, want subtitle beside head", lines[8])
+	if !strings.Contains(lines[9], "Toolkit for Android Management and Compilation") {
+		t.Errorf("line 9 = %q, want subtitle below art", lines[9])
 	}
 }
 
@@ -61,7 +62,7 @@ func TestRenderBannerColorKeepsLayout(t *testing.T) {
 }
 
 func TestRenderBannerNarrowTerminals(t *testing.T) {
-	// 50 columns: compact art with captions beside the robot.
+	// 50 columns: compact art, captions below it whole.
 	compact := renderBanner(50, wizardCaptions, styleNone)
 	if w := maxLineWidth(compact); w > 50 {
 		t.Errorf("compact banner width %d exceeds terminal 50", w)
@@ -69,14 +70,14 @@ func TestRenderBannerNarrowTerminals(t *testing.T) {
 	if !strings.Contains(compact, "█") || !strings.Contains(compact, "v9.9.9") {
 		t.Errorf("compact banner missing art or version:\n%s", compact)
 	}
-	if lines := strings.Split(compact, "\n"); len(lines) != 9 ||
-		!strings.Contains(lines[7], "Termux APK Manager Kit") {
-		t.Errorf("compact banner captions not beside robot:\n%s", compact)
+	if lines := strings.Split(compact, "\n"); len(lines) != 11 ||
+		!strings.Contains(lines[8], "Toolkit for Android") {
+		t.Errorf("compact banner captions not below art:\n%s", compact)
 	}
 	// 38 columns: compact art and captions still fit whole.
 	below := renderBanner(38, wizardCaptions, styleNone)
-	if lines := strings.Split(below, "\n"); len(lines) != 9 {
-		t.Errorf("38-col banner = %d lines, want 9", len(lines))
+	if lines := strings.Split(below, "\n"); len(lines) != 11 {
+		t.Errorf("38-col banner = %d lines, want 11", len(lines))
 	}
 	if w := maxLineWidth(below); w > 38 {
 		t.Errorf("38-col banner width %d exceeds terminal", w)

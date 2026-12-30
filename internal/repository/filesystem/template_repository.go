@@ -137,8 +137,8 @@ func (r *TemplateRepository) GetNamedTemplateMappings(ctx context.Context, templ
 	switch tmpl.Name {
 	case "simple":
 		return r.getNotifyMappings(), nil
-	case "javaLab":
-		return r.getJavaLabMappings(), nil
+	case "taker":
+		return r.getTakerMappings(), nil
 	case "counter":
 		return r.getUIAPKMappings(true), nil
 	case "webLab":
@@ -185,26 +185,30 @@ func (r *TemplateRepository) getNotifyMappings() []entity.TemplateMapping {
 	}, iconMappings("xml")...)
 }
 
-// getJavaLabMappings is the javaLab template: a Java task list
-// (activity, adapter, model, store, JVM test) over the same
-// professional light/dark theme the notification lab uses.
-func (r *TemplateRepository) getJavaLabMappings() []entity.TemplateMapping {
+// getTakerMappings is the taker template: the Taker task inbox
+// in Java (activity, adapter, model, store, JVM test) with its
+// own true-black dark theme, orange accent and clipboard/clock
+// launcher icon.
+func (r *TemplateRepository) getTakerMappings() []entity.TemplateMapping {
 	return append([]entity.TemplateMapping{
 		{Dest: manifestDest, Template: "xml/AndroidManifestJava.xml.tmpl"},
-		{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_java.xml.tmpl"},
+		{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_taker.xml.tmpl"},
 		{Dest: "res/layout/item_task.xml", Template: "xml/item_task.xml.tmpl"},
-		{Dest: "res/values/strings.xml", Template: "xml/strings_java.xml.tmpl"},
-		{Dest: "res/values/styles.xml", Template: "xml/styles_notify.xml.tmpl"},
-		{Dest: "res/values/colors.xml", Template: "xml/colors_notify.xml.tmpl"},
-		{Dest: "res/values-night/colors.xml", Template: "xml/colors_notify_night.xml.tmpl"},
+		{Dest: "res/layout/dialog_add_task.xml", Template: "xml/dialog_add_task.xml.tmpl"},
+		{Dest: "res/values/strings.xml", Template: "xml/strings_taker.xml.tmpl"},
+		{Dest: "res/values/styles.xml", Template: "xml/styles_taker.xml.tmpl"},
+		{Dest: "res/values/colors.xml", Template: "xml/colors_taker.xml.tmpl"},
+		{Dest: "res/values-night/colors.xml", Template: "xml/colors_taker_night.xml.tmpl"},
 		{Dest: "res/values/attrs.xml", Template: "xml/attrs_notify.xml.tmpl"},
-		{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_xml_background.xml.tmpl"},
-		{Dest: "res/drawable/card_surface.xml", Template: "xml/card_surface_notify.xml.tmpl"},
-		{Dest: "res/drawable/button_primary.xml", Template: "xml/button_primary_notify.xml.tmpl"},
-		{Dest: "res/drawable/button_secondary.xml", Template: "xml/button_secondary_notify.xml.tmpl"},
-		{Dest: "res/drawable/input_surface.xml", Template: "xml/input_surface_notify.xml.tmpl"},
-		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: iconAdaptiveTemplate},
-		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: iconAdaptiveTemplate},
+		{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_taker_background.xml.tmpl"},
+		{Dest: "res/drawable/ic_taker_mark.xml", Template: "xml/ic_taker_mark.xml.tmpl"},
+		{Dest: "res/drawable/pill_surface.xml", Template: "xml/pill_surface.xml.tmpl"},
+		{Dest: "res/drawable/undo_surface.xml", Template: "xml/undo_surface.xml.tmpl"},
+		{Dest: "res/drawable/segment_selected.xml", Template: "xml/segment_selected.xml.tmpl"},
+		{Dest: "res/drawable/segment_idle.xml", Template: "xml/segment_idle.xml.tmpl"},
+		{Dest: "res/drawable/icon_circle.xml", Template: "xml/icon_circle.xml.tmpl"},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_taker_adaptive.xml.tmpl"},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_taker_adaptive.xml.tmpl"},
 		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
 		{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
 		{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
@@ -214,7 +218,7 @@ func (r *TemplateRepository) getJavaLabMappings() []entity.TemplateMapping {
 		{Dest: "src/main/java/TaskAdapter.java", Template: "java/TaskAdapter.java.tmpl"},
 		{Dest: "src/test/java/TaskStoreTest.java", Template: "java/TaskStoreTest.java.tmpl"},
 		{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
-	}, iconMappings("xml")...)
+	}, iconMappings("taker")...)
 }
 
 func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateMapping {

@@ -88,7 +88,7 @@ func (s *Server) catalog() []toolDef {
 	return []toolDef{
 		{
 			Name: "list_templates", Title: "List project templates",
-			Description: "List the named templates create_app accepts (simple, counter, javaLab, webLab), with the default app name, project type, framework and language each implies. Plain starters by type (ui_apk, webapp, console) and language (kotlin, java, mixed) are also available in create_app.",
+			Description: "List the named templates create_app accepts (simple, counter, taker, webLab), with the default app name, project type, framework and language each implies. Plain starters by type (ui_apk, webapp, console) and language (kotlin, java, mixed) are also available in create_app.",
 			inputSchema: objectSchema(map[string]interface{}{}),
 			annotations: readOnly(),
 			timeout:     toolTimeout("read"),
@@ -107,13 +107,13 @@ func (s *Server) catalog() []toolDef {
 		},
 		{
 			Name: "create_app", Title: "Create an app project",
-			Description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, javaLab, webLab) or a type (ui_apk, webapp, console) with an optional language (kotlin, java, mixed; default kotlin). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
+			Description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, taker, webLab) or a type (ui_apk, webapp, console) with an optional language (kotlin, java, mixed; default kotlin). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
 			inputSchema: objectSchema(map[string]interface{}{
 				keyName:           stringProp("App/project name; also the folder name. Defaults to the template's app name when a template is given."),
-				"template":        enumProp("Named template; implies type, framework and language.", "simple", "counter", "javaLab", "webLab"),
+				"template":        enumProp("Named template; implies type, framework and language. javaLab is a deprecated alias of taker.", "simple", "counter", "taker", "javaLab", "webLab"),
 				keyType:           enumProp("Project type when no template is given.", "ui_apk", "webapp", "console"),
 				"framework":       enumProp("UI framework for ui_apk (default xml; counter implies compose).", "xml", "compose"),
-				"language":        enumProp("Primary source language (default kotlin; javaLab implies java). Compose and WebApp runtimes are Kotlin, so java there is recorded as mixed.", "kotlin", "java", "mixed"),
+				"language":        enumProp("Primary source language (default kotlin; taker implies java). Compose and WebApp runtimes are Kotlin, so java there is recorded as mixed.", "kotlin", "java", "mixed"),
 				"version":         stringProp("Version, SEMVER (default 1.0.0)."),
 				"company":         stringProp("Company responsible; the package becomes com.<company>.<name> (default Developer)."),
 				"directory":       stringProp("Parent folder inside the workspace (default: the workspace root)."),
@@ -393,7 +393,7 @@ func toolCreateApp(s *Server, ctx context.Context, args map[string]interface{}) 
 	template := argString(args, "template")
 	projType := argString(args, keyType)
 	if template == "" && projType == "" {
-		return nil, "", fmt.Errorf("create_app needs a template (simple, counter, javaLab, webLab) or a type (ui_apk, webapp, console); call list_templates first")
+		return nil, "", fmt.Errorf("create_app needs a template (simple, counter, taker, webLab) or a type (ui_apk, webapp, console); call list_templates first")
 	}
 	parent, err := s.workspace.resolve(argString(args, "directory"))
 	if err != nil {
