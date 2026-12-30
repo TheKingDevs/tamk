@@ -156,7 +156,7 @@ func collectSourceFiles(projectPath: string): []string {
         return null
       })
   }
-  var watchFiles = []string{"AndroidManifest.xml", "tamk.config"}
+  var watchFiles = []string{manifestDest, "tamk.config"}
   for (name of watchFiles) {
     var path = buildFilepath.Join(projectPath, name)
     var _, statErr = buildOs.Stat(path)

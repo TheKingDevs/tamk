@@ -8,6 +8,8 @@ export const BuildPhaseAAPT2Link: BuildPhase = "aapt2_link"
 
 export const BuildPhaseKotlinCompile: BuildPhase = "kotlin_compile"
 
+export const BuildPhaseJavaCompile: BuildPhase = "java_compile"
+
 export const BuildPhaseD8: BuildPhase = "d8"
 
 export const BuildPhaseR8: BuildPhase = "r8"

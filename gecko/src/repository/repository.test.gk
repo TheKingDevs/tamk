@@ -100,6 +100,10 @@ class MemoryTemplateRepository extends TemplateRepository {
     return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: projectType, Internal: isInternal}}, null
   }
 
+  GetMappingsForLanguage(ctx: testContext.Context, projectType: string, isInternal: bool, language: testEntity.Language): ([]testEntity.TemplateMapping, error) {
+    return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: `${language}`, Internal: isInternal}}, null
+  }
+
   GetNamedTemplateMappings(ctx: testContext.Context, template: string, isInternal: bool): ([]testEntity.TemplateMapping, error) {
     return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: template, Internal: isInternal}}, null
   }
@@ -187,6 +191,9 @@ func TestTemplateRepositoryContract() {
           expect(mapErr).toBeNull()
           expect(len(mappings)).toBe(1)
           expect(mappings[0].Internal).toBe(true)
+          var byLanguage, languageErr = repo.GetMappingsForLanguage(ctx, "ui_apk", false, testEntity.LanguageJava)
+          expect(languageErr).toBeNull()
+          expect(byLanguage[0].Template).toBe("java")
           var named, namedErr = repo.GetNamedTemplateMappings(ctx, "webLab", false)
           expect(namedErr).toBeNull()
           expect(named[0].Template).toBe("webLab")

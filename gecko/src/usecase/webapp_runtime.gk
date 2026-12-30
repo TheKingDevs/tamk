@@ -187,6 +187,7 @@ func configFingerprint(project: *webappRuntimeEntity.Project): string {
     project.AuthReturnURL,
     project.IconSource,
     string(project.UIFramework),
+    string(project.Language),
     webappRuntimeStrconv.Itoa(project.MinSDK),
     webappRuntimeStrconv.Itoa(project.TargetSDK),
     webappRuntimeStrconv.Itoa(project.VersionCode),

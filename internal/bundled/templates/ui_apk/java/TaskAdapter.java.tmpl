@@ -1,0 +1,63 @@
+package {{PACKAGE}};
+
+import android.content.Context;
+import android.graphics.Paint;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.CheckBox;
+import android.widget.TextView;
+
+import java.util.List;
+
+/** Renders tasks with a checkbox; toggling reports back to the activity. */
+public final class TaskAdapter extends BaseAdapter {
+    public interface OnTaskToggled {
+        void onToggled(Task task, boolean done);
+    }
+
+    private final LayoutInflater inflater;
+    private final List<Task> tasks;
+    private final OnTaskToggled listener;
+
+    public TaskAdapter(Context context, List<Task> tasks, OnTaskToggled listener) {
+        this.inflater = LayoutInflater.from(context);
+        this.tasks = tasks;
+        this.listener = listener;
+    }
+
+    @Override
+    public int getCount() {
+        return tasks.size();
+    }
+
+    @Override
+    public Task getItem(int position) {
+        return tasks.get(position);
+    }
+
+    @Override
+    public long getItemId(int position) {
+        return tasks.get(position).id();
+    }
+
+    @Override
+    public View getView(int position, View convertView, ViewGroup parent) {
+        View row = convertView;
+        if (row == null) {
+            row = inflater.inflate(R.layout.item_task, parent, false);
+        }
+        Task task = getItem(position);
+        CheckBox check = row.findViewById(R.id.task_done);
+        TextView title = row.findViewById(R.id.task_title);
+        title.setText(task.title());
+        title.setPaintFlags(task.done()
+                ? title.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG
+                : title.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
+        check.setOnCheckedChangeListener(null);
+        check.setChecked(task.done());
+        check.setOnCheckedChangeListener((button, checked) -> listener.onToggled(task, checked));
+        return row;
+    }
+}

@@ -717,7 +717,7 @@ func TestProjectTestsWithoutTestSources() {
   defer t.finish()
   var dir = writeExtProject(t, extUIConfig)
   var result, err = RunProjectTests(qualityTestContext.Background(), &qualityTestConfig.Config{}, null, dir)
-  if (err == null || !qualityTestStrings.Contains(err.Error(), "no tests found in src/test/kotlin")) {
+  if (err == null || !qualityTestStrings.Contains(err.Error(), "no tests found in src/test/kotlin or src/test/java")) {
     t.Fatalf("error = %v, want clear no-tests error", err)
   }
   if (!qualityTestStrings.Contains(err.Error(), "src/test/kotlin/com/acme/myapp/AppTest.kt")) {

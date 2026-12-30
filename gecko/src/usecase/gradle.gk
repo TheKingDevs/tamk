@@ -44,6 +44,14 @@ func ExportGradle(projectPath: string, outDir: string, force: bool): (string, er
     }
   }
   var compose = project.UIFramework == gradleEntity.UIFrameworkCompose
+  var sources = discoverProjectSources(projectPath,
+    gradleFilepath.Join(projectPath, "src", "main", "kotlin"))
+  var usesKotlin = sources.usesKotlin() || compose ||
+  project.Type == gradleEntity.ProjectTypeWebApp
+  var hasTests = len(collectSourcesByExt(gradleFilepath.Join(projectPath, "src", "test", "java"), ".java"))+
+  len(collectSourcesByExt(gradleFilepath.Join(projectPath, "src", "test", "kotlin"), ".kt"))+
+  len(collectSourcesByExt(gradleFilepath.Join(projectPath, "src", "test", "java"), ".kt"))+
+  len(collectSourcesByExt(gradleFilepath.Join(projectPath, "src", "test", "kotlin"), ".java")) > 0
   var dependencies = project.Dependencies
   if (len(dependencies) == 0) {
     if (compose) {
@@ -96,8 +104,11 @@ include(":app")
   }
   var plugins = `plugins {
     id("com.android.application") version "` + agpVersion + `" apply false
-    id("org.jetbrains.kotlin.android") version "` + kotlinGradleVer + `" apply false
 `
+  if (usesKotlin) {
+    plugins += `    id("org.jetbrains.kotlin.android") version "` + kotlinGradleVer + `" apply false
+`
+  }
   if (compose) {
     plugins += `    id("org.jetbrains.kotlin.plugin.compose") version "` + kotlinGradleVer + `" apply false
 `
@@ -110,7 +121,11 @@ include(":app")
     }
   }
   {
-    var err = write("gradle.properties", "org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\nkotlin.code.style=official\n")
+    var gradleProperties = "org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\n"
+    if (usesKotlin) {
+      gradleProperties += "kotlin.code.style=official\n"
+    }
+    var err = write("gradle.properties", gradleProperties)
     if (err != null) {
       return "", err
     }
@@ -148,7 +163,7 @@ zipStorePath=wrapper/dists
     }
   }
   {
-    var err = write("app/build.gradle.kts", gradleAppBuild(project, compose, dependencies))
+    var err = write("app/build.gradle.kts", gradleAppBuildFor(project, compose, usesKotlin, hasTests, dependencies))
     if (err != null) {
       return "", err
     }
@@ -206,8 +221,18 @@ keyPassword=
     }
   }
   var packageDir = gradleFilepath.FromSlash(gradleStrings.ReplaceAll(project.PackageName, ".", "/"))
-  {
-    var err = copyTree(gradleFilepath.Join(projectPath, "src", "main", "kotlin"), gradleFilepath.Join(outDir, "app", "src", "main", "java"))
+  // Both language roots land in the Gradle java root, the
+  // standard layout Android Studio expects for Kotlin and Java.
+  for (var root of []string{sourceRootKotlin, sourceRootJava}) {
+    var err = copyTree(gradleFilepath.Join(projectPath, "src", "main", root),
+      gradleFilepath.Join(outDir, "app", "src", "main", "java"))
+    if (err != null) {
+      return "", err
+    }
+  }
+  for (var root of []string{sourceRootKotlin, sourceRootJava}) {
+    var err = copyTree(gradleFilepath.Join(projectPath, "src", "test", root),
+      gradleFilepath.Join(outDir, "app", "src", "test", "java"))
     if (err != null) {
       return "", err
     }
@@ -222,22 +247,40 @@ keyPassword=
       return "", err
     }
   }
-  {
-    var err = gradleOs.WriteFile(gradleFilepath.Join(generatedDir, "TamkLog.kt"), []byte(appLogSource(project.PackageName)), 0o644)
+  if (usesKotlin) {
+    var err = gradleOs.WriteFile(gradleFilepath.Join(generatedDir, "TamkLog.kt"),
+      []byte(appLogSource(project.PackageName)), 0o644)
     if (err != null) {
       return "", err
     }
-  }
-  var profileSource = "package " + project.PackageName + "\n\nobject TamkBuildProfile {\n" +
-  "    const val NAME: String = \"production\"\n" +
-  "    const val API_URL: String = " + kotlinStringLiteral(profile.APIURL) + "\n" +
-  "    const val APPLICATION_ID: String = " + kotlinStringLiteral(project.PackageName) + "\n" +
-  "    const val VERSION_NAME: String = " + kotlinStringLiteral(project.Version) + "\n" +
-  "    const val DEBUG: Boolean = false\n}\n"
-  {
-    var err = gradleOs.WriteFile(gradleFilepath.Join(generatedDir, "TamkBuildProfile.kt"), []byte(profileSource), 0o644)
+    var profileSource = "package " + project.PackageName + "\n\nobject TamkBuildProfile {\n" +
+    "    const val NAME: String = \"production\"\n" +
+    "    const val API_URL: String = " + kotlinStringLiteral(profile.APIURL) + "\n" +
+    "    const val APPLICATION_ID: String = " + kotlinStringLiteral(project.PackageName) + "\n" +
+    "    const val VERSION_NAME: String = " + kotlinStringLiteral(project.Version) + "\n" +
+    "    const val DEBUG: Boolean = false\n}\n"
+    var profileErr = gradleOs.WriteFile(gradleFilepath.Join(generatedDir, "TamkBuildProfile.kt"), []byte(profileSource), 0o644)
+    if (profileErr != null) {
+      return "", profileErr
+    }
+  } else {
+    var err = gradleOs.WriteFile(gradleFilepath.Join(generatedDir, "TamkLog.java"),
+      []byte(gradleStrings.ReplaceAll(appLogJava, "__PACKAGE__", project.PackageName)), 0o644)
     if (err != null) {
       return "", err
+    }
+    var profileSource = "package " + project.PackageName + ";\n\n" +
+    "/** Build profile constants generated by tamk. */\n" +
+    "public final class TamkBuildProfile {\n" +
+    "    public static final String NAME = \"production\";\n" +
+    "    public static final String API_URL = " + javaStringLiteral(profile.APIURL) + ";\n" +
+    "    public static final String APPLICATION_ID = " + javaStringLiteral(project.PackageName) + ";\n" +
+    "    public static final String VERSION_NAME = " + javaStringLiteral(project.Version) + ";\n" +
+    "    public static final boolean DEBUG = false;\n\n" +
+    "    private TamkBuildProfile() {\n    }\n}\n"
+    var profileErr = gradleOs.WriteFile(gradleFilepath.Join(generatedDir, "TamkBuildProfile.java"), []byte(profileSource), 0o644)
+    if (profileErr != null) {
+      return "", profileErr
     }
   }
   if (project.Type == gradleEntity.ProjectTypeWebApp) {
@@ -254,9 +297,12 @@ keyPassword=
   return outDir, null
 }
 
-func gradleAppBuild(project: *gradleEntity.Project, compose: bool, dependencies: []string): string {
+func gradleAppBuildFor(project: *gradleEntity.Project, compose: bool, usesKotlin: bool, hasTests: bool, dependencies: []string): string {
   var b: gradleStrings.Builder
-  b.WriteString("plugins {\n    id(\"com.android.application\")\n    id(\"org.jetbrains.kotlin.android\")\n")
+  b.WriteString("plugins {\n    id(\"com.android.application\")\n")
+  if (usesKotlin) {
+    b.WriteString("    id(\"org.jetbrains.kotlin.android\")\n")
+  }
   if (compose) {
     b.WriteString("    id(\"org.jetbrains.kotlin.plugin.compose\")\n")
   }
@@ -287,7 +333,9 @@ func gradleAppBuild(project: *gradleEntity.Project, compose: bool, dependencies:
   b.WriteString("            proguardFiles(getDefaultProguardFile(\"proguard-android-optimize.txt\"), \"proguard-rules.pro\")\n")
   b.WriteString("            if (keystorePropertiesFile.exists()) {\n                signingConfig = signingConfigs.getByName(\"release\")\n            }\n        }\n    }\n")
   b.WriteString("    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n")
-  b.WriteString("    kotlinOptions {\n        jvmTarget = \"17\"\n    }\n")
+  if (usesKotlin) {
+    b.WriteString("    kotlinOptions {\n        jvmTarget = \"17\"\n    }\n")
+  }
   if (compose) {
     b.WriteString("    buildFeatures {\n        compose = true\n    }\n")
   }
@@ -297,7 +345,14 @@ func gradleAppBuild(project: *gradleEntity.Project, compose: bool, dependencies:
   for (var dependency of sorted) {
     b.WriteString("    implementation(\"" + dependency + "\")\n")
   }
+  if (hasTests) {
+    b.WriteString("    testImplementation(\"org.junit.jupiter:junit-jupiter:5.11.4\")\n")
+    b.WriteString("    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n")
+  }
   b.WriteString("}\n")
+  if (hasTests) {
+    b.WriteString("\ntasks.withType<Test> {\n    useJUnitPlatform()\n}\n")
+  }
   return b.String()
 }
 
@@ -374,6 +429,60 @@ func copyTree(src: string, dst: string): error {
     })
 }
 
+/**
+ * copySourcesByLanguage copies one Gradle source root into a tamk
+ * source base (src/main or src/test), routing .java files to java/
+ * and .kt files to kotlin/, preserving the package path. Generated
+ * tamk classes are skipped (the build regenerates them).
+ */
+func copySourcesByLanguage(src: string, dstBase: string): error {
+  var info, err = gradleOs.Stat(src)
+  if (err != null) {
+    if (gradleOs.IsNotExist(err)) {
+      return null
+    }
+    return err
+  }
+  if (!info.IsDir()) {
+    return null
+  }
+  return gradleFilepath.Walk(src, func(path: string, info: gradleOs.FileInfo, err: error): error {
+      if (err != null) {
+        return err
+      }
+      var rel, errNext = gradleFilepath.Rel(src, path)
+      err = errNext
+      if (err != null) {
+        return err
+      }
+      if (info.Mode()&gradleOs.ModeSymlink != 0) {
+        return error(`refusing to copy symlink ${path}`)
+      }
+      if (info.IsDir()) {
+        return null
+      }
+      switch (gradleFilepath.Base(path)) {
+        case "TamkLog.kt", "TamkLog.java", "TamkBuildProfile.kt", "TamkBuildProfile.java", "TamkWebRuntime.kt": {
+          return null
+        }
+      }
+      var root = sourceRootJava
+      if (gradleStrings.HasSuffix(path, ".kt")) {
+        root = sourceRootKotlin
+      }
+      var target = gradleFilepath.Join(dstBase, root, rel)
+      var data, readErr = gradleOs.ReadFile(path) // #nosec G304,G122 -- copying the imported project's own sources; symlinks refused above
+      if (readErr != null) {
+        return readErr
+      }
+      var mkdirErr = gradleOs.MkdirAll(gradleFilepath.Dir(target), 0o755)
+      if (mkdirErr != null) {
+        return mkdirErr
+      }
+      return gradleOs.WriteFile(target, data, 0o644)
+    })
+}
+
 // ImportReport lists what an import would do or refuse.
 interface ImportReport {
   Project: *gradleEntity.Project
@@ -432,6 +541,26 @@ func AnalyzeGradleImport(dir: string): (ImportReport, error) {
   } else {
     project.Type = gradleEntity.ProjectTypeUIAPK
     project.UIFramework = gradleEntity.UIFrameworkXML
+  }
+  // Language from the actual sources under java/ and kotlin/.
+  var kotlinCount = 0
+  var javaCount = 0
+  for (var root of []string{sourceRootJava, sourceRootKotlin}) {
+    var base = gradleFilepath.Join(dir, "app", "src", "main", root)
+    kotlinCount += len(collectSourcesByExt(base, ".kt"))
+    javaCount += len(collectSourcesByExt(base, ".java"))
+  }
+  if (kotlinCount > 0 && javaCount > 0) {
+    project.Language = gradleEntity.LanguageMixed
+  } else if (javaCount > 0) {
+    project.Language = gradleEntity.LanguageJava
+  } else {
+    project.Language = gradleEntity.LanguageKotlin
+  }
+  if (project.Type == gradleEntity.ProjectTypeWebApp || project.UIFramework == gradleEntity.UIFrameworkCompose) {
+    if (project.Language == gradleEntity.LanguageJava) {
+      project.Language = gradleEntity.LanguageMixed
+    }
   }
   for (var match of gradleRegexp.MustCompile(`implementation\("([^"]+)"\)`).FindAllStringSubmatch(appBuild, -1)) {
     project.Dependencies = append(project.Dependencies, match[1])
@@ -609,13 +738,22 @@ func ImportGradle(dir: string, outDir: string, name: string): (string, error) {
       return "", err
     }
   }
-  // Kotlin sources may live under java/ or kotlin/ in Gradle.
-  for (var sourceRoot of []string{"java", "kotlin"}) {
-    {
-      var err = copyTree(gradleFilepath.Join(dir, "app", "src", "main", sourceRoot), gradleFilepath.Join(outDir, "src", "main", "kotlin"))
-      if (err != null) {
-        return "", err
-      }
+  // Sources may live under java/ or kotlin/ in Gradle; they land
+  // in the tamk root matching their language. Generated tamk
+  // sources from an export are skipped: the build regenerates
+  // them, and a copied copy would duplicate the class.
+  for (var sourceRoot of []string{sourceRootJava, sourceRootKotlin}) {
+    var err = copySourcesByLanguage(
+      gradleFilepath.Join(dir, "app", "src", "main", sourceRoot),
+      gradleFilepath.Join(outDir, "src", "main"))
+    if (err != null) {
+      return "", err
+    }
+    var testErr = copySourcesByLanguage(
+      gradleFilepath.Join(dir, "app", "src", "test", sourceRoot),
+      gradleFilepath.Join(outDir, "src", "test"))
+    if (testErr != null) {
+      return "", testErr
     }
   }
   // The imported project gets a fresh signing key under secret/;

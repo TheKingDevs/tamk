@@ -135,6 +135,7 @@ interface AppSummary {
   Template: string `json:"template,omitempty"`
   Type: string `json:"type"`
   Framework: string `json:"framework,omitempty"`
+  Language: string `json:"language,omitempty"`
   Version: string `json:"version"`
   PackageName: string `json:"packageName,omitempty"`
 }
@@ -162,6 +163,7 @@ func (w: *Workspace) listApps(ctx: wsContext.Context, maxDepth: int, limit: int)
           Path: w.relative(dir), Name: project.Name,
           Template: project.Template, Type: string(project.Type),
           Framework: string(project.UIFramework),
+          Language: string(project.Language),
           Version: project.Version, PackageName: project.PackageName,
         })
       return

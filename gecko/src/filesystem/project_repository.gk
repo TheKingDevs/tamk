@@ -27,6 +27,7 @@ export class ProjectRepository extends ProjectContract {
     var cfg = ProjectConfig{
       Type: project.Type,
       Template: project.Template,
+      Language: string(project.Language),
       Name: project.Name,
       Version: project.Version,
       VersionCode: project.VersionCode,
@@ -92,6 +93,7 @@ export class ProjectRepository extends ProjectContract {
       Name: cfg.Name,
       Type: cfg.Type,
       Template: cfg.Template,
+      Language: projectEntity.Language(cfg.Language),
       Version: cfg.Version,
       VersionCode: cfg.VersionCode,
       Company: company,
@@ -162,9 +164,10 @@ export class ProjectRepository extends ProjectContract {
 export interface ProjectConfig {
   Type: projectEntity.ProjectType `json:"type"`
   // Template records the named template the project came from
-  // ("simple", "counter", "webLab"); omitted for --type creations
-  // and older projects.
+  // ("simple", "counter", "javaLab", "webLab"); omitted for --type
+  // creations and older projects.
   Template: string `json:"template,omitempty"`
+  Language: string `json:"language,omitempty"`
   Name: string `json:"name"`
   Version: string `json:"version"`
   VersionCode: int `json:"version_code,omitempty"`

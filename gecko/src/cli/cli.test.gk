@@ -224,7 +224,7 @@ func TestValidInvocations() {
       it("list templates both ways", () => {
           var out, err = runCLI([]string{"templates"})
           expect(err).toBeNull()
-          expect(containsAll(out, []string{"simple", "notify", "counter", "Counter", "webLab", "WebLab"})).toBe(true)
+          expect(containsAll(out, []string{"simple", "notify", "counter", "Counter", "javaLab", "JavaLab", "ui_apk (xml) · java", "Java task list", "webLab", "WebLab"})).toBe(true)
           var out2, err2 = runCLI([]string{"create", "--list-templates"})
           expect(err2).toBeNull()
           expect(out2).toBe(out)
@@ -251,6 +251,8 @@ func TestCreateFlagValidation() {
           var cases = [][]string{
             []string{"create", "--template", "simple", "--type", "webapp"},
             []string{"create", "--template", "counter", "--framework", "xml"},
+            []string{"create", "--template", "javaLab", "--language", "kotlin"},
+            []string{"create", "--name", "MyApp", "--type", "ui_apk", "--language", "rust"},
             []string{"create", "--template", "simple", "--url", "https://example.com"},
             []string{"create", "--template", "webLab", "--icon", "site"},
             []string{"create", "--name", "MyApp", "--type", "bogus"},
@@ -318,6 +320,10 @@ func TestRenderingFitsPhoneWidth() {
           expect(screen).toContain("secret/project.keystore")
           var console = renderSuccessScreen("tool", "", "console", "", "./tool", "", "", 44)
           expect(console).toContain("cd tool && tamk run")
+          var javaScreen = renderSuccessScreenLang("JavaLab", "javaLab", "ui_apk", "xml", "java", "./JavaLab", "com.developer.javalab", "", 44)
+          expect(maxLineRunes(javaScreen) <= 44).toBe(true)
+          expect(javaScreen).toContain("Language")
+          expect(javaScreen).toContain("java")
         })
       it("wraps the install offer and missing tools block", () => {
           var offer = renderInstallOffer(InstallOffer{title: "JDK 21 not found", explanation: "Android and WebApp projects need a JDK 21 to create the signing key for your app.", command: "pkg install -y openjdk-21", question: "Install it now?", loading: "Installing JDK 21"}, 44)

@@ -37,7 +37,11 @@ func (uc: *RunUseCase) Execute(ctx: runContext.Context, input: RunInput): (*RunO
     return null, err
   }
   runLogger.Step(`Compiling ${filePath}...`)
-  var isJava = runStrings.HasSuffix(filePath, ".java")
+  // A console project may mix Kotlin and Java under src/: compile
+  // the whole source set so cross-references resolve, whichever
+  // entry file was named. A lone snippet compiles alone.
+  var kotlinSources, javaSources = collectRunSources(input.ProjectPath, filePath)
+  var isJava = len(kotlinSources) == 0
   var kotlincPath = ""
   if (!isJava) {
     var err: error
@@ -65,37 +69,47 @@ func (uc: *RunUseCase) Execute(ctx: runContext.Context, input: RunInput): (*RunO
     runLogger.Debug(`SDK jar not found: ${err}`)
     sdkPath = ""
   }
-  // Compile the source. Java goes through javac: kotlinc accepts
-  // .java files only alongside Kotlin sources and fails a lone
-  // Java file with javac's "no source files".
-  var compileCmd: *runExec.Cmd
-  if (isJava) {
-    var javacPath = findJavac()
+  // Compile the sources: Kotlin first with Java files as symbol
+  // inputs, then javac with the Kotlin output on its classpath --
+  // the same order as the APK build. A lone Java file goes
+  // straight to javac (kotlinc fails it with "no source files").
+  var compileClasspath = tmpDir
+  if (sdkPath != "") {
+    compileClasspath += string(runOs.PathListSeparator) + sdkPath
+  }
+  var compile = func(cmd: *runExec.Cmd): error {
+    var output, err = cmd.CombinedOutput()
+    if (err != null) {
+      if (len(output) > 64*1024) {
+        output = output[len(output)-64*1024:]
+      }
+      return error(`compilation failed: ${err.Error()}\n${string(output)}`)
+    }
+    return null
+  }
+  if (!isJava) {
+    var compileArgs = append(append([]string(null), kotlinSources...), javaSources...)
+    compileArgs = append(compileArgs, "-d", tmpDir, "-cp", compileClasspath, "-jvm-target", "17")
+    var runArgv = kotlincArgv(kotlincPath, uc.tools.ToolsDir())
+    var compileCmd = withJDKEnv(runExec.CommandContext(ctx, runArgv[0], append(runArgv[1:], compileArgs...)...), uc.tools.ToolsDir())
+    var compileErr = compile(compileCmd)
+    if (compileErr != null) {
+      return null, compileErr
+    }
+  }
+  if (len(javaSources) > 0) {
+    var javacPath, javacErr = runTools.ResolveJavac(uc.tools.ToolsDir())
+    if (javacErr != null || javacPath == "") {
+      javacPath = findJavac()
+    }
     if (javacPath == "") {
       return null, error(`a JDK 21 is required to run Java files; install it and set JAVA_HOME or put it on the PATH`)
     }
-    var compileArgs = []string{"-d", tmpDir}
-    if (sdkPath != "") {
-      compileArgs = append(compileArgs, "-cp", sdkPath)
+    var run = func(cmd: *runExec.Cmd): ([]byte, error) { return cmd.CombinedOutput() }
+    var compileErr = compileJavaSources(ctx, javacPath, compileClasspath, tmpDir, javaSources, true, run)
+    if (compileErr != null) {
+      return null, error(`compilation failed: ${compileErr.Error()}`)
     }
-    compileArgs = append(compileArgs, filePath)
-    compileCmd = withJDKEnv(runExec.CommandContext(ctx, javacPath, compileArgs...), uc.tools.ToolsDir())
-  } else {
-    var compileArgs = []string{filePath, "-d", tmpDir}
-    if (sdkPath != "") {
-      compileArgs = append(compileArgs, "-cp", sdkPath)
-    }
-    var runArgv = kotlincArgv(kotlincPath, uc.tools.ToolsDir())
-    compileCmd = withJDKEnv(runExec.CommandContext(ctx, runArgv[0], append(runArgv[1:], compileArgs...)...), uc.tools.ToolsDir())
-  }
-  var output, errNext3 = compileCmd.CombinedOutput()
-  err = errNext3
-  if (err != null) {
-    if (len(output) > 64*1024) {
-      output = output[len(output)-64*1024:]
-    }
-    return null, error(`compilation failed: ${err.Error()}
-${string(output)}`)
   }
   runLogger.Success("Compiled")
   // Find the main class
@@ -127,7 +141,7 @@ ${string(output)}`)
     {
       var _, err = runOs.Stat(kotlinBin)
       if (err != null) {
-        kotlinBin = "kotlin"
+        kotlinBin = runFilepath.Base(kotlinBin)
       }
     }
     runCmd = withJDKEnv(runExec.CommandContext(ctx, kotlinBin, "-cp", classpath, mainClass), uc.tools.ToolsDir())
@@ -150,6 +164,38 @@ ${string(output)}`)
   return &RunOutput{ExitCode: 0}, null
 }
 
+/**
+ * collectRunSources returns the Kotlin and Java files to compile
+ * for a run: every source under src/ (tests excluded) when the
+ * entry file lives there -- a mixed console project -- else just
+ * the entry file itself.
+ */
+func collectRunSources(projectPath: string, filePath: string): ([]string, []string) {
+  var srcDir = runFilepath.Join(projectPath, "src")
+  var rel, relErr = runFilepath.Rel(srcDir, filePath)
+  if (relErr == null && rel != ".." && !runStrings.HasPrefix(rel, ".."+string(runOs.PathSeparator))) {
+    var kotlin: []string
+    var java: []string
+    for (var f of collectSourcesByExt(srcDir, ".kt")) {
+      if (!runStrings.Contains(runFilepath.ToSlash(f), "/src/test/")) {
+        kotlin = append(kotlin, f)
+      }
+    }
+    for (var f of collectSourcesByExt(srcDir, ".java")) {
+      if (!runStrings.Contains(runFilepath.ToSlash(f), "/src/test/")) {
+        java = append(java, f)
+      }
+    }
+    if (len(kotlin)+len(java) > 0) {
+      return kotlin, java
+    }
+  }
+  if (runStrings.HasSuffix(filePath, ".java")) {
+    return null, []string{filePath}
+  }
+  return []string{filePath}, null
+}
+
 func (uc: *RunUseCase) findSourceFile(projectPath: string, fileName: string): (string, error) {
   if (fileName == "") {
     // Look for Main.kt or Main.java in src/
@@ -167,7 +213,7 @@ func (uc: *RunUseCase) findSourceFile(projectPath: string, fileName: string): (s
         }
       }
     }
-    return "", error(`no source file found in ${projectPath}/src/`)
+    return "", error(`no Main.kt or Main.java found in ${projectPath}/src/`)
   }
   // Use provided filename; it must stay inside the project.
   var filePath = runFilepath.Join(projectPath, fileName)
