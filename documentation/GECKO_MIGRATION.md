@@ -2124,3 +2124,31 @@ line, and the toolchain binary still reports only `v1.0.0`,
 so the release script's floor probe catches only
 pre-`cache` toolchains — the builder points it at the
 evaluated distribution explicitly.
+
+## Prerelease v2.0.0-beta.6 published (2026-12-30)
+
+At the owner's explicit request, `v2.0.0-beta.6` was
+published as a prerelease (not a draft) at
+<https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.6>,
+tag on beta commit `79f72a1`, with the five platform
+artifacts plus `SHA256SUMS.txt`, built unstripped from a
+clean tree with the evaluated Gecko master `6c45553`
+distribution pointed at explicitly (`GECKO_BIN`/`GPM_BIN`).
+The full suite ran green on that toolchain before
+publishing: **646/646**. The Tags workflow validated the
+tag and skipped the Go release job, so no asset or note
+was overwritten.
+
+Proof from the published release, not the build tree: the
+downloaded linux/amd64 artifact verified against the
+published `SHA256SUMS.txt`, reported
+`v2.0.0-beta.6 (experimental)` commit `79f72a1`,
+`doctor --json` answered schemaVersion 1, templates listed
+`javaLab`, and MCP `tools/list` returned the 21 tools. A
+disposable copy of the published v2.0.0-beta.5 updated
+itself to v2.0.0-beta.6 through `tamk update` (checksum
+verification and the atomic swap; final hash matching the
+published sums) — beta-to-beta by command, as designed.
+Reaching beta.6 from beta.2/beta.3 remains one last manual
+download. Windows/macOS beta artifacts remain cross-built
+only.
