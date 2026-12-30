@@ -30,7 +30,7 @@ The project abandons rigid code generation in favor of a **template-oriented arc
 - **Clean Architecture:** Dependency Rule enforced — domain → usecase → repository → delivery. Inner layers never import outer layers.
 - **Modularity:** Each project type (UI, Console, WebApp) is isolated in its own domain entity with use case orchestration.
 - **Template Engine:** Code generation via `.tmpl` files with placeholder injection (`{{NAME}}`, `{{PACKAGE}}`, etc.) in `internal/repository/filesystem/template_repository.go`.
-- **Tech Stack:** Go 1.26+ (core automation), Kotlin (Android templates), OpenJDK 21, Android SDK tools.
+- **Tech Stack:** Go 1.26+ (core automation), Kotlin/Java (Android templates; Java is a first-class project language, see documentation/JAVA.md), OpenJDK 21, Android SDK tools.
 - **HMR System:** Hot Module Replacement for real-time WebApp development with inline JS bridge + file watcher.
 - **Update System:** Automatic update checker via GitHub API with priority levels.
 - **Build Pipeline:** `go build ./cmd/tamk` → `bin/tamk` binary.
@@ -225,7 +225,7 @@ tamk/
 │   ├── logo.ascii                    # Logo art: full + compact variants
 │   └── images/logo.png
 ├── PRD/                             # Product requirements docs
-├── documentation/                   # 22 markdown docs + VERSIONING.txt
+├── documentation/                   # 30 markdown docs + VERSIONING.txt
 ├── .githooks/                       # Git hooks (pre-commit: fmt, vet, tests, bench)
 ├── .agents/
 │   └── hooks/                       # Agent lifecycle hooks (work-finished)

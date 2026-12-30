@@ -1,0 +1,15 @@
+package {{PACKAGE}};
+
+/**
+ * A Java class in a mixed Kotlin + Java project. Kotlin code can
+ * call it directly (AppInfo.summary()), and Java code can call
+ * Kotlin classes the same way. See documentation/JAVA.md.
+ */
+public final class AppInfo {
+    private AppInfo() {
+    }
+
+    public static String summary() {
+        return "{{NAME}} v{{VERSION}}";
+    }
+}

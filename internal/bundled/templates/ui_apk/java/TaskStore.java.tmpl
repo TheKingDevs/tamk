@@ -1,0 +1,97 @@
+package {{PACKAGE}};
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Persists the task list in SharedPreferences as JSON. Small,
+ * synchronous and dependency-free: the right size for a starter.
+ * For larger data, move to a file or a database and keep this
+ * class as the single place that knows the storage format.
+ */
+public final class TaskStore {
+    private static final String PREFS = "javalab";
+    private static final String KEY_TASKS = "tasks";
+    private static final String KEY_THEME = "theme";
+
+    public static final int THEME_SYSTEM = 0;
+    public static final int THEME_LIGHT = 1;
+    public static final int THEME_DARK = 2;
+
+    private final SharedPreferences prefs;
+
+    public TaskStore(Context context) {
+        this.prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    public List<Task> load() {
+        List<Task> tasks = new ArrayList<>();
+        String raw = prefs.getString(KEY_TASKS, "[]");
+        try {
+            JSONArray array = new JSONArray(raw == null ? "[]" : raw);
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.getJSONObject(i);
+                tasks.add(new Task(
+                        item.optLong("id", i + 1L),
+                        item.optString("title", ""),
+                        item.optBoolean("done", false)));
+            }
+        } catch (JSONException ignored) {
+            // Corrupt storage must not crash the app: start empty
+            // and let the next save overwrite the bad value.
+            return new ArrayList<>();
+        }
+        return tasks;
+    }
+
+    public void save(List<Task> tasks) {
+        JSONArray array = new JSONArray();
+        for (Task task : tasks) {
+            JSONObject item = new JSONObject();
+            try {
+                item.put("id", task.id());
+                item.put("title", task.title());
+                item.put("done", task.done());
+            } catch (JSONException ignored) {
+                continue;
+            }
+            array.put(item);
+        }
+        prefs.edit().putString(KEY_TASKS, array.toString()).apply();
+    }
+
+    public int theme() {
+        return prefs.getInt(KEY_THEME, THEME_SYSTEM);
+    }
+
+    public void setTheme(int theme) {
+        prefs.edit().putInt(KEY_THEME, theme).apply();
+    }
+
+    /** Next free id for a new task. */
+    public static long nextId(List<Task> tasks) {
+        long max = 0;
+        for (Task task : tasks) {
+            max = Math.max(max, task.id());
+        }
+        return max + 1;
+    }
+
+    /** How many tasks are still open. */
+    public static int openCount(List<Task> tasks) {
+        int open = 0;
+        for (Task task : tasks) {
+            if (!task.done()) {
+                open++;
+            }
+        }
+        return open;
+    }
+}

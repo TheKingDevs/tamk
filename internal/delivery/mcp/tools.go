@@ -88,7 +88,7 @@ func (s *Server) catalog() []toolDef {
 	return []toolDef{
 		{
 			Name: "list_templates", Title: "List project templates",
-			Description: "List the named templates create_app accepts (simple, counter, webLab), with the default app name, project type and framework each implies. Plain starters by type (ui_apk, webapp, console) are also available in create_app.",
+			Description: "List the named templates create_app accepts (simple, counter, javaLab, webLab), with the default app name, project type, framework and language each implies. Plain starters by type (ui_apk, webapp, console) and language (kotlin, java, mixed) are also available in create_app.",
 			inputSchema: objectSchema(map[string]interface{}{}),
 			annotations: readOnly(),
 			timeout:     toolTimeout("read"),
@@ -96,7 +96,7 @@ func (s *Server) catalog() []toolDef {
 		},
 		{
 			Name: "list_apps", Title: "List apps in the workspace",
-			Description: "Find tamk projects under the workspace root (directories with a readable tamk.config), with path, name, template, type and package. Bounded scan; symlinks are not followed.",
+			Description: "Find tamk projects under the workspace root (directories with a readable tamk.config), with path, name, template, type, language and package. Bounded scan; symlinks are not followed.",
 			inputSchema: objectSchema(map[string]interface{}{
 				"max_depth": intProp("How deep to scan below the workspace root (default 4, max 8).", 1, 8),
 				"limit":     intProp("Maximum projects to return (default 100, max 500).", 1, 500),
@@ -107,12 +107,13 @@ func (s *Server) catalog() []toolDef {
 		},
 		{
 			Name: "create_app", Title: "Create an app project",
-			Description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, webLab) or a type (ui_apk, webapp, console). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
+			Description: "Create a new tamk project inside the workspace, non-interactively. Give a template (simple, counter, javaLab, webLab) or a type (ui_apk, webapp, console) with an optional language (kotlin, java, mixed; default kotlin). Refuses to overwrite an existing folder. The signing key is generated with the TAMK_KEYSTORE_PASSWORD environment variable of the server when set; without it, the well-known default password is used and the result warns about it. Never pass a password as an argument.",
 			inputSchema: objectSchema(map[string]interface{}{
 				keyName:           stringProp("App/project name; also the folder name. Defaults to the template's app name when a template is given."),
-				"template":        enumProp("Named template; implies type and framework.", "simple", "counter", "webLab"),
+				"template":        enumProp("Named template; implies type, framework and language.", "simple", "counter", "javaLab", "webLab"),
 				keyType:           enumProp("Project type when no template is given.", "ui_apk", "webapp", "console"),
 				"framework":       enumProp("UI framework for ui_apk (default xml; counter implies compose).", "xml", "compose"),
+				"language":        enumProp("Primary source language (default kotlin; javaLab implies java). Compose and WebApp runtimes are Kotlin, so java there is recorded as mixed.", "kotlin", "java", "mixed"),
 				"version":         stringProp("Version, SEMVER (default 1.0.0)."),
 				"company":         stringProp("Company responsible; the package becomes com.<company>.<name> (default Developer)."),
 				"directory":       stringProp("Parent folder inside the workspace (default: the workspace root)."),
@@ -193,7 +194,7 @@ func (s *Server) catalog() []toolDef {
 		},
 		{
 			Name: "lint_app", Title: "Lint a project",
-			Description: "Check a project as written with tamk's own rules (not Android Lint): manifest shape, exported components, debuggable/backup/cleartext flags, sensitive permissions, SDK levels, profile/OTA configuration and secret coverage. Read-only.",
+			Description: "Check a project as written with tamk's own rules (not Android Lint): manifest shape, exported components, debuggable/backup/cleartext flags, sensitive permissions, SDK levels, profile/OTA configuration, source language shape and secret coverage. Read-only.",
 			inputSchema: objectSchema(map[string]interface{}{
 				keyProject: projectProp,
 				"strict":   boolProp("Treat warnings as failures too."),
@@ -204,7 +205,7 @@ func (s *Server) catalog() []toolDef {
 		},
 		{
 			Name: "test_app", Title: "Run project unit tests",
-			Description: "Compile src/main/kotlin and src/test/kotlin and run the project's JUnit 5 JVM tests. Executes project code, the same trust level as building it. Instrumented tests need a device and are not faked.",
+			Description: "Compile main and test sources (Kotlin, Java or both, under src/main and src/test) and run the project's JUnit 5 JVM tests. Executes project code, the same trust level as building it. Instrumented tests need a device and are not faked.",
 			inputSchema: objectSchema(map[string]interface{}{
 				keyProject: projectProp,
 			}),
@@ -365,12 +366,14 @@ func toolListTemplates(s *Server, ctx context.Context, args map[string]interface
 			"defaultName":  tmpl.DefaultName,
 			keyType:        string(tmpl.Type),
 			"framework":    string(tmpl.Framework),
+			"language":     string(tmpl.EffectiveLanguage()),
 			keyDescription: tmpl.Description,
 		})
 	}
 	return map[string]interface{}{
 		"templates": templates,
 		"types":     []string{"ui_apk", "webapp", "console"},
+		"languages": []string{"kotlin", "java", "mixed"},
 	}, "", nil
 }
 
@@ -390,7 +393,7 @@ func toolCreateApp(s *Server, ctx context.Context, args map[string]interface{}) 
 	template := argString(args, "template")
 	projType := argString(args, keyType)
 	if template == "" && projType == "" {
-		return nil, "", fmt.Errorf("create_app needs a template (simple, counter, webLab) or a type (ui_apk, webapp, console); call list_templates first")
+		return nil, "", fmt.Errorf("create_app needs a template (simple, counter, javaLab, webLab) or a type (ui_apk, webapp, console); call list_templates first")
 	}
 	parent, err := s.workspace.resolve(argString(args, "directory"))
 	if err != nil {
@@ -455,6 +458,7 @@ func toolCreateApp(s *Server, ctx context.Context, args map[string]interface{}) 
 		WebMode:       entity.WebContentMode(webMode),
 		AuthReturnURL: argString(args, "auth_return_url"),
 		UIFramework:   entity.UIFramework(argString(args, "framework")),
+		Language:      entity.Language(argString(args, "language")),
 	})
 	if err != nil {
 		return nil, "", err
@@ -468,6 +472,7 @@ func toolCreateApp(s *Server, ctx context.Context, args map[string]interface{}) 
 		"template":    output.Project.Template,
 		keyType:       string(output.Project.Type),
 		"framework":   string(output.Project.UIFramework),
+		"language":    string(output.Project.Language),
 		"version":     output.Project.Version,
 		"packageName": output.Project.PackageName,
 		"nextSteps":   []string{"build_app with project \"" + s.workspace.rel(output.ProjectPath) + "\""},
@@ -505,7 +510,7 @@ func toolBuildApp(s *Server, ctx context.Context, args map[string]interface{}) (
 		return nil, "", fmt.Errorf("keystore password required: set TAMK_KEYSTORE_PASSWORD in the MCP server environment (never as a tool argument), then retry")
 	}
 	s.deps.Build.WarnIncapableAlignmentTool(ctx, targets)
-	if err := s.deps.Build.PreflightBuildToolsFor(ctx, debug, targets); err != nil {
+	if err := s.deps.Build.PreflightBuildToolsForProject(ctx, projPath, argBool(args, "guardian"), debug, targets); err != nil {
 		return nil, "", fmt.Errorf("%w. MCP never downloads tools silently; run 'tamk setup' once, then retry", err)
 	}
 	started := time.Now()

@@ -2,7 +2,6 @@ package usecase
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -701,10 +700,14 @@ func extractDEXStrings(data []byte) []string {
 	return out
 }
 
+var dexSourceNamePattern = regexp.MustCompile(`[A-Za-z0-9_$]+\.(?:kt|java)(?:[^A-Za-z0-9_$]|$)`)
+
 func (s *packageScan) scanSourceMetadata(name string, data []byte) {
 	// SourceFile / line-number debug info survives as readable
-	// file names in the string table of unstripped DEX.
-	if bytes.Contains(data, []byte(".kt")) || bytes.Contains(data, []byte(".java")) {
+	// file names in the string table of unstripped DEX. The
+	// pattern needs a real file name: a package segment such as
+	// "javalab" contains ".java" but is not source metadata.
+	if dexSourceNamePattern.Match(data) {
 		s.add(ScanFinding{
 			ID: "dex-source-metadata", Severity: scanSeverityLow, Confidence: scanSeverityMedium, Category: "obfuscation",
 			Title: "Source file names present in DEX", Evidence: name + " string table contains .kt/.java source names",

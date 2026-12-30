@@ -24,6 +24,7 @@ type projectConfig struct {
 	// ("simple", "counter", "webLab"); omitted for --type creations
 	// and older projects.
 	Template    string `json:"template,omitempty"`
+	Language    string `json:"language,omitempty"`
 	Name        string `json:"name"`
 	Version     string `json:"version"`
 	VersionCode int    `json:"version_code,omitempty"`
@@ -61,6 +62,7 @@ func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, p
 	cfg := projectConfig{
 		Type:           project.Type,
 		Template:       project.Template,
+		Language:       string(project.Language),
 		Name:           project.Name,
 		Version:        project.Version,
 		VersionCode:    project.VersionCode,
@@ -129,6 +131,7 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 		Name:           cfg.Name,
 		Type:           cfg.Type,
 		Template:       cfg.Template,
+		Language:       entity.Language(cfg.Language),
 		Version:        cfg.Version,
 		VersionCode:    cfg.VersionCode,
 		Company:        company,

@@ -22,7 +22,7 @@ var WatchExtensions = ExtSet{
 	".html": true, ".css": true, ".js": true,
 	".json": true, ".png": true, ".jpg": true,
 	".jpeg": true, ".svg": true, ".webp": true,
-	".xml": true, ".kt": true,
+	".xml": true, ".kt": true, ".java": true,
 	// tamk.config: an external WebApp dev session watches it so a
 	// web_url edit reloads clients instead of going unnoticed.
 	".config": true,

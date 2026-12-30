@@ -13,6 +13,11 @@ import (
 	"github.com/TheKingDevs/tamk/pkg/logger"
 )
 
+const (
+	manifestDest         = "AndroidManifest.xml"
+	iconAdaptiveTemplate = "xml/icon_xml_adaptive.xml.tmpl"
+)
+
 // TemplateRepository loads project templates from exactly two places,
 // in this order:
 //
@@ -68,7 +73,7 @@ func escapePlaceholder(destPath, key, val string) string {
 		return val
 	}
 	switch strings.ToLower(filepath.Ext(destPath)) {
-	case ".kt", ".kts":
+	case ".kt", ".kts", ".java":
 		r := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "$", "\\$", "\n", "\\n", "\r", "\\r")
 		return r.Replace(val)
 	case ".js":
@@ -98,13 +103,20 @@ func (r *TemplateRepository) WriteTemplate(ctx context.Context, projectPath, des
 }
 
 func (r *TemplateRepository) GetMappings(ctx context.Context, projectType string, isInternal bool) ([]entity.TemplateMapping, error) {
+	return r.GetMappingsForLanguage(ctx, projectType, isInternal, entity.LanguageKotlin)
+}
+
+// GetMappingsForLanguage is GetMappings with the primary source
+// language: java gets the Java starter, mixed gets the Kotlin
+// starter plus a Java class it can call, kotlin the historical one.
+func (r *TemplateRepository) GetMappingsForLanguage(ctx context.Context, projectType string, isInternal bool, language entity.Language) ([]entity.TemplateMapping, error) {
 	switch projectType {
 	case "webapp":
 		return r.getWebAppMappings(isInternal), nil
 	case "ui_apk":
-		return r.getUIAPKMappings(isInternal), nil
+		return r.getUIAPKMappingsForLanguage(isInternal, language), nil
 	case "console":
-		return r.getConsoleMappings(), nil
+		return r.getConsoleMappingsForLanguage(language), nil
 	default:
 		return nil, fmt.Errorf("unknown project type: %s", projectType)
 	}
@@ -125,6 +137,8 @@ func (r *TemplateRepository) GetNamedTemplateMappings(ctx context.Context, templ
 	switch tmpl.Name {
 	case "simple":
 		return r.getNotifyMappings(), nil
+	case "javaLab":
+		return r.getJavaLabMappings(), nil
 	case "counter":
 		return r.getUIAPKMappings(true), nil
 	case "webLab":
@@ -146,7 +160,7 @@ func (r *TemplateRepository) GetNamedTemplateMappings(ctx context.Context, templ
 // starters, under templates/ui_apk/.
 func (r *TemplateRepository) getNotifyMappings() []entity.TemplateMapping {
 	return append([]entity.TemplateMapping{
-		{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifestNotify.xml.tmpl"},
+		{Dest: manifestDest, Template: "xml/AndroidManifestNotify.xml.tmpl"},
 		{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_notify.xml.tmpl"},
 		{Dest: "res/values/strings.xml", Template: "xml/strings_notify.xml.tmpl"},
 		{Dest: "res/values/styles.xml", Template: "xml/styles_notify.xml.tmpl"},
@@ -160,8 +174,8 @@ func (r *TemplateRepository) getNotifyMappings() []entity.TemplateMapping {
 		{Dest: "res/drawable/button_primary.xml", Template: "xml/button_primary_notify.xml.tmpl"},
 		{Dest: "res/drawable/button_secondary.xml", Template: "xml/button_secondary_notify.xml.tmpl"},
 		{Dest: "res/drawable/input_surface.xml", Template: "xml/input_surface_notify.xml.tmpl"},
-		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
-		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: iconAdaptiveTemplate},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: iconAdaptiveTemplate},
 		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
 		{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
 		{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
@@ -171,9 +185,41 @@ func (r *TemplateRepository) getNotifyMappings() []entity.TemplateMapping {
 	}, iconMappings("xml")...)
 }
 
+// getJavaLabMappings is the javaLab template: a Java task list
+// (activity, adapter, model, store, JVM test) over the same
+// professional light/dark theme the notification lab uses.
+func (r *TemplateRepository) getJavaLabMappings() []entity.TemplateMapping {
+	return append([]entity.TemplateMapping{
+		{Dest: manifestDest, Template: "xml/AndroidManifestJava.xml.tmpl"},
+		{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_java.xml.tmpl"},
+		{Dest: "res/layout/item_task.xml", Template: "xml/item_task.xml.tmpl"},
+		{Dest: "res/values/strings.xml", Template: "xml/strings_java.xml.tmpl"},
+		{Dest: "res/values/styles.xml", Template: "xml/styles_notify.xml.tmpl"},
+		{Dest: "res/values/colors.xml", Template: "xml/colors_notify.xml.tmpl"},
+		{Dest: "res/values-night/colors.xml", Template: "xml/colors_notify_night.xml.tmpl"},
+		{Dest: "res/values/attrs.xml", Template: "xml/attrs_notify.xml.tmpl"},
+		{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_xml_background.xml.tmpl"},
+		{Dest: "res/drawable/card_surface.xml", Template: "xml/card_surface_notify.xml.tmpl"},
+		{Dest: "res/drawable/button_primary.xml", Template: "xml/button_primary_notify.xml.tmpl"},
+		{Dest: "res/drawable/button_secondary.xml", Template: "xml/button_secondary_notify.xml.tmpl"},
+		{Dest: "res/drawable/input_surface.xml", Template: "xml/input_surface_notify.xml.tmpl"},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: iconAdaptiveTemplate},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: iconAdaptiveTemplate},
+		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+		{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+		{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
+		{Dest: "src/main/java/", Template: "java/MainActivity.java.tmpl"},
+		{Dest: "src/main/java/Task.java", Template: "java/Task.java.tmpl"},
+		{Dest: "src/main/java/TaskStore.java", Template: "java/TaskStore.java.tmpl"},
+		{Dest: "src/main/java/TaskAdapter.java", Template: "java/TaskAdapter.java.tmpl"},
+		{Dest: "src/test/java/TaskStoreTest.java", Template: "java/TaskStoreTest.java.tmpl"},
+		{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
+	}, iconMappings("xml")...)
+}
+
 func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateMapping {
 	mappings := []entity.TemplateMapping{
-		{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifest.xml.tmpl"},
+		{Dest: manifestDest, Template: "xml/AndroidManifest.xml.tmpl"},
 		{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
 		{Dest: "res/values/styles.xml", Template: "xml/styles.xml.tmpl"},
 		{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_webapp_background.xml.tmpl"},
@@ -198,9 +244,32 @@ func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateM
 }
 
 func (r *TemplateRepository) getUIAPKMappings(compose bool) []entity.TemplateMapping {
-	if compose {
+	return r.getUIAPKMappingsForLanguage(compose, entity.LanguageKotlin)
+}
+
+func (r *TemplateRepository) getUIAPKMappingsForLanguage(compose bool, language entity.Language) []entity.TemplateMapping {
+	if !compose && language == entity.LanguageJava {
 		return append([]entity.TemplateMapping{
-			{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifestCompose.xml.tmpl"},
+			{Dest: manifestDest, Template: "xml/AndroidManifestJava.xml.tmpl"},
+			{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_java_plain.xml.tmpl"},
+			{Dest: "res/values/strings.xml", Template: "xml/strings_java.xml.tmpl"},
+			{Dest: "res/values/styles.xml", Template: "xml/styles_notify.xml.tmpl"},
+			{Dest: "res/values/colors.xml", Template: "xml/colors_notify.xml.tmpl"},
+			{Dest: "res/values-night/colors.xml", Template: "xml/colors_notify_night.xml.tmpl"},
+			{Dest: "res/values/attrs.xml", Template: "xml/attrs_notify.xml.tmpl"},
+			{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_xml_background.xml.tmpl"},
+			{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: iconAdaptiveTemplate},
+			{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: iconAdaptiveTemplate},
+			{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
+			{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
+			{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
+			{Dest: "src/main/java/", Template: "java/MainActivityPlain.java.tmpl"},
+			{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
+		}, iconMappings("xml")...)
+	}
+	if compose {
+		return mixedUIMappings(append([]entity.TemplateMapping{
+			{Dest: manifestDest, Template: "xml/AndroidManifestCompose.xml.tmpl"},
 			{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
 			{Dest: "res/values/styles.xml", Template: "xml/styles_compose.xml.tmpl"},
 			{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_compose_background.xml.tmpl"},
@@ -211,22 +280,32 @@ func (r *TemplateRepository) getUIAPKMappings(compose bool) []entity.TemplateMap
 			{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
 			{Dest: "src/main/kotlin/", Template: "kotlin/MainActivityCompose.kt.tmpl"},
 			{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
-		}, iconMappings("compose")...)
+		}, iconMappings("compose")...), language)
 	}
-	return append([]entity.TemplateMapping{
-		{Dest: "AndroidManifest.xml", Template: "xml/AndroidManifest.xml.tmpl"},
+	return mixedUIMappings(append([]entity.TemplateMapping{
+		{Dest: manifestDest, Template: "xml/AndroidManifest.xml.tmpl"},
 		{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main.xml.tmpl"},
 		{Dest: "res/values/strings.xml", Template: "xml/strings.xml.tmpl"},
 		{Dest: "res/values/styles.xml", Template: "xml/styles.xml.tmpl"},
 		{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_xml_background.xml.tmpl"},
-		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
-		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_xml_adaptive.xml.tmpl"},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: iconAdaptiveTemplate},
+		{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: iconAdaptiveTemplate},
 		{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
 		{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
 		{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
 		{Dest: "src/main/kotlin/", Template: "kotlin/MainActivity.kt.tmpl"},
 		{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
-	}, iconMappings("xml")...)
+	}, iconMappings("xml")...), language)
+}
+
+// mixedUIMappings adds the Java sample class to a Kotlin starter.
+func mixedUIMappings(mappings []entity.TemplateMapping, language entity.Language) []entity.TemplateMapping {
+	if language == entity.LanguageMixed {
+		mappings = append(mappings, entity.TemplateMapping{
+			Dest: "src/main/java/AppInfo.java", Template: "java/AppInfo.java.tmpl",
+		})
+	}
+	return mappings
 }
 
 // iconMappings returns the launcher icon files for one template kind:
@@ -260,8 +339,16 @@ func iconMappings(kind string) []entity.TemplateMapping {
 	return mappings
 }
 
-func (r *TemplateRepository) getConsoleMappings() []entity.TemplateMapping {
-	return []entity.TemplateMapping{
-		{Dest: "src/Main.kt", Template: "Main.kt.tmpl"},
+func (r *TemplateRepository) getConsoleMappingsForLanguage(language entity.Language) []entity.TemplateMapping {
+	switch language {
+	case entity.LanguageJava:
+		return []entity.TemplateMapping{{Dest: "src/Main.java", Template: "java/Main.java.tmpl"}}
+	case entity.LanguageMixed:
+		return []entity.TemplateMapping{
+			{Dest: "src/Main.kt", Template: "MainMixed.kt.tmpl"},
+			{Dest: "src/Helper.java", Template: "java/Helper.java.tmpl"},
+		}
+	default:
+		return []entity.TemplateMapping{{Dest: "src/Main.kt", Template: "Main.kt.tmpl"}}
 	}
 }

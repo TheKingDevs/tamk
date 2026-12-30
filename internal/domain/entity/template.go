@@ -38,7 +38,10 @@ type NamedTemplate struct {
 	Type        ProjectType
 	// Framework is the ui_apk framework the template implies; empty
 	// for webapp.
-	Framework   UIFramework
+	Framework UIFramework
+	// Language is the primary source language the template
+	// implies; empty means Kotlin (the historical templates).
+	Language    Language
 	Description string
 }
 
@@ -57,6 +60,14 @@ var NamedTemplates = []NamedTemplate{
 		Type:        ProjectTypeUIAPK,
 		Framework:   UIFrameworkCompose,
 		Description: "Compose tap counter",
+	},
+	{
+		Name:        "javaLab",
+		DefaultName: "JavaLab",
+		Type:        ProjectTypeUIAPK,
+		Framework:   UIFrameworkXML,
+		Language:    LanguageJava,
+		Description: "Java task list: XML views, persistence, light/dark theme, tests",
 	},
 	{
 		Name:        "webLab",
@@ -80,7 +91,7 @@ func LookupNamedTemplate(name string) (NamedTemplate, bool) {
 }
 
 // NamedTemplateNames lists the canonical names for error messages,
-// e.g. "simple, counter, webLab".
+// e.g. "simple, counter, javaLab, webLab".
 func NamedTemplateNames() string {
 	names := make([]string, len(NamedTemplates))
 	for i, tmpl := range NamedTemplates {
@@ -92,8 +103,20 @@ func NamedTemplateNames() string {
 // TypeLabel names the engine a template implies, the way listings
 // show it: "ui_apk (xml)", "ui_apk (compose)" or "webapp".
 func (t NamedTemplate) TypeLabel() string {
+	label := string(t.Type)
 	if t.Framework != "" {
-		return string(t.Type) + " (" + string(t.Framework) + ")"
+		label += " (" + string(t.Framework) + ")"
 	}
-	return string(t.Type)
+	if t.Language == LanguageJava {
+		label += " · java"
+	}
+	return label
+}
+
+// EffectiveLanguage is the primary language a template creates.
+func (t NamedTemplate) EffectiveLanguage() Language {
+	if t.Language != "" {
+		return t.Language
+	}
+	return LanguageKotlin
 }
