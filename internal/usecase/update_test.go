@@ -81,3 +81,23 @@ func TestUpdateUseCase_PromptsForPatchAndOptional(t *testing.T) {
 		t.Error("no update info must not prompt")
 	}
 }
+
+// The prerelease-only answer is named, never prompted and
+// never installed.
+func TestUpdateUseCase_PrereleaseOnlyNeverInstalls(t *testing.T) {
+	uc := NewUpdateUseCase(config.New(), repo.NewUpdateRepository())
+	info := &entity.UpdateInfo{
+		CurrentVersion: "1.0.0-177-g06f745c",
+		LatestVersion:  "2.0.0-beta.5",
+		PrereleaseOnly: true,
+	}
+	if uc.ShouldPrompt(info) || uc.ShouldAutoInstall(info) {
+		t.Error("prerelease-only answer must not prompt or auto-install")
+	}
+	if isInstallableUpdate(info) {
+		t.Error("prerelease-only answer must not be installable")
+	}
+	if err := uc.Install(t.Context(), info); err == nil {
+		t.Error("Install(prerelease-only) must refuse")
+	}
+}
