@@ -652,7 +652,7 @@ func TestAnalyzeAABWithBundletoolDump(t *testing.T) {
 func TestProjectTestsWithoutTestSources(t *testing.T) {
 	dir := writeExtProject(t, extUIConfig)
 	result, err := RunProjectTests(context.Background(), &config.Config{}, nil, dir)
-	if err == nil || !strings.Contains(err.Error(), "no tests found in src/test/kotlin") {
+	if err == nil || !strings.Contains(err.Error(), "no tests found in src/test/kotlin or src/test/java") {
 		t.Fatalf("error = %v, want clear no-tests error", err)
 	}
 	if !strings.Contains(err.Error(), "src/test/kotlin/com/acme/myapp/AppTest.kt") {

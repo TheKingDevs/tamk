@@ -91,6 +91,7 @@ func LintProject(projectPath string, strict bool) (LintReport, error) {
 		}
 	}
 	lintSecrets(projectPath, add)
+	lintSources(projectPath, project, add)
 	for _, finding := range report.Findings {
 		if finding.Severity == "error" || (strict && finding.Severity == "warning") {
 			report.OK = false
@@ -106,7 +107,7 @@ func lintManifest(data []byte, project *entity.Project, add func(code, severity,
 		return
 	}
 	if pkg := root.attr("package"); pkg != "" && pkg != project.PackageName {
-		add("package-mismatch", "error", "AndroidManifest.xml", fmt.Sprintf("manifest package %s does not match tamk.config package %s", pkg, project.PackageName), "rename both together, including Kotlin source directories")
+		add("package-mismatch", "error", "AndroidManifest.xml", fmt.Sprintf("manifest package %s does not match tamk.config package %s", pkg, project.PackageName), "rename both together, including source directories")
 	}
 	app := root.child(componentApplication)
 	if app == nil {
@@ -160,6 +161,109 @@ func lintXMLFiles(projectPath string, add func(code, severity, file, message, he
 		}
 		return nil
 	})
+}
+
+// lintSources applies the source rules that make sense for both
+// languages without pretending to be Android Lint: recorded
+// language vs the files on disk, Java file/class and package
+// shape, cleartext URLs, and debug output that would ship.
+func lintSources(projectPath string, project *entity.Project, add func(code, severity, file, message, help string)) {
+	var kotlinFiles, javaFiles []string
+	if project.Type == entity.ProjectTypeConsole {
+		srcDir := filepath.Join(projectPath, "src")
+		for _, f := range collectSourcesByExt(srcDir, ".kt") {
+			if !strings.Contains(filepath.ToSlash(f), "/src/test/") {
+				kotlinFiles = append(kotlinFiles, f)
+			}
+		}
+		for _, f := range collectSourcesByExt(srcDir, ".java") {
+			if !strings.Contains(filepath.ToSlash(f), "/src/test/") {
+				javaFiles = append(javaFiles, f)
+			}
+		}
+	} else {
+		sources := discoverProjectSources(projectPath,
+			filepath.Join(projectPath, "src", "main", "kotlin"))
+		kotlinFiles, javaFiles = sources.kotlin, sources.java
+	}
+	if len(kotlinFiles)+len(javaFiles) > 0 {
+		switch project.Language {
+		case entity.LanguageJava:
+			if len(javaFiles) == 0 {
+				add("language-mismatch", "warning", "tamk.config",
+					"language is java but no Java sources were found",
+					"add sources under src/main/java or set language to kotlin/mixed")
+			} else if len(kotlinFiles) > 0 && project.Type != entity.ProjectTypeWebApp &&
+				project.UIFramework != entity.UIFrameworkCompose {
+				add("language-mismatch", "warning", "tamk.config",
+					"language is java but Kotlin sources are present; the build compiles both (mixed)",
+					"set language to mixed so the config matches the sources")
+			}
+		case entity.LanguageMixed:
+			if len(javaFiles) == 0 || len(kotlinFiles) == 0 {
+				add("language-mismatch", "info", "tamk.config",
+					"language is mixed but only one language has sources",
+					"add the other language or record the single language")
+			}
+		default:
+			if len(kotlinFiles) == 0 && len(javaFiles) > 0 {
+				add("language-mismatch", "warning", "tamk.config",
+					"language is kotlin but only Java sources were found; the build compiles them as Java",
+					"set language to java so the config matches the sources")
+			}
+		}
+	}
+	scan := func(files []string, java bool) {
+		for _, file := range files {
+			data, err := os.ReadFile(file) // #nosec G304 -- project sources discovered above
+			if err != nil {
+				continue
+			}
+			rel, _ := filepath.Rel(projectPath, file)
+			rel = filepath.ToSlash(rel)
+			text := string(data)
+			if java {
+				if !strings.Contains(text, "package ") {
+					add("java-package", "warning", rel,
+						"Java source has no package declaration",
+						"declare the project package (or a subpackage) at the top")
+				}
+				base := strings.TrimSuffix(filepath.Base(file), ".java")
+				if strings.Contains(text, "public class ") &&
+					!strings.Contains(text, "public class "+base) &&
+					!strings.Contains(text, "public final class "+base) &&
+					!strings.Contains(text, "public abstract class "+base) {
+					add("java-class-file", "error", rel,
+						"public class name does not match the file name "+base+".java",
+						"rename the class or the file so they match")
+				}
+				if strings.Contains(text, "printStackTrace()") {
+					add("print-stack-trace", "warning", rel,
+						"printStackTrace() writes to stderr and is lost in release",
+						"log through TamkLog instead")
+				}
+			}
+			if strings.Contains(text, "\"http://") && !strings.Contains(text, "http://schemas.android.com") {
+				add("source-cleartext", "warning", rel,
+					"hardcoded http:// URL in source; traffic would be unencrypted",
+					"use https, or scope a deliberate exception in the network security config")
+			}
+			if project.Type != entity.ProjectTypeConsole {
+				if strings.Contains(text, "System.out.") || strings.Contains(text, "System.err.") {
+					add("system-out", "warning", rel,
+						"System.out/System.err output is not captured by 'tamk logs'",
+						"log through TamkLog instead")
+				}
+				if strings.Contains(text, "Log.d(") || strings.Contains(text, "Log.v(") {
+					add("debug-log", "info", rel,
+						"debug/verbose Log calls are stripped from distribution builds",
+						"use TamkLog for records that must survive release")
+				}
+			}
+		}
+	}
+	scan(kotlinFiles, false)
+	scan(javaFiles, true)
 }
 
 func lintSecrets(projectPath string, add func(code, severity, file, message, help string)) {
@@ -604,11 +708,12 @@ type ProjectTestResult struct {
 	Output        string `json:"output"`
 }
 
-// RunProjectTests compiles src/main/kotlin and src/test/kotlin with
-// the project classpath and runs JUnit 5 tests on the JVM. Tests
-// execute project code, the same trust level as building it. Code
-// that calls Android APIs at runtime hits the platform stubs and
-// fails; instrumented tests need a device and are not faked here.
+// RunProjectTests compiles main and test sources (Kotlin, Java or
+// both) with the project classpath and runs JUnit 5 tests on the
+// JVM. Tests execute project code, the same trust level as building
+// it. Code that calls Android APIs at runtime hits the platform
+// stubs and fails; instrumented tests need a device and are not
+// faked here.
 func RunProjectTests(ctx context.Context, cfg *config.Config, manager tools.ToolManager, projectPath string) (ProjectTestResult, error) {
 	repo := filesystem.NewProjectRepository()
 	project, err := repo.Load(ctx, projectPath)
@@ -616,17 +721,49 @@ func RunProjectTests(ctx context.Context, cfg *config.Config, manager tools.Tool
 		return ProjectTestResult{}, err
 	}
 	result := ProjectTestResult{SchemaVersion: 1, Project: project.Name}
-	testDir := filepath.Join(projectPath, "src", "test", "kotlin")
-	if !dirHasFiles(testDir) {
-		return result, fmt.Errorf("no tests found in src/test/kotlin: add JUnit 5 tests there, for example src/test/kotlin/%s/AppTest.kt", strings.ReplaceAll(project.PackageName, ".", "/"))
+	pkgPath := strings.ReplaceAll(project.PackageName, ".", "/")
+	testKotlin := collectSourcesByExt(filepath.Join(projectPath, "src", "test", "kotlin"), ".kt")
+	testJava := collectSourcesByExt(filepath.Join(projectPath, "src", "test", "java"), ".java")
+	// Test sources may also sit in the other language root.
+	testKotlin = append(testKotlin, collectSourcesByExt(filepath.Join(projectPath, "src", "test", "java"), ".kt")...)
+	testJava = append(testJava, collectSourcesByExt(filepath.Join(projectPath, "src", "test", "kotlin"), ".java")...)
+	if len(testKotlin)+len(testJava) == 0 {
+		return result, fmt.Errorf("no tests found in src/test/kotlin or src/test/java: add JUnit 5 tests there, for example src/test/java/%s/AppTest.java or src/test/kotlin/%s/AppTest.kt", pkgPath, pkgPath)
 	}
-	kotlinc, err := manager.KotlinCompiler(ctx)
-	if err != nil {
-		return result, fmt.Errorf("the code compiler is missing: run 'tamk setup'")
+	var mainKotlin, mainJava []string
+	if project.Type == entity.ProjectTypeConsole {
+		srcDir := filepath.Join(projectPath, "src")
+		for _, f := range collectSourcesByExt(srcDir, ".kt") {
+			if !strings.Contains(filepath.ToSlash(f), "/src/test/") {
+				mainKotlin = append(mainKotlin, f)
+			}
+		}
+		for _, f := range collectSourcesByExt(srcDir, ".java") {
+			if !strings.Contains(filepath.ToSlash(f), "/src/test/") {
+				mainJava = append(mainJava, f)
+			}
+		}
+	} else {
+		sources := discoverProjectSources(projectPath,
+			filepath.Join(projectPath, "src", "main", "kotlin"))
+		mainKotlin, mainJava = sources.kotlin, sources.java
+	}
+	needsKotlin := len(mainKotlin)+len(testKotlin) > 0
+	kotlinc := ""
+	if needsKotlin {
+		var err error
+		kotlinc, err = manager.KotlinCompiler(ctx)
+		if err != nil {
+			return result, fmt.Errorf("the code compiler is missing: run 'tamk setup'")
+		}
 	}
 	java, err := manager.Java(ctx)
 	if err != nil {
 		return result, fmt.Errorf("a JDK 21 is required to run tests: %s", tools.JDKInstallGuidance())
+	}
+	javac, err := tools.ResolveJavac(cfg.ToolsDir)
+	if err != nil && len(mainJava)+len(testJava) > 0 {
+		return result, fmt.Errorf("a JDK 21 is required to compile Java tests: %s", tools.JDKInstallGuidance())
 	}
 	junitJar, err := ensureJUnitConsole(ctx, cfg)
 	if err != nil {
@@ -645,26 +782,20 @@ func RunProjectTests(ctx context.Context, cfg *config.Config, manager tools.Tool
 	if err := os.MkdirAll(classes, 0o755); err != nil {
 		return result, err
 	}
-	classpathParts := []string{junitJar}
-	if stdlib := kotlinStdlibJar(kotlinc); stdlib != "" {
-		classpathParts = append(classpathParts, stdlib)
-	}
-	sources := []string{testDir}
-	mainDir := filepath.Join(projectPath, "src", "main", "kotlin")
-	if dirHasFiles(mainDir) {
-		sources = append([]string{mainDir}, sources...)
-	}
-	if project.Type == entity.ProjectTypeConsole {
-		if dirHasFiles(filepath.Join(projectPath, "src")) {
-			sources = []string{filepath.Join(projectPath, "src"), testDir}
+	classpathParts := []string{junitJar, classes}
+	if needsKotlin {
+		if stdlib := kotlinStdlibJar(kotlinc); stdlib != "" {
+			classpathParts = append(classpathParts, stdlib)
 		}
-	} else {
+	}
+	kotlinFiles := append(append([]string(nil), mainKotlin...), testKotlin...)
+	javaFiles := append(append([]string(nil), mainJava...), testJava...)
+	if project.Type != entity.ProjectTypeConsole {
 		// Compile main sources the way the build does: the same
-		// dependency graph and compile-SDK android.jar (the embedded
-		// base jar is older than targetSdk APIs), plus the sources
-		// tamk generates on every build (TamkLog, TamkBuildProfile)
-		// and a stub R carrying every referenced resource id. Without
-		// these, any real project fails to compile under test.
+		// dependency graph and compile-SDK android.jar, plus the
+		// sources tamk generates on every build (TamkLog,
+		// TamkBuildProfile, in the project's language) and a stub
+		// R carrying every referenced resource id.
 		buildUC := &BuildProjectUseCase{cfg: cfg, projRepo: repo}
 		env, err := buildUC.prepareBuildEnvironment(ctx, project, projectPath)
 		if err != nil {
@@ -681,34 +812,56 @@ func RunProjectTests(ctx context.Context, cfg *config.Config, manager tools.Tool
 			classpathParts = append(classpathParts, sdkPath)
 		}
 		classpathParts = append(classpathParts, env.classesJars()...)
-		if logSrc, err := writeAppLogSource(scratch, project.PackageName); err == nil {
-			sources = append(sources, logSrc)
+		writeLog := writeAppLogSource
+		writeProfile := writeBuildProfileSource
+		if !needsKotlin {
+			writeLog = writeAppLogJavaSource
+			writeProfile = writeBuildProfileJavaSource
+		}
+		if logSrc, err := writeLog(scratch, project.PackageName); err == nil {
+			kotlinFiles = append(kotlinFiles, collectSourcesByExt(logSrc, ".kt")...)
+			javaFiles = append(javaFiles, collectSourcesByExt(logSrc, ".java")...)
 		}
 		profile, err := project.ResolveBuildProfile("debug", true)
 		if err != nil {
 			return result, err
 		}
-		if profileSrc, err := writeBuildProfileSource(scratch, project, profile); err == nil {
-			sources = append(sources, profileSrc)
+		if profileSrc, err := writeProfile(scratch, project, profile); err == nil {
+			kotlinFiles = append(kotlinFiles, collectSourcesByExt(profileSrc, ".kt")...)
+			javaFiles = append(javaFiles, collectSourcesByExt(profileSrc, ".java")...)
 		}
-		if rSrc, err := writeStubRSource(scratch, project.PackageName, sources); err == nil && rSrc != "" {
-			sources = append(sources, rSrc)
+		roots := []string{
+			filepath.Join(projectPath, "src", "main", "kotlin"),
+			filepath.Join(projectPath, "src", "main", "java"),
+			filepath.Join(projectPath, "src", "test", "kotlin"),
+			filepath.Join(projectPath, "src", "test", "java"),
 		}
-		// Library R classes referenced by app code (androidx.*.R)
-		// come from the AAR classes jars already on the classpath.
+		if rSrc, err := writeStubRSource(scratch, project.PackageName, roots); err == nil && rSrc != "" {
+			javaFiles = append(javaFiles, collectSourcesByExt(rSrc, ".java")...)
+		}
 	}
-	compileArgs := append(append([]string(nil), sources...),
-		"-cp", strings.Join(classpathParts, string(os.PathListSeparator)),
-		"-d", classes)
-	compileArgv := kotlincArgv(kotlinc, cfg.ToolsDir)
-	compileCmd := exec.CommandContext(ctx, compileArgv[0], append(compileArgv[1:], compileArgs...)...) // #nosec G204 -- resolved compiler, fixed argv
-	if out, err := compileCmd.CombinedOutput(); err != nil {
-		result.Output = strings.TrimSpace(string(out))
-		return result, fmt.Errorf("tests did not compile:\n%s", tailLines(result.Output, 30))
+	classpath := strings.Join(classpathParts, string(os.PathListSeparator))
+	if needsKotlin {
+		// Kotlin first with Java sources as symbol inputs, the
+		// same order as the build, so cross-references resolve.
+		compileArgs := append(append([]string(nil), kotlinFiles...), javaFiles...)
+		compileArgs = append(compileArgs, "-cp", classpath, "-d", classes, "-jvm-target", "17")
+		compileArgv := kotlincArgv(kotlinc, cfg.ToolsDir)
+		compileCmd := exec.CommandContext(ctx, compileArgv[0], append(compileArgv[1:], compileArgs...)...) // #nosec G204 -- resolved compiler, fixed argv
+		if out, err := compileCmd.CombinedOutput(); err != nil {
+			result.Output = strings.TrimSpace(string(out))
+			return result, fmt.Errorf("tests did not compile:\n%s", tailLines(result.Output, 30))
+		}
 	}
-	runClasspath := append([]string{classes}, classpathParts...)
+	if len(javaFiles) > 0 {
+		run := func(cmd *exec.Cmd) ([]byte, error) { return cmd.CombinedOutput() }
+		if err := compileJavaSources(ctx, javac, classpath, classes, javaFiles, true, run); err != nil {
+			result.Output = strings.TrimSpace(err.Error())
+			return result, fmt.Errorf("tests did not compile:\n%s", tailLines(result.Output, 30))
+		}
+	}
 	runArgs := []string{"-jar", junitJar, "execute",
-		"--class-path", strings.Join(runClasspath, string(os.PathListSeparator)),
+		"--class-path", classpath,
 		"--scan-class-path", classes,
 		"--details", "summary",
 		"--fail-if-no-tests",
@@ -755,7 +908,7 @@ func writeStubRSource(scratch, packageName string, sourceRoots []string) (string
 	found := map[string]map[string]bool{}
 	for _, root := range sourceRoots {
 		_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !strings.HasSuffix(path, ".kt") {
+			if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 || (!strings.HasSuffix(path, ".kt") && !strings.HasSuffix(path, ".java")) {
 				return nil
 			}
 			data, err := os.ReadFile(path) // #nosec G304,G122 -- project sources; symlinks are skipped earlier in this walk
@@ -780,9 +933,9 @@ func writeStubRSource(scratch, packageName string, sourceRoots []string) (string
 	}
 	sort.Strings(types)
 	var b strings.Builder
-	b.WriteString("package " + packageName + "\n\n")
+	b.WriteString("package " + packageName + ";\n\n")
 	b.WriteString("/** Stub R generated by 'tamk test'; ids are arbitrary. */\n")
-	b.WriteString("object R {\n")
+	b.WriteString("public final class R {\n")
 	next := 0x7f000001
 	for _, typeName := range types {
 		names := make([]string, 0, len(found[typeName]))
@@ -790,9 +943,9 @@ func writeStubRSource(scratch, packageName string, sourceRoots []string) (string
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		b.WriteString("    object " + typeName + " {\n")
+		b.WriteString("    public static final class " + typeName + " {\n")
 		for _, name := range names {
-			fmt.Fprintf(&b, "        const val %s: Int = %d\n", name, next)
+			fmt.Fprintf(&b, "        public static final int %s = %d;\n", name, next)
 			next++
 		}
 		b.WriteString("    }\n")
@@ -802,7 +955,7 @@ func writeStubRSource(scratch, packageName string, sourceRoots []string) (string
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "R.kt"), []byte(b.String()), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "R.java"), []byte(b.String()), 0o600); err != nil {
 		return "", err
 	}
 	return filepath.Join(scratch, "r-src"), nil

@@ -40,7 +40,11 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 
 	logger.Step(fmt.Sprintf("Compiling %s...", filePath))
 
-	isJava := strings.HasSuffix(filePath, ".java")
+	// A console project may mix Kotlin and Java under src/: compile
+	// the whole source set so cross-references resolve, whichever
+	// entry file was named. A lone snippet compiles alone.
+	kotlinSources, javaSources := collectRunSources(input.ProjectPath, filePath)
+	isJava := len(kotlinSources) == 0
 	kotlincPath := ""
 	if !isJava {
 		var err error
@@ -69,35 +73,45 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		sdkPath = ""
 	}
 
-	// Compile the source. Java goes through javac: kotlinc accepts
-	// .java files only alongside Kotlin sources and fails a lone
-	// Java file with javac's "no source files".
-	var compileCmd *exec.Cmd
-	if isJava {
-		javacPath := findJavac()
+	// Compile the sources: Kotlin first with Java files as symbol
+	// inputs, then javac with the Kotlin output on its classpath —
+	// the same order as the APK build. A lone Java file goes
+	// straight to javac (kotlinc fails it with "no source files").
+	classpath := tmpDir
+	if sdkPath != "" {
+		classpath += string(os.PathListSeparator) + sdkPath
+	}
+	compile := func(cmd *exec.Cmd) error {
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			if len(output) > 64*1024 {
+				output = output[len(output)-64*1024:]
+			}
+			return fmt.Errorf("compilation failed: %s\n%s", err.Error(), string(output))
+		}
+		return nil
+	}
+	if !isJava {
+		compileArgs := append(append([]string(nil), kotlinSources...), javaSources...)
+		compileArgs = append(compileArgs, "-d", tmpDir, "-cp", classpath, "-jvm-target", "17")
+		runArgv := kotlincArgv(kotlincPath, uc.tools.ToolsDir())
+		compileCmd := withJDKEnv(exec.CommandContext(ctx, runArgv[0], append(runArgv[1:], compileArgs...)...), uc.tools.ToolsDir())
+		if err := compile(compileCmd); err != nil {
+			return nil, err
+		}
+	}
+	if len(javaSources) > 0 {
+		javacPath, err := tools.ResolveJavac(uc.tools.ToolsDir())
+		if err != nil || javacPath == "" {
+			javacPath = findJavac()
+		}
 		if javacPath == "" {
 			return nil, fmt.Errorf("a JDK 21 is required to run Java files; install it and set JAVA_HOME or put it on the PATH")
 		}
-		compileArgs := []string{"-d", tmpDir}
-		if sdkPath != "" {
-			compileArgs = append(compileArgs, "-cp", sdkPath)
+		run := func(cmd *exec.Cmd) ([]byte, error) { return cmd.CombinedOutput() }
+		if err := compileJavaSources(ctx, javacPath, classpath, tmpDir, javaSources, true, run); err != nil {
+			return nil, fmt.Errorf("compilation failed: %s", err.Error())
 		}
-		compileArgs = append(compileArgs, filePath)
-		compileCmd = withJDKEnv(exec.CommandContext(ctx, javacPath, compileArgs...), uc.tools.ToolsDir())
-	} else {
-		compileArgs := []string{filePath, "-d", tmpDir}
-		if sdkPath != "" {
-			compileArgs = append(compileArgs, "-cp", sdkPath)
-		}
-		runArgv := kotlincArgv(kotlincPath, uc.tools.ToolsDir())
-		compileCmd = withJDKEnv(exec.CommandContext(ctx, runArgv[0], append(runArgv[1:], compileArgs...)...), uc.tools.ToolsDir())
-	}
-	output, err := compileCmd.CombinedOutput()
-	if err != nil {
-		if len(output) > 64*1024 {
-			output = output[len(output)-64*1024:]
-		}
-		return nil, fmt.Errorf("compilation failed: %s\n%s", err.Error(), string(output))
 	}
 
 	logger.Success("Compiled")
@@ -130,7 +144,7 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 		// have it when the compiler came from `tamk setup`.
 		kotlinBin := filepath.Join(filepath.Dir(kotlincPath), "kotlin")
 		if _, err := os.Stat(kotlinBin); err != nil {
-			kotlinBin = "kotlin"
+			kotlinBin = filepath.Base(kotlinBin)
 		}
 		runCmd = withJDKEnv(exec.CommandContext(ctx, kotlinBin, "-cp", classpath, mainClass), uc.tools.ToolsDir())
 	}
@@ -148,6 +162,34 @@ func (uc *RunUseCase) Execute(ctx context.Context, input RunInput) (*RunOutput, 
 	return &RunOutput{ExitCode: 0}, nil
 }
 
+// collectRunSources returns the Kotlin and Java files to compile
+// for a run: every source under src/ (tests excluded) when the
+// entry file lives there — a mixed console project — else just the
+// entry file itself.
+func collectRunSources(projectPath, filePath string) (kotlin, java []string) {
+	srcDir := filepath.Join(projectPath, "src")
+	if rel, err := filepath.Rel(srcDir, filePath); err == nil &&
+		rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		for _, f := range collectSourcesByExt(srcDir, ".kt") {
+			if !strings.Contains(filepath.ToSlash(f), "/src/test/") {
+				kotlin = append(kotlin, f)
+			}
+		}
+		for _, f := range collectSourcesByExt(srcDir, ".java") {
+			if !strings.Contains(filepath.ToSlash(f), "/src/test/") {
+				java = append(java, f)
+			}
+		}
+		if len(kotlin)+len(java) > 0 {
+			return kotlin, java
+		}
+	}
+	if strings.HasSuffix(filePath, ".java") {
+		return nil, []string{filePath}
+	}
+	return []string{filePath}, nil
+}
+
 func (uc *RunUseCase) findSourceFile(projectPath, fileName string) (string, error) {
 	if fileName == "" {
 		// Look for Main.kt or Main.java in src/
@@ -162,7 +204,7 @@ func (uc *RunUseCase) findSourceFile(projectPath, fileName string) (string, erro
 				return c, nil
 			}
 		}
-		return "", fmt.Errorf("no source file found in %s/src/", projectPath)
+		return "", fmt.Errorf("no Main.kt or Main.java found in %s/src/", projectPath)
 	}
 
 	// Use provided filename; it must stay inside the project.

@@ -118,6 +118,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase, cfg *config.Config) *cobra.C
 		webURL        string
 		webMode       string
 		framework     string
+		language      string
 		icon          string
 		iconFile      string
 		authReturn    string
@@ -125,7 +126,7 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase, cfg *config.Config) *cobra.C
 
 	// Every flag that makes creation non-interactive. Plain
 	// 'tamk create' (none of them typed) is the wizard.
-	createFlags := []string{"name", "template", "type", "version", "company", "author", "url", "web-mode", "framework", "icon", "icon-file", "auth-return-url"}
+	createFlags := []string{"name", "template", "type", "version", "company", "author", "url", "web-mode", "framework", "language", "icon", "icon-file", "auth-return-url"}
 
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -134,15 +135,17 @@ func newCreateCmd(uc *usecase.CreateProjectUseCase, cfg *config.Config) *cobra.C
 wizard, pass --template for a named template, or pass --name and
 --type for a plain starter:
 
-  tamk create --template simple            notify app (XML notifications)
-  tamk create --template counter           Counter app (Compose)
+  tamk create --template simple            notify app (XML, Kotlin)
+  tamk create --template counter           Counter app (Compose, Kotlin)
+  tamk create --template javaLab           JavaLab app (XML, Java)
   tamk create --template webLab            WebLab app (WebApp, internal)
   tamk create --template webLab --web-mode external --url https://example.com
-  tamk create --name MyApp --type ui_apk   plain starter by type
+  tamk create --name MyApp --type ui_apk --language java
+                                          plain Java starter by type
   tamk create --template author/name@1.0.0 --name MyApp
                                           installed community template
 
-A template implies its type and framework and supplies a default
+A template implies its type, framework and language and supplies a default
 app name when --name is omitted (an informed name always wins).
 Template names ignore case: weblab, WEBLAB and webLab are the same
 template. Run 'tamk templates' (or 'tamk create --list-templates')
@@ -175,6 +178,7 @@ for the full list.`,
 					webURL:     webURL,
 					webMode:    webMode,
 					framework:  framework,
+					language:   language,
 					icon:       icon,
 					iconFile:   iconFile,
 					authReturn: authReturn,
@@ -188,7 +192,7 @@ for the full list.`,
 			// never what they meant.
 			for _, flag := range createFlags {
 				if changed[flag] {
-					return fmt.Errorf("non-interactive create needs --template <simple|counter|webLab> or --name and --type (e.g. tamk create --template simple, or tamk create --name MyApp --type ui_apk); run plain 'tamk create' for the wizard")
+					return fmt.Errorf("non-interactive create needs --template <simple|counter|javaLab|webLab> or --name and --type (e.g. tamk create --template simple, or tamk create --name MyApp --type ui_apk); run plain 'tamk create' for the wizard")
 				}
 			}
 			return createProjectInteractive(cmd.Context(), uc)
@@ -196,7 +200,7 @@ for the full list.`,
 	}
 
 	cmd.Flags().StringVarP(&name, "name", "n", "", "Project name (with --template, defaults to the template's app name)")
-	cmd.Flags().StringVar(&template, "template", "", "Named template: simple, counter, webLab (case-insensitive; see 'tamk templates')")
+	cmd.Flags().StringVar(&template, "template", "", "Named template: simple, counter, javaLab, webLab (case-insensitive; see 'tamk templates')")
 	cmd.Flags().BoolVar(&listTemplates, "list-templates", false, "List the named templates and exit")
 	cmd.Flags().StringVarP(&projType, "type", "t", "", "Project type: ui_apk, webapp, console (implied by --template)")
 	cmd.Flags().StringVarP(&version, "version", "v", "1.0.0", "Version (SEMVER)")
@@ -207,6 +211,7 @@ for the full list.`,
 	cmd.Flags().StringVar(&webURL, "url", "", "WebApp URL (for webapp type / webLab external mode)")
 	cmd.Flags().StringVar(&webMode, "web-mode", "internal", "Web content mode: internal, external")
 	cmd.Flags().StringVar(&framework, "framework", "xml", "UI framework: xml or compose (implied by --template)")
+	cmd.Flags().StringVar(&language, "language", "kotlin", "Primary source language: kotlin, java or mixed (implied by --template; Compose/WebApp java is recorded as mixed)")
 	cmd.Flags().StringVar(&icon, "icon", "default", "External WebApp icon: default, site (favicon) or local")
 	cmd.Flags().StringVar(&iconFile, "icon-file", "", "Local icon image for --icon local (PNG, JPEG, WebP or ICO)")
 	cmd.Flags().StringVar(&authReturn, "auth-return-url", "", "External WebApp sign-in return link: deep link (myapp://auth/callback) or https app link the site redirects to after Custom Tab sign-in")
@@ -263,12 +268,14 @@ sizes and delta); --report-json prints the report.`,
 			// (interactive) or reported in one short block, never
 			// discovered mid-build.
 			if err := ensureToolsResolved(ctx,
-				uc.MissingBuildTools(ctx, debug, targets),
+				uc.MissingBuildToolsFor(ctx, projPath, guardian, debug, targets),
 				uc.DownloadMissingBuildTools,
-				func() []tools.MissingTool { return uc.MissingBuildTools(ctx, debug, targets) },
+				func() []tools.MissingTool { return uc.MissingBuildToolsFor(ctx, projPath, guardian, debug, targets) },
 			); err != nil {
 				return err
 			}
+
+			uc.WarnIncapableAlignmentTool(ctx, targets)
 
 			pwd, err := keystorePassword(false)
 			if err != nil {
@@ -442,7 +449,7 @@ func newRunCmd(tools tools.ToolManager) *cobra.Command {
 	return &cobra.Command{
 		Use:   "run [file]",
 		Short: "Execute Kotlin/Java snippet",
-		Long:  `Compile and run a Kotlin or Java file. If no file is specified, looks for Main.kt in src/`,
+		Long:  `Compile and run a Kotlin or Java file, or a console project (Main.kt, Main.java, or both together when mixed). If no file is specified, looks in src/.`,
 		Args:  maxArgs(1, "Run one file at a time: 'tamk run Main.kt'."),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, _ := os.Getwd()

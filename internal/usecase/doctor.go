@@ -213,6 +213,20 @@ func (uc *DoctorUseCase) toolCheck(ctx context.Context, name string, noProbe boo
 		check.Fix = "run 'tamk setup' to provision the pinned copy"
 		return check
 	}
+	if name == toolZipalign && !tools.ZipalignSupports16K(ctx, inspection.Reference) {
+		// The version is often unknowable (Termux packages carry no
+		// source.properties), but the capability is probed directly:
+		// without "-P" (Build-Tools 35+) no APK with native
+		// libraries can be aligned or verified for 16 KB pages.
+		check.Status = doctorStatusWarn
+		check.Detail = origin + ", but it cannot align or verify 16 KB native libraries (Android SDK Build-Tools 35 or newer is required); apps with native libraries targeting Android 15 or higher will stop instead of producing an unapproved APK"
+		if config.IsTermuxEnv() {
+			check.Fix = "pkg update && pkg install -y aapt"
+		} else {
+			check.Fix = "run 'tamk setup' to provision the pinned copy"
+		}
+		return check
+	}
 	if version != "" && version != "unknown" {
 		check.Detail = origin + ", version " + version
 	}
@@ -379,6 +393,43 @@ func (uc *DoctorUseCase) projectChecks(projectPath string) []DoctorCheck {
 				ID: "project.keystore", Name: "project keystore", Status: doctorStatusOK, Path: keystore,
 			})
 		}
+	}
+	// Language: recorded intent plus the sources actually on disk,
+	// and which compilers this project needs.
+	{
+		var kotlinCount, javaCount int
+		if project.Type == entity.ProjectTypeConsole {
+			srcDir := filepath.Join(projectPath, "src")
+			for _, f := range collectSourcesByExt(srcDir, ".kt") {
+				if !strings.Contains(filepath.ToSlash(f), "/src/test/") {
+					kotlinCount++
+				}
+			}
+			for _, f := range collectSourcesByExt(srcDir, ".java") {
+				if !strings.Contains(filepath.ToSlash(f), "/src/test/") {
+					javaCount++
+				}
+			}
+		} else {
+			sources := discoverProjectSources(projectPath,
+				filepath.Join(projectPath, "src", "main", "kotlin"))
+			kotlinCount, javaCount = len(sources.kotlin), len(sources.java)
+		}
+		needs := "javac (JDK 21)"
+		if projectNeedsKotlin(project, projectPath, false) || kotlinCount > 0 {
+			needs = "kotlinc and javac (JDK 21)"
+		}
+		status := doctorStatusOK
+		detail := fmt.Sprintf("%s, %d Kotlin and %d Java source(s); needs %s",
+			project.Language, kotlinCount, javaCount, needs)
+		if kotlinCount+javaCount == 0 && project.Type != entity.ProjectTypeWebApp {
+			status = doctorStatusWarn
+			detail += "; no sources found"
+		}
+		checks = append(checks, DoctorCheck{
+			ID: "project.language", Name: "project language", Status: status,
+			Detail: detail,
+		})
 	}
 	profiles := project.SortedProfileNames()
 	if len(profiles) > 0 {

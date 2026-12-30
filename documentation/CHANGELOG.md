@@ -6,8 +6,65 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Added
+
+- **Java is a first-class project language** (official and
+  experimental Gecko lines), with the new `javaLab` template
+  (JavaLab: XML task list in pure Java — persistence, persisted
+  system/light/dark theme, edge-to-edge insets, `TamkLog`, JUnit
+  test, no unused permissions). Projects record
+  `"language": "kotlin" | "java" | "mixed"` in `tamk.config`
+  (absent means Kotlin, so old projects are untouched) and the
+  build discovers real `.kt`/`.java` sources in both roots, so
+  mixed Kotlin+Java compiles in both directions (Kotlin first
+  with Java as symbols, then `javac` 17 against android.jar, the
+  Kotlin output, R and library jars; D8/R8 desugar for the
+  manifest minSdk). A pure-Java XML app needs no Kotlin compiler
+  and ships no kotlin-stdlib; generated `TamkLog`,
+  `TamkBuildProfile` and the release signature guard are Java in
+  a Java-only build. `--language` works on create by flag and
+  wizard (Compose/WebApp record `mixed`, their runtime is
+  Kotlin; Guardian stays a Kotlin module and says so in the
+  build log), and test/lint/preview/doctor/Gradle export-import/
+  MCP/library catalog all carry the language. Reference with
+  examples, limits and official links:
+  [documentation/JAVA.md](JAVA.md).
+- **Scan no longer flags a package name as DEX source
+  metadata**: a segment such as `javalab` contains `.java` but
+  is not a source file name; the check now requires a real
+  `Name.kt`/`Name.java` file name.
+
 ### Fixed
 
+- **16 KB page alignment is aligned and verified, never assumed**
+  (official and experimental Gecko lines): APKs with native
+  libraries were aligned with the legacy 4 KB page alignment
+  (`zipalign -p 4`), ELF alignment was never checked, and the AAB
+  never asked Play for 16 KB alignment — an app could build green
+  and still be rejected for 16 KB page devices. Now a distribution
+  build targeting Android 15 (API 35) or higher with native
+  libraries aligns uncompressed `.so` files to 16 KB
+  (`zipalign -P 16`, Build-Tools 35+), verifies the final signed
+  APK's entry offsets and every 64-bit library's ELF load-segment
+  and RELRO alignment itself, and fails with the named library and
+  the fix when any half cannot be proven. The AAB carries an
+  explicit bundle configuration (`PAGE_ALIGNMENT_16K`, native
+  libraries uncompressed) verified against the produced bundle.
+  A packaging tool without `-P` (pre-35 build-tools, including an
+  old Termux `aapt` package) is probed by capability, named by
+  `doctor`/setup and before the password prompt, and stops such a
+  build instead of silently producing an unapproved APK; setup
+  re-provisions the pinned copy where it can download. Debug
+  builds and targets below 35 warn and continue; apps without
+  native libraries are untouched. The dev assets rebuild no
+  longer signs an unaligned APK when alignment fails.
+- **Windows CI artifact collection no longer masks the real
+  failure**: the always-run collect step built paths from
+  `TAMK_WORK`, which only the isolation step sets, so a vet, test
+  or build failure before isolation also failed collection with a
+  null `Join-Path` base. It now collects whatever exists and says
+  so when isolation never ran; the original step failure remains
+  the job's failure.
 - **Preview fidelity tells the truth about this environment, and
   update respects its channel** (official and experimental Gecko
   lines): `list_previews`/`tamk preview --list` now probe for a

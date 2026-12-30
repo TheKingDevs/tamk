@@ -24,6 +24,7 @@ type createOptions struct {
 	webURL     string
 	webMode    string
 	framework  string
+	language   string
 	icon       string
 	iconFile   string
 	authReturn string
@@ -83,12 +84,16 @@ func renderTemplateList(width int) string {
 		"Template names ignore case (weblab = webLab). The default " +
 			"app name is used only when --name is not given; an " +
 			"informed name always wins.",
-		"A template implies its type (and framework), so --type and " +
-			"--framework may be omitted with --template; giving a " +
+		"A template implies its type, framework and language, so " +
+			"--type, --framework and --language may be omitted with " +
+			"--template; giving a " +
 			"conflicting value is an error. webLab takes --web-mode " +
 			"internal|external (external also needs --url).",
 		"Console and the plain starters stay available by type: " +
-			"tamk create --name MyApp --type ui_apk|webapp|console.",
+			"tamk create --name MyApp --type ui_apk|webapp|console, " +
+			"with --language kotlin|java|mixed (default kotlin; " +
+			"Compose and WebApp runtimes are Kotlin, so java there " +
+			"is recorded as mixed).",
 	}
 	for _, note := range notes {
 		for _, line := range wrapDisplay(note, textWidth) {

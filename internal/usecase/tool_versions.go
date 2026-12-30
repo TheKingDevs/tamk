@@ -85,14 +85,20 @@ func probeR8(ctx context.Context, r8Tool, probePath string) (version string, met
 // backstage detail, shown only with -V/--verbose) and reports
 // whether R8 can emit build metadata.
 func (uc *BuildProjectUseCase) logToolVersions(ctx context.Context, resolved buildTools, debug bool, probePath string) bool {
-	entries := []toolVersionEntry{
-		{toolKotlinc, resolved.kotlinc, func() string {
+	entries := []toolVersionEntry{}
+	if resolved.kotlinc != "" {
+		entries = append(entries, toolVersionEntry{toolKotlinc, resolved.kotlinc, func() string {
 			return probeToolVersion(ctx, []string{resolved.kotlinc, "-version"})
-		}},
-		{toolAAPT2, resolved.aapt2, func() string {
-			return probeToolVersion(ctx, []string{resolved.aapt2, "version"})
-		}},
+		}})
 	}
+	if resolved.javac != "" {
+		entries = append(entries, toolVersionEntry{toolJavac, resolved.javac, func() string {
+			return probeToolVersion(ctx, []string{resolved.javac, "-version"})
+		}})
+	}
+	entries = append(entries, toolVersionEntry{toolAAPT2, resolved.aapt2, func() string {
+		return probeToolVersion(ctx, []string{resolved.aapt2, "version"})
+	}})
 	r8Metadata := false
 	if debug {
 		entries = append(entries, toolVersionEntry{toolD8, resolved.d8, func() string {

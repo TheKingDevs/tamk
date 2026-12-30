@@ -65,7 +65,7 @@ func (m *embeddedToolManager) Setup() error {
 	// it away is part of setup, not a reason to re-provision.
 	migrateLegacyAndroidJar(m.cfg, m.toolsDir)
 	m.repairNestedKotlinc()
-	if m.IsSetup() {
+	if m.IsSetup() && m.zipalignReady() {
 		if userSDKJarExists(m.cfg, m.toolsDir) {
 			return nil
 		}
@@ -132,7 +132,10 @@ func (m *embeddedToolManager) downloadBuildTools() error {
 			missing = true
 		}
 	}
-	if !missing {
+	// A present but old zipalign (before Build-Tools 35, without
+	// "-P") cannot align or verify 16 KB native libraries; presence
+	// alone must not keep it in place across setup runs.
+	if !missing && m.zipalignReady() {
 		return nil
 	}
 	data, err := downloadFileVerified("build tools", buildToolsDownloadURL, BuildToolsWindowsSHA256)
@@ -582,4 +585,15 @@ func (m *embeddedToolManager) Inspect(name string) ToolInspection {
 		}
 	}
 	return inspection
+}
+
+// zipalignReady reports whether the managed zipalign.exe exists and
+// can align and verify 16 KB native libraries ("-P", Build-Tools
+// 35+). Setup re-downloads the pinned archive when it cannot.
+func (m *embeddedToolManager) zipalignReady() bool {
+	path := filepath.Join(m.toolsDir, "zipalign.exe")
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	return ZipalignSupports16K(context.Background(), path)
 }

@@ -93,9 +93,11 @@ func (m *systemToolManager) repairManagedTools() error {
 // validateDownloadableTools probes every downloadable tool the way
 // a build would run it and reports the ones that do not run: no
 // version at all, below the supported minimum, or a managed copy
-// reporting a version other than the pin. The one exception is a
-// PATH zipalign, whose unknown version is benign (no version flag,
-// no source.properties in the Termux package). Resolution alone
+// reporting a version other than the pin. A PATH zipalign's unknown
+// version is benign (no version flag, no source.properties in the
+// Termux package), but its 16 KB capability is probed directly: a
+// copy without "-P" cannot approve an APK with native libraries,
+// so setup does not call it ready. Resolution alone
 // never proves a tool runs — a script pointing at an interpreter
 // this device does not have resolves fine and fails every build —
 // so this probe is what setup's "ready" stands on.
@@ -108,6 +110,9 @@ func (m *systemToolManager) validateDownloadableTools(ctx context.Context) error
 		}
 		version, managed := probes[i].version, probes[i].managed
 		switch {
+		case name == toolZipalign && !m.zipalignSupports16K(ctx):
+			broken = append(broken, name+" (cannot align or verify 16 KB native libraries; Android SDK Build-Tools 35 or newer is required)")
+			brokenNames = append(brokenNames, name)
 		case version == unknownVersion && name == toolZipalign && !managed:
 			// Benign: see the version policy in versions.go.
 		case version == unknownVersion:
@@ -766,4 +771,15 @@ func (m *systemToolManager) resolveToolInspect(name string) string {
 		}
 	}
 	return managed
+}
+
+// zipalignSupports16K probes the resolved zipalign copy for the
+// "-P" capability (see ZipalignSupports16K). An unresolvable copy
+// does not support it.
+func (m *systemToolManager) zipalignSupports16K(ctx context.Context) bool {
+	path, err := m.Zipalign(ctx)
+	if err != nil {
+		return false
+	}
+	return ZipalignSupports16K(ctx, path)
 }

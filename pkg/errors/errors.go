@@ -24,7 +24,7 @@ func phaseStage(phase string) string {
 	switch phase {
 	case "aapt2_compile", "aapt2_link":
 		return "preparing resources"
-	case "kotlin_compile":
+	case "kotlin_compile", "java_compile":
 		return "compiling code"
 	case "d8":
 		return "preparing code"

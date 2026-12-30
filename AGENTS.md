@@ -30,7 +30,7 @@ The project abandons rigid code generation in favor of a **template-oriented arc
 - **Clean Architecture:** Dependency Rule enforced — domain → usecase → repository → delivery. Inner layers never import outer layers.
 - **Modularity:** Each project type (UI, Console, WebApp) is isolated in its own domain entity with use case orchestration.
 - **Template Engine:** Code generation via `.tmpl` files with placeholder injection (`{{NAME}}`, `{{PACKAGE}}`, etc.) in `internal/repository/filesystem/template_repository.go`.
-- **Tech Stack:** Go 1.26+ (core automation), Kotlin (Android templates), OpenJDK 21, Android SDK tools.
+- **Tech Stack:** Go 1.26+ (core automation), Kotlin/Java (Android templates; Java is a first-class project language, see documentation/JAVA.md), OpenJDK 21, Android SDK tools.
 - **HMR System:** Hot Module Replacement for real-time WebApp development with inline JS bridge + file watcher.
 - **Update System:** Automatic update checker via GitHub API with priority levels.
 - **Build Pipeline:** `go build ./cmd/tamk` → `bin/tamk` binary.
@@ -225,7 +225,7 @@ tamk/
 │   ├── logo.ascii                    # Logo art: full + compact variants
 │   └── images/logo.png
 ├── PRD/                             # Product requirements docs
-├── documentation/                   # 22 markdown docs + VERSIONING.txt
+├── documentation/                   # 30 markdown docs + VERSIONING.txt
 ├── .githooks/                       # Git hooks (pre-commit: fmt, vet, tests, bench)
 ├── .agents/
 │   └── hooks/                       # Agent lifecycle hooks (work-finished)
@@ -428,7 +428,7 @@ webView.settings.apply {
 6. **Kotlin Compile**: `kotlinc src/main/kotlin gen/ -cp <tools/{os}/android.jar> -d obj/`
 7. **D8 DEX**: `d8 --lib <tools/{os}/android.jar> --release --output . *.class`
 8. **Package DEX**: `zip -j app.apk classes.dex`
-9. **Zipalign**: `zipalign -f 4 app.apk app-unsigned.apk`
+9. **Zipalign**: `zipalign -f -P 16 4 app.apk app-unsigned.apk` when native libraries are packaged (`-f -p 4` without them); a distribution build targeting API 35+ then verifies the signed APK's 16 KB entry offsets and every 64-bit library's ELF/RELRO alignment, and the AAB carries an explicit `PAGE_ALIGNMENT_16K` bundle configuration — a tool without `-P` (pre-35 build-tools) stops such a build, never silently approves it
 10. **Sign**: `apksigner sign --ks keystore --ks-pass pass:xxx --out app-final.apk app-unsigned.apk`
 11. **Cleanup**: Remove temp files, save `.build_cache`
 

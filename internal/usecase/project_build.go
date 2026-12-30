@@ -196,7 +196,17 @@ func kotlinStdlibJar(kotlincPath string) string {
 // it crashes on launch; a missing stdlib is a build error, never a silent
 // omission.
 func dexInputJars(installed []string, kotlincPath string) ([]string, error) {
+	return dexInputJarsFor(installed, kotlincPath, true)
+}
+
+// dexInputJarsFor is dexInputJars with the language decision: a
+// Java-only build ships no Kotlin runtime unless the project
+// installed one as an explicit dependency.
+func dexInputJarsFor(installed []string, kotlincPath string, needsKotlin bool) ([]string, error) {
 	jars := append([]string(nil), installed...)
+	if !needsKotlin {
+		return jars, nil
+	}
 	for _, jar := range jars {
 		if strings.HasPrefix(filepath.Base(jar), "kotlin-stdlib") {
 			return jars, nil
@@ -405,8 +415,16 @@ func checkBuildable(project *entity.Project, projectPath string) error {
 // AAB targets additionally need bundletool. zipalign is part of
 // every APK build, so it is preflighted too instead of being
 // discovered after signing.
-func buildToolNames(debug bool, targets []entity.BuildTarget) []string {
-	names := []string{toolKeytool, toolJava, toolAAPT2, toolZipalign, toolKotlinc, toolApkSigner}
+// buildToolNamesFor lists the tools for a concrete project: the
+// Kotlin compiler is only required when Kotlin sources (or the
+// Compose/WebApp runtime, or Guardian) participate; javac is always
+// required (generated R classes, and Java sources when present).
+// An empty projectPath keeps the historical full list.
+func buildToolNamesFor(projPath string, project *entity.Project, guardian, debug bool, targets []entity.BuildTarget) []string {
+	names := []string{toolKeytool, toolJava, toolJavac, toolAAPT2, toolZipalign, toolApkSigner}
+	if projPath == "" || project == nil || projectNeedsKotlin(project, projPath, guardian) {
+		names = append(names, toolKotlinc)
+	}
 	if debug {
 		names = append(names, toolD8)
 	} else {
@@ -427,7 +445,18 @@ func buildToolNames(debug bool, targets []entity.BuildTarget) []string {
 // are not usable on this device, so the CLI can offer to install
 // them before asking for the keystore password.
 func (uc *BuildProjectUseCase) MissingBuildTools(ctx context.Context, debug bool, targets []entity.BuildTarget) []tools.MissingTool {
-	return tools.CheckMissing(ctx, uc.tools, buildToolNames(debug, targets))
+	return uc.MissingBuildToolsFor(ctx, "", false, debug, targets)
+}
+
+// MissingBuildToolsFor is MissingBuildTools for a concrete project
+// folder, so a Java-only project is not told to install the Kotlin
+// compiler it will never run.
+func (uc *BuildProjectUseCase) MissingBuildToolsFor(ctx context.Context, projPath string, guardian, debug bool, targets []entity.BuildTarget) []tools.MissingTool {
+	var project *entity.Project
+	if projPath != "" {
+		project, _ = uc.projRepo.Load(ctx, projPath)
+	}
+	return tools.CheckMissing(ctx, uc.tools, buildToolNamesFor(projPath, project, guardian, debug, targets))
 }
 
 // DownloadMissingBuildTools downloads the named tools tamk can fetch
@@ -439,7 +468,13 @@ func (uc *BuildProjectUseCase) DownloadMissingBuildTools(ctx context.Context, na
 // PreflightBuildToolsFor fails with one short, actionable block
 // when build tools are missing, for explicit targets.
 func (uc *BuildProjectUseCase) PreflightBuildToolsFor(ctx context.Context, debug bool, targets []entity.BuildTarget) error {
-	if missing := uc.MissingBuildTools(ctx, debug, targets); len(missing) > 0 {
+	return uc.PreflightBuildToolsForProject(ctx, "", false, debug, targets)
+}
+
+// PreflightBuildToolsForProject is PreflightBuildToolsFor scoped to
+// one project folder (see MissingBuildToolsFor).
+func (uc *BuildProjectUseCase) PreflightBuildToolsForProject(ctx context.Context, projPath string, guardian, debug bool, targets []entity.BuildTarget) error {
+	if missing := uc.MissingBuildToolsFor(ctx, projPath, guardian, debug, targets); len(missing) > 0 {
 		return fmt.Errorf("%s", tools.MissingGuidance(missing))
 	}
 	return nil
@@ -572,7 +607,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	// Tool preflight before password validation, hashing and library
 	// downloads: a missing JDK/aapt2/kotlinc must fail in seconds
 	// with the install command, not after minutes of preparation.
-	if err := uc.PreflightBuildToolsFor(ctx, input.Debug, input.Targets); err != nil {
+	if err := uc.PreflightBuildToolsForProject(ctx, input.ProjectPath, input.Guardian, input.Debug, input.Targets); err != nil {
 		return nil, err
 	}
 
@@ -603,6 +638,12 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	if err != nil {
 		return nil, err
 	}
+	// 16 KB page alignment is decided here, on the libraries that
+	// will actually be packaged, before the cache can approve a
+	// previous artifact and before the heavy stages run.
+	if err := uc.preflightPageAlignmentInput(ctx, project, input, env); err != nil {
+		return nil, err
+	}
 	if input.Locked {
 		lock, err := buildProjectLock(uc.cfg, env)
 		if err != nil {
@@ -627,7 +668,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 	// rebuilding must not report "Nothing changed" with the old
 	// site inside) and, for WebApps, the asset key identity.
 	currentHash := projectHash + ":" + env.fingerprint() +
-		fmt.Sprintf(":mode=%s:guardian=%v:hardening=%s:signer=%s:config=%s",
+		fmt.Sprintf(":mode=%s:guardian=%v:hardening=%s:pagealign=1:java=1:signer=%s:config=%s",
 			envName, input.Guardian, hardeningVersion, fingerprintKey(fingerprints),
 			configFingerprint(project)+":"+profileFingerprint(input.resolved))
 	if project.Type == entity.ProjectTypeWebApp && !input.Debug {
@@ -821,19 +862,28 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	}
 	defer os.Remove(unsignedDevAPK)
 
-	// Align before signing when zipalign is available, like the
-	// full pipeline; signing is the step that must not be skipped.
-	signInput := unsignedDevAPK
-	if zipalignPath, err := uc.tools.Zipalign(ctx); err == nil {
-		aligned := devAPK + ".aligned"
-		os.Remove(aligned)
-		if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", unsignedDevAPK, aligned)); err == nil {
-			signInput = aligned
-			defer os.Remove(aligned)
-		} else {
-			logger.Debug(fmt.Sprintf("aligning the dev APK failed, signing unaligned: %s", stageCause(out, err)))
+	// Align before signing, like the full pipeline. An alignment
+	// failure is a failed rebuild, never a silently unaligned APK:
+	// with native libraries the 16 KB alignment is verified on the
+	// repackaged artifact exactly as in a full build.
+	zipalignPath, err := uc.tools.Zipalign(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hasNative := apkHasNativeLibraries(unsignedDevAPK)
+	required := pageAlignmentRequired(project, input.Debug)
+	aligned := devAPK + ".aligned"
+	os.Remove(aligned)
+	defer os.Remove(aligned)
+	if err := uc.alignAPKPackage(ctx, zipalignPath, unsignedDevAPK, aligned, hasNative, required); err != nil {
+		return nil, err
+	}
+	if hasNative {
+		if err := gateAPKPageAlignment(aligned, required); err != nil {
+			return nil, err
 		}
 	}
+	signInput := aligned
 
 	signArgs := apksignerArgv(apksignerPath)
 	signArgs = append(signArgs, "sign",
@@ -846,6 +896,12 @@ func (uc *BuildProjectUseCase) AssetsOnlyBuild(ctx context.Context, input BuildI
 	signCmd.Env = append(os.Environ(), "TAMK_KS_PASS="+input.Password)
 	if err := uc.execute(signCmd); err != nil {
 		return nil, fmt.Errorf("failed to sign APK: %w", err)
+	}
+	if hasNative {
+		if err := gateAPKPageAlignment(devAPK+".signed", required); err != nil {
+			os.Remove(devAPK + ".signed")
+			return nil, err
+		}
 	}
 
 	if err := os.Rename(devAPK+".signed", devAPK); err != nil {
@@ -900,13 +956,15 @@ func stageDevAssets(projectPath, assetsDir, destAssets string, encrypted bool) e
 
 // buildTools holds resolved tool paths for one build.
 type buildTools struct {
-	aapt2     string
-	kotlinc   string
-	d8        string
-	r8        string
-	apksigner string
-	zipalign  string
-	sdk       string
+	aapt2      string
+	kotlinc    string
+	javac      string
+	usesKotlin bool
+	d8         string
+	r8         string
+	apksigner  string
+	zipalign   string
+	sdk        string
 }
 
 // buildPlan carries the per-build hardening state shared by the APK
@@ -972,9 +1030,17 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		return failedResult(entity.BuildPhaseAAPT2Compile, err.Error())
 	}
 
-	kotlincPath, err := uc.tools.KotlinCompiler(ctx)
+	usesKotlin := projectNeedsKotlin(project, projPath, input.Guardian)
+	kotlincPath := ""
+	if usesKotlin {
+		kotlincPath, err = uc.tools.KotlinCompiler(ctx)
+		if err != nil {
+			return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+		}
+	}
+	javacPath, err := tools.ResolveJavac(uc.cfg.ToolsDir)
 	if err != nil {
-		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+		return failedResult(entity.BuildPhaseJavaCompile, err.Error())
 	}
 
 	d8Path, err := uc.tools.D8(ctx)
@@ -1016,7 +1082,7 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 			return failedResult(entity.BuildPhaseZipalign, err.Error())
 		}
 	}
-	tools := buildTools{aapt2: aapt2Path, kotlinc: kotlincPath, d8: d8Path, r8: r8Path, apksigner: apksignerPath, zipalign: zipalignPath, sdk: sdkPath}
+	tools := buildTools{aapt2: aapt2Path, kotlinc: kotlincPath, javac: javacPath, usesKotlin: usesKotlin, d8: d8Path, r8: r8Path, apksigner: apksignerPath, zipalign: zipalignPath, sdk: sdkPath}
 
 	// Neutral scratch name: proto-format resources (the AAB) carry
 	// source paths, so the scratch directory name ships in the
@@ -1140,7 +1206,11 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 		}
 	}
 	if !input.Debug {
-		guardSrcDir, err := writeGuardSource(scratch, project.PackageName, fingerprints, guard)
+		writeGuard := writeGuardSource
+		if !usesKotlin {
+			writeGuard = writeGuardJavaSource
+		}
+		guardSrcDir, err := writeGuard(scratch, project.PackageName, fingerprints, guard)
 		if err != nil {
 			return failedResult(entity.BuildPhaseR8, err.Error())
 		}
@@ -1148,12 +1218,20 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	}
 	// Structured logging is generated into debug and release alike:
 	// 'tamk logs' reads the same tag and file either way.
-	logSrcDir, err := writeAppLogSource(scratch, project.PackageName)
+	writeLog := writeAppLogSource
+	if !usesKotlin {
+		writeLog = writeAppLogJavaSource
+	}
+	logSrcDir, err := writeLog(scratch, project.PackageName)
 	if err != nil {
 		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
 	}
 	plan.logSrcDir = logSrcDir
-	profileSrcDir, err := writeBuildProfileSource(scratch, project, input.resolved)
+	writeProfile := writeBuildProfileSource
+	if !usesKotlin {
+		writeProfile = writeBuildProfileJavaSource
+	}
+	profileSrcDir, err := writeProfile(scratch, project, input.resolved)
 	if err != nil {
 		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
 	}
@@ -1164,6 +1242,11 @@ func (uc *BuildProjectUseCase) executeBuild(ctx context.Context, project *entity
 	// the user believes is Guardian-protected, without the protection,
 	// is worse than not shipping it.
 	if input.Guardian {
+		if !discoverProjectSources(projPath, kotlinDir).usesKotlin() &&
+			project.Type != entity.ProjectTypeWebApp &&
+			project.UIFramework != entity.UIFrameworkCompose {
+			logger.Warn("Guardian security module is Kotlin; this build compiles it alongside your Java sources")
+		}
 		if err := uc.injectSecurityTemplates(project, projPath); err != nil {
 			return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
 		}
@@ -1283,6 +1366,8 @@ func (uc *BuildProjectUseCase) buildAPK(
 
 	logger.Debug("Packaging DEX into APK...")
 	entries := env.jniEntries()
+	hasNative := len(sortedNativeEntries(entries)) > 0
+	required := pageAlignmentRequired(project, input.Debug)
 	for _, dex := range dexFiles(plan.dexDir) {
 		entries[filepath.Base(dex)] = dex
 	}
@@ -1307,9 +1392,19 @@ func (uc *BuildProjectUseCase) buildAPK(
 	}
 
 	logger.Debug("Aligning (zipalign)...")
-	// -p page-aligns native libraries so they can be mapped directly.
-	if out, err := uc.executeOutput(exec.CommandContext(ctx, zipalignPath, "-f", "-p", "4", apkPath, unsignedPath)); err != nil {
-		return stageFailure(entity.BuildPhaseZipalign, out, err)
+	// Native libraries align to 16 KB pages ("-P 16", Build-Tools
+	// 35+); the legacy "-p" is 4 KB alignment and is only kept for
+	// apps without native libraries, or below the target where the
+	// 16 KB requirement does not apply and the tool is too old. The
+	// aligned artifact is then verified on its own bytes: running
+	// the tool is not the approval.
+	if err := uc.alignAPKPackage(ctx, zipalignPath, apkPath, unsignedPath, hasNative, required); err != nil {
+		return failedResult(entity.BuildPhaseZipalign, err.Error())
+	}
+	if hasNative {
+		if err := gateAPKPageAlignment(unsignedPath, required); err != nil {
+			return failedResult(entity.BuildPhaseZipalign, err.Error())
+		}
 	}
 
 	keystorePath := resolveKeystorePath(projPath, uc.cfg.Keystore)
@@ -1332,6 +1427,15 @@ func (uc *BuildProjectUseCase) buildAPK(
 	}
 	if err := assertNoMappingInPackage(finalPath); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, err.Error())
+	}
+	if hasNative {
+		// The signed artifact is the one that ships: prove the
+		// alignment survived signing, and do not leave a rejected
+		// APK behind to be distributed by mistake.
+		if err := gateAPKPageAlignment(finalPath, required); err != nil {
+			os.Remove(finalPath)
+			return failedResult(entity.BuildPhaseZipalign, err.Error())
+		}
 	}
 	if !input.Debug {
 		if err := uc.verifySignedCertificate(ctx, tools.apksigner, finalPath, plan.fingerprints); err != nil {
@@ -1441,6 +1545,8 @@ func (uc *BuildProjectUseCase) buildAAB(
 	}
 
 	// Native libraries from AARs go to base/lib/<abi>/.
+	hasNative := len(sortedNativeEntries(env.jniEntries())) > 0
+	required := pageAlignmentRequired(project, input.Debug)
 	for entry, src := range env.jniEntries() {
 		dest := filepath.Join(baseDir, filepath.FromSlash(entry))
 		if err := copyFileAtomic(src, dest); err != nil {
@@ -1461,9 +1567,18 @@ func (uc *BuildProjectUseCase) buildAAB(
 	if err != nil {
 		return failedResult(entity.BuildPhaseAABBuild, err.Error())
 	}
+	// The bundle configuration is explicit: native libraries stay
+	// uncompressed and Play is asked for 16 KB alignment in the APKs
+	// it generates (PAGE_ALIGNMENT_16K). The bundletool default is
+	// the legacy 4 KB request, which no ELF alignment can rescue.
+	bundleConfigPath := filepath.Join(plan.scratch, "bundle-config.json")
+	if err := os.WriteFile(bundleConfigPath, []byte(bundleConfig16K), 0o644); err != nil {
+		return failedResult(entity.BuildPhaseAABBuild, err.Error())
+	}
 	btArgs := toolArgv(bundletoolPath)
 	btArgs = append(btArgs, "build-bundle",
 		"--modules", moduleZip,
+		"--config", bundleConfigPath,
 		"--output", aabPath,
 	)
 	btCmd := exec.CommandContext(ctx, btArgs[0], btArgs[1:]...)
@@ -1476,6 +1591,11 @@ func (uc *BuildProjectUseCase) buildAAB(
 	if plan.r8MetadataPath != "" && fileExists(plan.r8MetadataPath) {
 		if err := addEntriesToZip(aabPath, map[string]string{r8MetadataEntry: plan.r8MetadataPath}); err != nil {
 			return failedResult(entity.BuildPhaseAABBuild, fmt.Sprintf("embed the optimization report in the app bundle: %v", err))
+		}
+	}
+	if hasNative {
+		if err := uc.gateAABPageAlignment(ctx, bundletoolPath, aabPath, required); err != nil {
+			return failedResult(entity.BuildPhaseAABBuild, err.Error())
 		}
 	}
 
@@ -1502,6 +1622,12 @@ func (uc *BuildProjectUseCase) buildAAB(
 	if err := assertNoMappingInPackage(finalPath); err != nil {
 		return failedResult(entity.BuildPhaseApkSign, err.Error())
 	}
+	if hasNative {
+		if err := uc.gateAABPageAlignment(ctx, bundletoolPath, finalPath, required); err != nil {
+			os.Remove(finalPath)
+			return failedResult(entity.BuildPhaseAABBuild, err.Error())
+		}
+	}
 
 	os.RemoveAll(objDir)
 	os.Remove(protoAPK)
@@ -1515,7 +1641,7 @@ func (uc *BuildProjectUseCase) buildAAB(
 	return &entity.BuildResult{Success: true, AABPath: finalPath}
 }
 
-// compileAndDex compiles Kotlin sources and converts to DEX. Shared
+// compileAndDex compiles Kotlin and/or Java sources and converts to DEX. Shared
 // between APK and AAB builds. Release runs R8 in full mode over the
 // classes and the linked resources (resourceIn -> resourceOut);
 // debug runs D8 with debug information and no shrinking.
@@ -1558,68 +1684,107 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
 	}
 
+	// Discover the actual sources: Kotlin, Java or both. The
+	// recorded language is intent; the files on disk decide, so
+	// adding a .java file to a Kotlin project (or the reverse)
+	// compiles without editing tamk.config.
+	sources := discoverProjectSources(projPath, kotlinDir)
+	generatedDirs := []string{plan.guardSrcDir, plan.logSrcDir, plan.profileSrcDir}
+	var generatedKotlin, generatedJava []string
+	for _, dir := range generatedDirs {
+		if dir == "" {
+			continue
+		}
+		generatedKotlin = append(generatedKotlin, collectSourcesByExt(dir, ".kt")...)
+		generatedJava = append(generatedJava, collectSourcesByExt(dir, ".java")...)
+	}
+	needsKotlin := sources.usesKotlin() || len(generatedKotlin) > 0
+	javaSources := append(append([]string(nil), sources.java...), generatedJava...)
+	if len(sources.kotlin) == 0 && len(javaSources) == 0 {
+		return failedResult(entity.BuildPhaseKotlinCompile,
+			"no Kotlin or Java sources found under src/main/kotlin or src/main/java")
+	}
+
 	// Generated R.java files must become bytecode: kotlinc reads Java
 	// sources for symbols but emits no .class for them, and library
 	// bytecode references R fields by package at runtime.
-	rCompiled, err := compileRClasses(ctx, genDir, objDir, tools.sdk, uc.executeOutput)
+	rCompiled, err := compileRClassesWith(ctx, tools.javac, genDir, objDir, tools.sdk, uc.executeOutput)
 	if err != nil {
-		return failedResult(entity.BuildPhaseKotlinCompile, err.Error())
+		return failedResult(entity.BuildPhaseJavaCompile, err.Error())
 	}
-	if !rCompiled && len(env.aarLibs) > 0 {
-		return failedResult(entity.BuildPhaseKotlinCompile,
-			"a JDK 21 is required to compile the library resources; install it and set JAVA_HOME or put it on the PATH")
+	if !rCompiled && (len(env.aarLibs) > 0 || len(javaSources) > 0) {
+		return failedResult(entity.BuildPhaseJavaCompile,
+			"a JDK 21 is required to compile Java sources and library resources; install it and set JAVA_HOME or put it on the PATH (run 'tamk doctor' to check)")
 	}
 
 	classpathParts := []string{tools.sdk, objDir}
 	classpathParts = append(classpathParts, env.classesJars()...)
 	classpath := strings.Join(classpathParts, string(os.PathListSeparator))
 
-	kotlinArgs := []string{kotlinDir}
-	if plan.guardSrcDir != "" {
-		kotlinArgs = append(kotlinArgs, plan.guardSrcDir)
-	}
-	if plan.logSrcDir != "" {
-		kotlinArgs = append(kotlinArgs, plan.logSrcDir)
-	}
-	if plan.profileSrcDir != "" {
-		kotlinArgs = append(kotlinArgs, plan.profileSrcDir)
-	}
-	if !rCompiled {
-		// No javac: kotlinc still needs R symbols; app R fields are
-		// final constants and inline into the app bytecode.
-		kotlinArgs = append(kotlinArgs, genDir)
-	}
-	kotlinArgs = append(kotlinArgs, "-cp", classpath, "-d", objDir)
-	if env.compose {
-		pluginJar := composeCompilerPluginJar(tools.kotlinc)
-		if pluginJar == "" {
-			return failedResult(entity.BuildPhaseKotlinCompile,
-				"the Compose compiler support was not found next to the Kotlin compiler; run 'tamk setup' to repair the build tools")
+	if needsKotlin {
+		// Kotlin first, Java sources as symbol inputs: kotlinc
+		// resolves Kotlin->Java references from them but emits no
+		// Java bytecode; javac below then sees the Kotlin output
+		// on its classpath for Java->Kotlin references.
+		kotlinArgs := []string{kotlinDir}
+		javaDir := filepath.Join(projPath, "src", "main", "java")
+		if len(collectSourcesByExt(javaDir, ".kt")) > 0 {
+			kotlinArgs = append(kotlinArgs, javaDir)
 		}
-		kotlinArgs = append(kotlinArgs, "-Xplugin="+pluginJar)
-	}
-	if env.compose || len(env.aarLibs) > 0 {
-		// AndroidX libraries are compiled for JVM 17; app bytecode
-		// inlining their inline functions must target the same level.
-		// The dexer desugars for the manifest minSdk.
+		for _, dir := range generatedDirs {
+			if dir != "" && len(collectSourcesByExt(dir, ".kt")) > 0 {
+				kotlinArgs = append(kotlinArgs, dir)
+			}
+		}
+		kotlinArgs = append(kotlinArgs, javaSources...)
+		if !rCompiled {
+			// No javac: kotlinc still needs R symbols; app R fields are
+			// final constants and inline into the app bytecode.
+			kotlinArgs = append(kotlinArgs, genDir)
+		}
+		kotlinArgs = append(kotlinArgs, "-cp", classpath, "-d", objDir)
+		if env.compose {
+			pluginJar := composeCompilerPluginJar(tools.kotlinc)
+			if pluginJar == "" {
+				return failedResult(entity.BuildPhaseKotlinCompile,
+					"the Compose compiler support was not found next to the Kotlin compiler; run 'tamk setup' to repair the build tools")
+			}
+			kotlinArgs = append(kotlinArgs, "-Xplugin="+pluginJar)
+		}
+		// App bytecode always targets JVM 17, the level AndroidX
+		// libraries and Java sources use; the dexer desugars for
+		// the manifest minSdk. One level for every language keeps
+		// mixed references valid in both directions.
 		kotlinArgs = append(kotlinArgs, "-jvm-target", "17")
+		if !debug {
+			// No SMAP/source-debug extension (it embeds file names and line
+			// mappings), no parameter-name assertions, assertions off.
+			kotlinArgs = append(kotlinArgs,
+				"-Xno-source-debug-extension",
+				"-Xno-param-assertions",
+				"-Xno-call-assertions",
+				"-Xno-receiver-assertions",
+				"-Xassertions=always-disable",
+			)
+		}
+		kotlinArgv := kotlincArgv(tools.kotlinc, uc.cfg.ToolsDir)
+		kotlinCmd := withJDKEnv(exec.CommandContext(ctx, kotlinArgv[0], append(kotlinArgv[1:], kotlinArgs...)...), uc.cfg.ToolsDir)
+		if out, err := uc.executeWithLoading("Compiling code", kotlinCmd); err != nil {
+			logger.Debug(fmt.Sprintf("Kotlin compile output: %s", stageCause(out, err)))
+			return stageFailure(entity.BuildPhaseKotlinCompile, out, err)
+		}
 	}
-	if !debug {
-		// No SMAP/source-debug extension (it embeds file names and line
-		// mappings), no parameter-name assertions, assertions off.
-		kotlinArgs = append(kotlinArgs,
-			"-Xno-source-debug-extension",
-			"-Xno-param-assertions",
-			"-Xno-call-assertions",
-			"-Xno-receiver-assertions",
-			"-Xassertions=always-disable",
-		)
-	}
-	kotlinArgv := kotlincArgv(tools.kotlinc, uc.cfg.ToolsDir)
-	kotlinCmd := withJDKEnv(exec.CommandContext(ctx, kotlinArgv[0], append(kotlinArgv[1:], kotlinArgs...)...), uc.cfg.ToolsDir)
-	if out, err := uc.executeWithLoading("Compiling code", kotlinCmd); err != nil {
-		logger.Debug(fmt.Sprintf("Kotlin compile output: %s", stageCause(out, err)))
-		return stageFailure(entity.BuildPhaseKotlinCompile, out, err)
+
+	if len(javaSources) > 0 {
+		// javac sees android.jar, the R/Kotlin output and the
+		// library jars. Errors are the compiler's own, file and
+		// line first, with no internal tool name in the stage.
+		run := func(cmd *exec.Cmd) ([]byte, error) {
+			return uc.executeWithLoading("Compiling code", cmd)
+		}
+		if err := compileJavaSources(ctx, tools.javac, classpath, objDir, javaSources, debug, run); err != nil {
+			return failedResult(entity.BuildPhaseJavaCompile, err.Error())
+		}
 	}
 
 	var classFiles []string
@@ -1633,7 +1798,7 @@ func (uc *BuildProjectUseCase) compileAndDex(
 		return failedResult(phase, "compiling produced no code to package")
 	}
 
-	libJars, err := dexInputJars(env.classesJars(), tools.kotlinc)
+	libJars, err := dexInputJarsFor(env.classesJars(), tools.kotlinc, needsKotlin)
 	if err != nil {
 		return failedResult(phase, err.Error())
 	}

@@ -263,7 +263,7 @@ func (s *shellState) showHelp() error {
 	entries := []entry{
 		{"help [topic]", "This list, or a command's full help: 'help device-use'"},
 		{"create [--template <name>]", "Create a project (wizard with no flags)"},
-		{"templates", "List the named templates (simple, counter, webLab)"},
+		{"templates", "List the named templates (simple, counter, javaLab, webLab)"},
 		{"build [-p <project>]", "Build APK/AAB (--target, --debug, --guardian, --parallel)"},
 		{"dev [-p <project>] [--no-ws]", "Development mode with live preview"},
 		{"run [file]", "Execute a Kotlin/Java file"},
@@ -275,7 +275,7 @@ func (s *shellState) showHelp() error {
 		{"doctor [--json] [-p <project>]", "Check tools, versions, disk, memory, devices"},
 		{"lock [--check]", "Write or verify tamk.lock.json"},
 		{"lint [--strict] [--json]", "Check the project as written (tamk rules)"},
-		{"test [--json]", "Run JVM unit tests from src/test/kotlin"},
+		{"test [--json]", "Run JVM unit tests (Kotlin and/or Java)"},
 		{"analyze <file.apk|file.aab>", "Inspect a built package"},
 		{"preview [-p <project>] [--list]", "PNG preview without installing the app"},
 		{"scan <file.apk|file.aab> [--deep]", "Security-scan a built package"},

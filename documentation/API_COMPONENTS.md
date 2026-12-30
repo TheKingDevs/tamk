@@ -134,7 +134,7 @@ func zipDir(source, target string) error  // Archive helper (zipDir)
 | `CompileKotlin(projectPath) error` | kotlinc -d obj/ |
 | `RunD8(projectPath) error` | d8 -> classes.dex |
 | `PackageDex(projectPath) error` | zip -j app.apk classes.dex |
-| `Zipalign(projectPath) error` | zipalign -f 4 |
+| `Zipalign(projectPath) error` | zipalign -f -P 16 4 with native libraries (16 KB pages), -f -p 4 without |
 | `Sign(projectPath, password) error` | apksigner sign |
 
 ### `internal/repository/filesystem/template_repository.go`
