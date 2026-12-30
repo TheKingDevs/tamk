@@ -175,11 +175,17 @@ verify downloads against its `SHA256SUMS.txt`.
 
 Requires the Gecko toolchain (`gecko` and `gpm`). No Go
 installation is needed to build or run this project. The beta
-is developed and tested against Gecko master `e4c53d66e` or
-newer (trimpath by default, cached run/test links, seeded
+is developed and tested against Gecko master `6c45553` or
+newer (network-confined `gpm`/driver — the driver never
+fetches, the lockfile is the graph — checksum-database
+transparency verification, the `crypto/tls` cross-signature
+fix, trimpath by default, cached run/test links, seeded
 standard-library cache, structured diagnostics with stable
 codes, `gecko cache`, opt-in `build -strip`, and a
 `gecko-lsp` with diagnostics, hover and go-to-definition).
+That toolchain was evaluated against the full beta suite on
+2026-12-30; the published v2.0.0-beta.5 still carries the
+previous `e4c53d66e` toolchain.
 Older toolchains may still build it, but the release script
 warns when the toolchain predates that point.
 

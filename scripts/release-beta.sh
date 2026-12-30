@@ -78,16 +78,21 @@ GECKO=$(find_tool "${GECKO_BIN:-}" gecko)
 GPM=$(find_tool "${GPM_BIN:-}" gpm)
 
 # Record which toolchain builds the artifacts, and warn (never
-# block) when it predates the features the beta is developed
-# against: trimpath by default, cached run/test links, the
-# seeded stdlib cache, structured diagnostics and `cache`.
-# The recommended toolchain is Gecko master e4c53d66e or
-# newer; see documentation/GECKO_MIGRATION.md.
+# block) when it clearly predates the beta's floor. The floor
+# is Gecko master 6c45553 or newer (network-confined
+# gpm/driver, checksum-database transparency verification and
+# the crypto/tls cross-signature fix), evaluated against the
+# full beta suite on 2026-12-30; see
+# documentation/GECKO_MIGRATION.md. The binary only reports
+# v1.0.0, so the probe below can only catch toolchains older
+# than the `cache` command — the builder still has to point
+# GECKO_BIN/GPM_BIN at a distribution built from the floor
+# commit or newer.
 echo "release-beta: toolchain $("$GECKO" version 2>/dev/null || echo unknown) at $GECKO"
 if ! "$GECKO" cache --help >/dev/null 2>&1; then
   echo "release-beta: warning: this Gecko has no 'cache' command;" >&2
-  echo "release-beta: it predates master e4c53d66e, the toolchain" >&2
-  echo "release-beta: the beta is tested with. Artifacts may differ." >&2
+  echo "release-beta: it predates the evaluated floor, Gecko" >&2
+  echo "release-beta: master 6c45553. Artifacts may differ." >&2
 fi
 STRIP_FLAG=""
 if [ "${TAMK_BETA_STRIP:-}" = 1 ]; then

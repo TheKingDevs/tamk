@@ -114,6 +114,25 @@ export class UpdateRepository extends UpdateContract {
     }
     var best = selectBestRelease(releases, current)
     if (best == null) {
+      // A stable-channel build (a git-describe development
+      // build included) with only a newer prerelease on
+      // offer gets the honest named answer, not a parse
+      // error and not a silent "no updates": the command
+      // says no stable update exists and that the
+      // experimental prerelease is a manual download. It
+      // is never cached and never installable.
+      if (current.Prerelease == "") {
+        var pre = newestPrerelease(releases, current)
+        if (pre != null) {
+          return &updateRepositoryEntity.UpdateInfo{
+            CurrentVersion: currentVersion,
+            LatestVersion:  updateRepositoryStrings.TrimPrefix(pre.TagName, "v"),
+            Level:          updateRepositoryEntity.UpdateLevelOptional,
+            ReleaseDate:    pre.PublishedAt,
+            PrereleaseOnly: true,
+          }, null
+        }
+      }
       return null, null
     }
     var latestTag = updateRepositoryStrings.TrimPrefix(best.TagName, "v")
@@ -298,11 +317,42 @@ func selectBestRelease(releases: []GithubRelease, current: updateRepositoryValue
     if (release.Draft || release.TagName == "") {
       continue
     }
-    if (release.Prerelease && current.Prerelease == "") {
+    var v, err = updateRepositoryValueobject.ParseVersion(updateRepositoryStrings.TrimPrefix(release.TagName, "v"))
+    if (err != null) {
+      continue
+    }
+    if ((release.Prerelease || v.Prerelease != "") && current.Prerelease == "") {
+      continue
+    }
+    if (!v.GreaterThan(current)) {
+      continue
+    }
+    if (best == null || v.GreaterThan(bestVersion)) {
+      best, bestVersion = release, v
+    }
+  }
+  return best
+}
+
+// newestPrerelease picks the newest non-draft prerelease
+// strictly newer than current, for the stable-channel
+// no-target answer. It is only ever named, never offered.
+func newestPrerelease(releases: []GithubRelease, current: updateRepositoryValueobject.Version): *GithubRelease {
+  var best: *GithubRelease
+  var bestVersion: updateRepositoryValueobject.Version
+  for (var i in releases) {
+    var release = &releases[i]
+    if (release.Draft || release.TagName == "") {
       continue
     }
     var v, err = updateRepositoryValueobject.ParseVersion(updateRepositoryStrings.TrimPrefix(release.TagName, "v"))
-    if (err != null || !v.GreaterThan(current)) {
+    if (err != null) {
+      continue
+    }
+    if (!release.Prerelease && v.Prerelease == "") {
+      continue
+    }
+    if (!v.GreaterThan(current)) {
       continue
     }
     if (best == null || v.GreaterThan(bestVersion)) {

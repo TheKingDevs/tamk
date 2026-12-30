@@ -36,6 +36,18 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **`tamk update` on a git-describe development build answers by
+  channel instead of failing to parse its own version** (official
+  and experimental Gecko lines): a stamp such as
+  `1.0.0-177-g06f745c` is a development build past the `v1.0.0`
+  tag on the stable channel (and `2.0.0-beta.5-3-gabcdef0` stays
+  on the beta channel), ordering after its tag and before any
+  later release, so its own tag is never offered as a downgrade.
+  With no stable release published, the command now says so
+  plainly — naming the experimental prerelease as a manual
+  download only — and exits like "no updates", instead of
+  `invalid current version` or a silent nothing. The readable
+  git-describe stamp is kept; the parser is what learned it.
 - **16 KB page alignment is aligned and verified, never assumed**
   (official and experimental Gecko lines): APKs with native
   libraries were aligned with the legacy 4 KB page alignment

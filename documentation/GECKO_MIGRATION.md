@@ -2063,3 +2063,63 @@ verification and the atomic swap, and afterwards reported
 published-beta to published-beta update. Reaching beta.5
 from beta.2/beta.3 remains one last manual download.
 Windows/macOS beta artifacts remain cross-built only.
+
+## Toolchain evaluation: Gecko master 6c45553 (2026-12-30)
+
+With the owner's explicit approval, the current Gecko master
+was evaluated as the beta's next toolchain. The master had
+advanced past the `b713ae5` first named, so the evaluated
+commit is fixed here: **`6c45553`** (merge of PR #8), built
+as a clean distribution from an isolated checkout with the
+pinned `go1.28rc1` bootstrap; the main Gecko checkout and
+its uncommitted LSP work were not touched. No release was
+published in this step; `6c45553` becomes the floor in
+`scripts/release-beta.sh` for the next beta, and the
+published v2.0.0-beta.5 still carries `e4c53d66e`.
+
+What the new master brings since `e4c53d66e` (25 commits)
+that matters to tamk:
+
+- **Network confinement** (PR #5): `gpm` installs and
+  verifies the dependency graph, manifest/lockfile git
+  clones are confined against config, redirect and DNS
+  rebinding, and the build driver never fetches — build,
+  run and test consume only installed, verified
+  dependencies. Proven here: `gpm install` closed the tamk
+  graph in 67.7s, and a bare `gecko test` without installed
+  dependencies refused naming `gpm install` instead of
+  fetching silently.
+- **Checksum-database transparency** (PR #8): `gpm`
+  verifies the sumdb transparency log under both pinned
+  keys, closing the earlier "no signature/Merkle
+  verification" residue for tamk's dependency installs.
+- **`crypto/tls` cross-signature fix** (PR #7, the
+  CVE-2026-78666 class): cached-session revalidation
+  rejects cross-signatures in `anyValidVerifiedChain`, so
+  the tamk binary's own HTTPS (update checks, downloads)
+  carries the fix the pinned Go reference does not have
+  yet.
+- **Audit waves** (PRs #1–#4): cache confinement, manifest
+  symlink/embed refusal, credential redaction in `gpm`,
+  strict test counts with a global deadline, and `lib/`
+  rewritten in current Gecko syntax (PR #6). Neutral to
+  positive for tamk; nothing in the beta had to change.
+
+Proof on the new toolchain, against the beta line including
+the git-describe update fix: full suite **646/646** (the
+643 of beta.5 plus the three new update cases), builds for
+linux/amd64 (43,311,826 bytes), android/arm64 (43,210,107)
+and windows/amd64 (151,221,760) — within ~12 KB of the
+beta.5 artifacts — and a real journey with the linux
+binary: `version` experimental, `doctor --json`
+schemaVersion 1, templates listing `javaLab`, JavaLab
+created, lint clean, JUnit 2/2, preview listing its
+layouts, MCP `tools/list` with the 21 tools, `tamk setup`
+in an isolated home and a signed release APK of JavaLab
+(149,369 bytes). Verdict: **approved as the next release's
+toolchain**. Residues unchanged: Windows/macOS artifacts
+cross-built only, no race detector on the experimental
+line, and the toolchain binary still reports only `v1.0.0`,
+so the release script's floor probe catches only
+pre-`cache` toolchains — the builder points it at the
+evaluated distribution explicitly.

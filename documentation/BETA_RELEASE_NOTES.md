@@ -10,52 +10,27 @@ the binary says `(experimental)`.
 - Version: `{{VERSION}}`
 - Commit: `{{COMMIT}}`
 - Built: `{{DATE}}`
-- Toolchain: Gecko master `e4c53d66e`, built from a clean
+- Toolchain: Gecko master `6c45553`, built from a clean
   tree (no uncommitted changes), artifacts unstripped so
   panic traces keep symbol names.
 
-## What is new since v2.0.0-beta.4
+## What is new since v2.0.0-beta.5
 
-- **Java is a first-class project language** — the new
-  `javaLab` named template (JavaLab: an XML task list in pure
-  Java, with persistence, persisted system/light/dark theme,
-  edge-to-edge insets, `TamkLog` and a JUnit test), plus
-  `--language kotlin|java|mixed` on create by flag, wizard and
-  MCP. Mixed Kotlin+Java compiles in both directions (Kotlin
-  first with Java as symbols, then `javac` 17; D8/R8 desugar
-  for the manifest minSdk). A pure-Java XML app needs no Kotlin
-  compiler and ships no kotlin-stdlib. Test, lint, preview,
-  doctor, Gradle export/import and the library catalog all
-  carry the language. Reference with examples and limits:
-  `documentation/JAVA.md`. Compose and the WebApp runtime stay
-  Kotlin (`java` there records `mixed`); Guardian stays a
-  Kotlin module and the build log says so.
-- **16 KB page alignment is aligned and verified, never
-  assumed** — a distribution build targeting Android 15
-  (API 35) or higher with native libraries aligns uncompressed
-  `.so` files to 16 KB (`zipalign -P 16`, Build-Tools 35+),
-  verifies the final signed APK's entry offsets and every
-  64-bit library's ELF load-segment and RELRO alignment
-  itself, and fails with the named library and the fix when
-  any half cannot be proven. The AAB carries an explicit
-  `PAGE_ALIGNMENT_16K` bundle configuration verified against
-  the produced bundle. A packaging tool without `-P` (pre-35
-  build-tools, including an old Termux `aapt` package) is
-  probed by capability, named by `doctor`/setup and before
-  the password prompt, and stops such a build instead of
-  silently producing an APK Play would reject. Debug builds
-  and targets below 35 warn and continue; apps without native
-  libraries are untouched.
-- **Windows test fixture and artifact collection fixed** —
-  the scan-tool PATH test fixture uses a Windows-resolvable
-  `jadx.bat` name, and CI artifact collection no longer masks
-  the real failure when a step fails before isolation.
-- **`tamk update` from v2.0.0-beta.4 reaches this release** —
-  beta.4 carries the channel-aware update, so beta-to-beta is
-  `tamk update` again, with checksum verification and the
-  atomic swap. **One last manual download** remains only for
-  v2.0.0-beta.2/v2.0.0-beta.3, whose binaries refuse
-  prerelease targets.
+- **Built with the current Gecko toolchain** — master
+  `6c45553`, evaluated against the full beta suite before
+  adoption: network-confined `gpm`/driver (the driver never
+  fetches; the lockfile is the dependency graph),
+  checksum-database transparency verification, and the
+  `crypto/tls` fix rejecting cross-signatures in cached
+  session revalidation.
+- **`tamk update` answers by channel on git-describe
+  development builds** — a stamp such as `1.0.0-177-g06f745c`
+  is a development build past its tag on the stable channel
+  (a beta stamp stays on the beta channel), ordering after
+  its tag and before any later release. With no stable
+  release published, the command says so plainly and names
+  the experimental prerelease as a manual download only,
+  instead of failing to parse its own version.
 
 Still present from earlier betas: the MCP server for AI
 clients (`tamk mcp [--workspace <dir>]`, 21 typed tools
