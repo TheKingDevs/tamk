@@ -95,6 +95,16 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Changed
 
+- **Experimental Gecko beta v2.0.0-beta.5 prerelease**: Java
+  as a first-class project language (the `javaLab` template,
+  `--language kotlin|java|mixed`) and the hard 16 KB
+  page-alignment gate above, plus the Windows test-fixture
+  and artifact-collection fixes, on the experimental line,
+  built with the Gecko toolchain (master `e4c53d66e`, clean
+  tree, unstripped artifacts). The published v2.0.0-beta.4
+  updates to it through `tamk update`; reaching it from
+  v2.0.0-beta.2 or v2.0.0-beta.3 is one last manual download.
+  See documentation/BETA_RELEASE_NOTES.md.
 - **Experimental Gecko beta v2.0.0-beta.4 prerelease**: the
   Termux-validation fixes above (honest preview fidelity per
   environment, internal WebApp wireframe fallback, footer

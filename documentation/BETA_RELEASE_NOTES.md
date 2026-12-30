@@ -14,54 +14,58 @@ the binary says `(experimental)`.
   tree (no uncommitted changes), artifacts unstripped so
   panic traces keep symbol names.
 
-## What is new since v2.0.0-beta.3
+## What is new since v2.0.0-beta.4
 
-This prerelease carries the fixes for everything the
-real-device validation of v2.0.0-beta.3 on Termux (opencode
-driving the MCP server as a common user would) found:
+- **Java is a first-class project language** — the new
+  `javaLab` named template (JavaLab: an XML task list in pure
+  Java, with persistence, persisted system/light/dark theme,
+  edge-to-edge insets, `TamkLog` and a JUnit test), plus
+  `--language kotlin|java|mixed` on create by flag, wizard and
+  MCP. Mixed Kotlin+Java compiles in both directions (Kotlin
+  first with Java as symbols, then `javac` 17; D8/R8 desugar
+  for the manifest minSdk). A pure-Java XML app needs no Kotlin
+  compiler and ships no kotlin-stdlib. Test, lint, preview,
+  doctor, Gradle export/import and the library catalog all
+  carry the language. Reference with examples and limits:
+  `documentation/JAVA.md`. Compose and the WebApp runtime stay
+  Kotlin (`java` there records `mixed`); Guardian stays a
+  Kotlin module and the build log says so.
+- **16 KB page alignment is aligned and verified, never
+  assumed** — a distribution build targeting Android 15
+  (API 35) or higher with native libraries aligns uncompressed
+  `.so` files to 16 KB (`zipalign -P 16`, Build-Tools 35+),
+  verifies the final signed APK's entry offsets and every
+  64-bit library's ELF load-segment and RELRO alignment
+  itself, and fails with the named library and the fix when
+  any half cannot be proven. The AAB carries an explicit
+  `PAGE_ALIGNMENT_16K` bundle configuration verified against
+  the produced bundle. A packaging tool without `-P` (pre-35
+  build-tools, including an old Termux `aapt` package) is
+  probed by capability, named by `doctor`/setup and before
+  the password prompt, and stops such a build instead of
+  silently producing an APK Play would reject. Debug builds
+  and targets below 35 warn and continue; apps without native
+  libraries are untouched.
+- **Windows test fixture and artifact collection fixed** —
+  the scan-tool PATH test fixture uses a Windows-resolvable
+  `jadx.bat` name, and CI artifact collection no longer masks
+  the real failure when a step fails before isolation.
+- **`tamk update` from v2.0.0-beta.4 reaches this release** —
+  beta.4 carries the channel-aware update, so beta-to-beta is
+  `tamk update` again, with checksum verification and the
+  atomic swap. **One last manual download** remains only for
+  v2.0.0-beta.2/v2.0.0-beta.3, whose binaries refuse
+  prerelease targets.
 
-- **Preview fidelity tells the truth about this environment**
-  — `list_previews` and `tamk preview --list` now probe for a
-  headless Chromium and the Android CLI and report the
-  fidelity, engine and setup warning generation will actually
-  deliver here; listing and generation share one plan, so a
-  Termux without those engines no longer hears `faithful` and
-  receives a wireframe or an error.
-- **WebApp preview without Chromium** — an internal WebApp
-  falls back to a labeled approximate wireframe drawn
-  statically from the local HTML (no JavaScript executed,
-  nothing fetched, no browser downloaded behind your back).
-  An external WebApp without a browser is `unavailable`
-  instead of an invented picture of a site never seen.
-- **Wireframe footer fits** — the approximate-preview label
-  is no longer clipped at the bottom edge at any supported
-  size, descenders included.
-- **`tamk update` respects its channel** — a prerelease build
-  updates to the next prerelease or the stable after it, a
-  stable build is never pushed onto a prerelease, and
-  drafts, same-version and downgrades are never offered,
-  with checksum verification and the atomic swap unchanged.
-  **One last manual download:** binaries published before
-  this fix (v2.0.0-beta.2, v2.0.0-beta.3) refuse prerelease
-  targets, so reaching v2.0.0-beta.4 from them is a manual
-  download; from v2.0.0-beta.4 on, beta-to-beta is
-  `tamk update` again.
-- **opencode setup documented** — `documentation/MCP.md`
-  now shows the opencode registration proven on a real
-  Termux device, next to the generic `mcpServers` form.
-
-Still present from v2.0.0-beta.3: the MCP server for AI
+Still present from earlier betas: the MCP server for AI
 clients (`tamk mcp [--workspace <dir>]`, 21 typed tools
 confined to the workspace, keystore password only from
 `TAMK_KEYSTORE_PASSWORD`, no pairing code, stdout JSON-RPC
 only), PNG app preview without installing (`tamk preview`,
-MCP `preview_app` returning image content), the full
-security scan (`tamk scan <apk|aab> [--deep]`, severity and
-confidence per finding, redacted evidence, ordered
-correction plan) and pinned jadx 1.5.7 / apktool 3.0.3 in
-`tamk setup --scan-tools` (SHA-256-pinned official
-artifacts, never in the default setup, a scan never
-downloads anything).
+honest fidelity per environment, internal WebApp wireframe
+fallback), the full security scan (`tamk scan <apk|aab>
+[--deep]`) and pinned jadx 1.5.7 / apktool 3.0.3 in
+`tamk setup --scan-tools`.
 
 ## What is proven
 
@@ -85,10 +89,10 @@ downloads anything).
   builds for the simple, counter (Compose) and webLab
   templates, with clean logs and the keystore password shown
   only as asterisks.
-- The test suite: 635 cases covering the migrated packages,
+- The test suite: 643 cases covering the migrated packages,
   including the MCP protocol, preview fidelity per
-  environment, scan findings and the channel-aware update
-  matrix.
+  environment, scan findings, the channel-aware update
+  matrix, the 16 KB alignment gate and Java/mixed projects.
 - On a real Android phone under Termux: the published
   v2.0.0-beta.3 artifact was driven end to end by opencode
   over MCP as a common user — projects created from the
@@ -100,10 +104,15 @@ downloads anything).
   then revalidated on the same device with a proof binary:
   honest `list_previews`, WebApp fallback wireframe and the
   footer fully inside the PNG.
-- A proof binary stamped v2.0.0-beta.2 with the update fix
-  updated itself to the real published v2.0.0-beta.3
-  artifact (checksum verified, atomic swap); a
-  stable-stamped proof binary was offered no prerelease.
+- Java proven end to end: the beta binary created javaLab,
+  ran its JUnit tests and lint, and built signed release APK
+  and AAB with no kotlin-stdlib in the DEX; on a real Termux
+  device javaLab was created, built and tested without
+  installing anything. The 16 KB gate was proven with a real
+  project carrying a native library: `.so` at a 16 KB
+  boundary, independent `zipalign -c -P 16` verification
+  successful, and a 4 KB-aligned ELF failing the preflight
+  naming the library.
 
 ## Known limits, stated plainly
 
@@ -129,13 +138,11 @@ downloads anything).
   camera/files/biometrics are not included. A real Gradle
   build of an exported project, macOS and Docker still lack
   proof on real systems.
-- **`tamk update` from an already-published beta still
-  needs one manual download**: v2.0.0-beta.2 and
-  v2.0.0-beta.3 binaries refuse prerelease targets, so they
-  cannot auto-update to v2.0.0-beta.4. Download this
-  prerelease manually once; from v2.0.0-beta.4 on,
-  beta-to-beta updates work through `tamk update`, and a
-  stable build is still never pushed onto a prerelease.
+- **`tamk update` from v2.0.0-beta.2/v2.0.0-beta.3 still
+  needs one manual download**: those binaries refuse
+  prerelease targets. From v2.0.0-beta.4 on, beta-to-beta
+  updates work through `tamk update`, and a stable build is
+  still never pushed onto a prerelease.
 - **Toolchain cache invalidation** is a named residue: a
   stale Gecko build cache once produced a spurious
   undefined-method error while building Gecko itself, cured
