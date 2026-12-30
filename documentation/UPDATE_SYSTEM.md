@@ -46,8 +46,15 @@ A seleção respeita o canal do binário em execução:
 - Draft nunca é instalável; mesma versão e downgrade nunca são
   oferecidos. A ordenação é semver completa, incluindo
   prerelease (`2.0.0-beta.3` > `2.0.0-beta.2`, `2.0.0` >
-  `2.0.0-beta.3`), e carimbos git-describe/build metadata não
-  mudam a ordem.
+  `2.0.0-beta.3`).
+- Build de desenvolvimento com carimbo git-describe
+  (`1.0.0-177-g06f745c`) pertence ao canal da versão base —
+  estável nesse exemplo, beta em `2.0.0-beta.5-3-gabcdef0` — e
+  ordena depois da própria tag e antes de qualquer release
+  posterior. Sem release estável publicada, `tamk update`
+  responde isso com clareza, nomeando a prerelease experimental
+  só como download manual, com a mesma saída de "sem
+  atualização"; nunca erro de parse da própria versão.
 
 A correção do canal vale a partir da próxima publicação de cada
 linha: binários já publicados que recusavam alvo prerelease

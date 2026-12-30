@@ -20,4 +20,11 @@ type UpdateInfo struct {
 	// when the release publishes one.
 	ChecksumURL string
 	ReleaseDate string
+	// PrereleaseOnly marks the honest no-target answer for a
+	// stable-channel build when the only newer release is an
+	// experimental prerelease: LatestVersion names it so the
+	// command can say it exists for manual download, but it
+	// is never installable by `tamk update` and carries no
+	// download URL.
+	PrereleaseOnly bool
 }
