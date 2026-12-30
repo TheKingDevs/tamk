@@ -107,6 +107,17 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Changed
 
+- **Experimental Gecko beta v2.0.0-beta.6 prerelease**: the
+  git-describe `tamk update` fix above on the experimental
+  line, built with the Gecko toolchain (master `6c45553`,
+  clean tree, unstripped artifacts; network-confined
+  `gpm`/driver, checksum-database transparency verification
+  and the `crypto/tls` cross-signature fix, evaluated
+  against the full 646-case beta suite). The published
+  v2.0.0-beta.5 updates to it through `tamk update`;
+  reaching it from v2.0.0-beta.2 or v2.0.0-beta.3 is one
+  last manual download. See
+  documentation/BETA_RELEASE_NOTES.md.
 - **Experimental Gecko beta v2.0.0-beta.5 prerelease**: Java
   as a first-class project language (the `javaLab` template,
   `--language kotlin|java|mixed`) and the hard 16 KB

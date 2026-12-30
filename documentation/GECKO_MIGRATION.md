@@ -2075,7 +2075,8 @@ pinned `go1.28rc1` bootstrap; the main Gecko checkout and
 its uncommitted LSP work were not touched. No release was
 published in this step; `6c45553` becomes the floor in
 `scripts/release-beta.sh` for the next beta, and the
-published v2.0.0-beta.5 still carries `e4c53d66e`.
+then-published v2.0.0-beta.5 still carried `e4c53d66e`.
+v2.0.0-beta.6 is the release built on this toolchain.
 
 What the new master brings since `e4c53d66e` (25 commits)
 that matters to tamk:

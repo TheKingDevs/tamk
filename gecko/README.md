@@ -1,10 +1,10 @@
-# tamk 2.0.0-beta.5 — experimental Gecko migration
+# tamk 2.0.0-beta.6 — experimental Gecko migration
 
 > **Experimental. Not the official tamk release.**
 >
 > This directory is the whole tamk program migrated from Go to
 > the Gecko language, published as the experimental prerelease
-> [v2.0.0-beta.5](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.5).
+> [v2.0.0-beta.6](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.6).
 > The official, supported version of tamk remains the Go
 > implementation on the `main` branch until the migration is
 > proven safe. Nothing built from here is a stable or official
@@ -18,7 +18,7 @@
 - `main` — official release line, in Go. Untouched by the migration.
 - `test` — where migration slices are attempted and proven.
 - `beta` — only slices that passed on `test` land here, as the base
-  of `tamk-2.0.0-beta.5`. Still experimental, still not official.
+  of `tamk-2.0.0-beta.6`. Still experimental, still not official.
 
 ## What is migrated
 
@@ -159,16 +159,24 @@ promises only the fidelity generation delivers, internal
 WebApp previews fall back to a labeled wireframe without
 Chromium, the wireframe footer fits the PNG, the opencode
 MCP setup is documented, and `tamk update` is channel-aware
-(beta builds update to the next beta; reaching beta.5 from
+(beta builds update to the next beta; reaching beta.6 from
 beta.2/beta.3 is one last manual download). v2.0.0-beta.5
 adds Java as a first-class project language (the `javaLab`
 template, `--language kotlin|java|mixed`, pure-Java projects
 with no Kotlin compiler and no kotlin-stdlib shipped) and the
 hard 16 KB page-alignment gate for distribution builds
-targeting API 35+ with native libraries.
+targeting API 35+ with native libraries. v2.0.0-beta.6 is
+built with Gecko master `6c45553` (network-confined
+`gpm`/driver, checksum-database transparency verification,
+the `crypto/tls` cross-signature fix) and fixes `tamk update`
+on git-describe development builds: the channel comes from
+the base tag, and a stable channel with no stable release
+published answers honestly, naming the prerelease as a
+manual download only. The published v2.0.0-beta.5 updates to
+it through `tamk update`.
 
 Ready-made binaries (no toolchain needed) are on the
-[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.5);
+[prerelease page](https://github.com/TheKingDevs/tamk/releases/tag/v2.0.0-beta.6);
 verify downloads against its `SHA256SUMS.txt`.
 
 ## Building
@@ -183,9 +191,9 @@ fix, trimpath by default, cached run/test links, seeded
 standard-library cache, structured diagnostics with stable
 codes, `gecko cache`, opt-in `build -strip`, and a
 `gecko-lsp` with diagnostics, hover and go-to-definition).
-That toolchain was evaluated against the full beta suite on
-2026-12-30; the published v2.0.0-beta.5 still carries the
-previous `e4c53d66e` toolchain.
+That toolchain was evaluated against the full beta suite
+(646/646) on 2026-12-30, and the published v2.0.0-beta.6
+carries it.
 Older toolchains may still build it, but the release script
 warns when the toolchain predates that point.
 
