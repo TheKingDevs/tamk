@@ -13,17 +13,20 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   in Compilation), replacing the old expansion on every surface:
   banner, version, help, installers, MCP, README and docs. The
   command, repository and binary names are unchanged.
-- **The `javaLab` template is now `taker`** (app `Taker`), a
+- **The `javaLab` template is now `tasker`** (app `Tasker`), a
   redesigned task inbox: true-black dark theme by default with
   an orange accent (no green tint), one-tap Dark/Light/Auto
-  segmented theme selector, search, categories, duration
-  badges and chips, visible delete plus long-press delete with
-  undo, and an original clipboard-and-clock launcher icon.
-  `javaLab` remains a deprecated creation alias, never listed.
-  This fixes the theme toggle needing two taps to leave dark on
-  a dark system (the old cycle passed through "system", which
-  looked unchanged) and long-press delete never firing (the
-  row's checkbox consumed the gesture).
+  segmented theme selector with a sliding indicator, search,
+  categories, duration badges and chips, add/edit with a
+  per-task icon and card color (the pencil toggles edit mode,
+  + always creates), visible delete plus long-press delete with
+  undo, and an original clipboard-and-clock launcher icon drawn
+  inside the adaptive-icon safe zone. `taker` and `javaLab`
+  remain deprecated creation aliases, never listed. This fixes
+  the theme toggle needing two taps to leave dark on a dark
+  system (the old cycle passed through "system", which looked
+  unchanged) and long-press delete never firing (the row's
+  checkbox consumed the gesture).
 
 ### Added
 

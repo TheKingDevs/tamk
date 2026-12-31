@@ -11,8 +11,8 @@ func TestLookupNamedTemplateCaseInsensitive(t *testing.T) {
 		"SIMPLE":  "simple",
 		"counter": "counter",
 		"Counter": "counter",
-		"taker":   "taker",
-		"TAKER":   "taker",
+		"tasker":  "tasker",
+		"TAKER":   "tasker",
 		"webLab":  "webLab",
 		"weblab":  "webLab",
 		"WEBLAB":  "webLab",
@@ -36,7 +36,7 @@ func TestNamedTemplateCatalog(t *testing.T) {
 	want := []NamedTemplate{
 		{Name: "simple", DefaultName: "notify", Type: ProjectTypeUIAPK, Framework: UIFrameworkXML},
 		{Name: "counter", DefaultName: "Counter", Type: ProjectTypeUIAPK, Framework: UIFrameworkCompose},
-		{Name: "taker", DefaultName: "Taker", Type: ProjectTypeUIAPK, Framework: UIFrameworkXML, Language: LanguageJava},
+		{Name: "tasker", DefaultName: "Tasker", Type: ProjectTypeUIAPK, Framework: UIFrameworkXML, Language: LanguageJava},
 		{Name: "webLab", DefaultName: "WebLab", Type: ProjectTypeWebApp},
 	}
 	if len(NamedTemplates) != len(want) {
@@ -51,7 +51,7 @@ func TestNamedTemplateCatalog(t *testing.T) {
 			t.Errorf("template %s has no description for the listing", got.Name)
 		}
 	}
-	if names := NamedTemplateNames(); names != "simple, counter, taker, webLab" {
+	if names := NamedTemplateNames(); names != "simple, counter, tasker, webLab" {
 		t.Errorf("NamedTemplateNames() = %q", names)
 	}
 }

@@ -10,6 +10,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -27,17 +28,30 @@ public final class TaskAdapter extends BaseAdapter {
         void onToggled(Task task, boolean done);
 
         void onDelete(Task task);
+
+        void onEdit(Task task);
     }
 
     private final Context context;
     private final LayoutInflater inflater;
     private final List<Task> visible = new ArrayList<>();
     private final Listener listener;
+    private boolean editMode;
 
     public TaskAdapter(Context context, Listener listener) {
         this.context = context;
         this.inflater = LayoutInflater.from(context);
         this.listener = listener;
+    }
+
+    /** Edit mode swaps the row action from delete to edit. */
+    public void setEditMode(boolean editMode) {
+        this.editMode = editMode;
+        notifyDataSetChanged();
+    }
+
+    public boolean editMode() {
+        return editMode;
     }
 
     /** Replaces the visible rows (already search-filtered). */
@@ -74,11 +88,13 @@ public final class TaskAdapter extends BaseAdapter {
             row = inflater.inflate(R.layout.item_task, parent, false);
         }
         Task task = getItem(position);
+        View badgeFrame = row.findViewById(R.id.task_badge_frame);
         TextView badge = row.findViewById(R.id.task_badge);
+        ImageView icon = row.findViewById(R.id.task_icon);
         TextView title = row.findViewById(R.id.task_title);
         TextView note = row.findViewById(R.id.task_note);
         TextView chip = row.findViewById(R.id.task_category);
-        TextView delete = row.findViewById(R.id.task_delete);
+        TextView action = row.findViewById(R.id.task_action);
 
         title.setText(task.title());
         title.setPaintFlags(task.done()
@@ -87,24 +103,50 @@ public final class TaskAdapter extends BaseAdapter {
         title.setAlpha(task.done() ? 0.45f : 1f);
         note.setText(task.note().isEmpty() ? task.category() : task.note());
         chip.setText(task.category());
-        chip.setBackground(pill(categoryColor(task.category()), 999));
+        chip.setBackground(pill(task.color() != 0
+                ? task.color() : categoryColor(task.category()), 999));
         chip.setTextColor(Color.WHITE);
 
-        badge.setText(task.done() ? "✓" : task.durationLabel());
-        badge.setBackground(circle(badgeColor(task)));
-        badge.setTextColor(badgeTextColor(task));
-        badge.setContentDescription(context.getString(
+        int badgeFill = task.color() != 0 && !task.done()
+                ? task.color() : badgeColor(task);
+        badgeFrame.setBackground(circle(badgeFill));
+        int iconRes = task.done() ? 0 : iconResource(task.icon());
+        if (iconRes != 0) {
+            badge.setText("");
+            icon.setImageResource(iconRes);
+            icon.setColorFilter(Color.WHITE);
+            icon.setVisibility(View.VISIBLE);
+        } else {
+            icon.setVisibility(View.GONE);
+            badge.setText(task.done() ? "✓" : task.durationLabel());
+        }
+        badge.setTextColor(task.color() != 0 && !task.done()
+                ? Color.WHITE : badgeTextColor(task));
+        badgeFrame.setContentDescription(context.getString(
                 task.done() ? R.string.mark_open : R.string.mark_done,
                 task.title()));
-        badge.setOnClickListener(view -> {
+        badgeFrame.setOnClickListener(view -> {
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             listener.onToggled(task, !task.done());
         });
-        delete.setContentDescription(
-                context.getString(R.string.delete_task, task.title()));
-        delete.setOnClickListener(view -> {
+        action.setText(editMode ? "✎" : "×");
+        action.setTextColor(editMode
+                ? resolve(R.attr.appAccent) : resolve(R.attr.appTextMuted));
+        action.setContentDescription(context.getString(
+                editMode ? R.string.edit_task : R.string.delete_task,
+                task.title()));
+        action.setOnClickListener(view -> {
             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            listener.onDelete(task);
+            if (editMode) {
+                listener.onEdit(task);
+            } else {
+                listener.onDelete(task);
+            }
+        });
+        row.setOnClickListener(view -> {
+            if (editMode) {
+                listener.onEdit(task);
+            }
         });
         // Long-press anywhere on the row deletes too, with the
         // same undo path as the visible action.
@@ -114,6 +156,28 @@ public final class TaskAdapter extends BaseAdapter {
             return true;
         });
         return row;
+    }
+
+    /** Drawable for an icon key, or 0 for the duration badge. */
+    static int iconResource(String icon) {
+        switch (icon == null ? "" : icon) {
+            case "folder": return R.drawable.ic_task_folder;
+            case "briefcase": return R.drawable.ic_task_briefcase;
+            case "heart": return R.drawable.ic_task_heart;
+            case "book": return R.drawable.ic_task_book;
+            case "gift": return R.drawable.ic_task_gift;
+            case "cart": return R.drawable.ic_task_cart;
+            case "plane": return R.drawable.ic_task_plane;
+            case "code": return R.drawable.ic_task_code;
+            case "music": return R.drawable.ic_task_music;
+            case "leaf": return R.drawable.ic_task_leaf;
+            case "star": return R.drawable.ic_task_star;
+            case "phone": return R.drawable.ic_task_phone;
+            case "wallet": return R.drawable.ic_task_wallet;
+            case "home": return R.drawable.ic_task_home;
+            case "check": return R.drawable.ic_task_check;
+            default: return 0;
+        }
     }
 
     private int badgeColor(Task task) {

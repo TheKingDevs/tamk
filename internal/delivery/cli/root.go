@@ -137,7 +137,7 @@ wizard, pass --template for a named template, or pass --name and
 
   tamk create --template simple            notify app (XML, Kotlin)
   tamk create --template counter           Counter app (Compose, Kotlin)
-  tamk create --template taker           Taker app (XML, Java)
+  tamk create --template tasker           Tasker app (XML, Java)
   tamk create --template webLab            WebLab app (WebApp, internal)
   tamk create --template webLab --web-mode external --url https://example.com
   tamk create --name MyApp --type ui_apk --language java
@@ -192,7 +192,7 @@ for the full list.`,
 			// never what they meant.
 			for _, flag := range createFlags {
 				if changed[flag] {
-					return fmt.Errorf("non-interactive create needs --template <simple|counter|taker|webLab> or --name and --type (e.g. tamk create --template simple, or tamk create --name MyApp --type ui_apk); run plain 'tamk create' for the wizard")
+					return fmt.Errorf("non-interactive create needs --template <simple|counter|tasker|webLab> or --name and --type (e.g. tamk create --template simple, or tamk create --name MyApp --type ui_apk); run plain 'tamk create' for the wizard")
 				}
 			}
 			return createProjectInteractive(cmd.Context(), uc)
@@ -200,7 +200,7 @@ for the full list.`,
 	}
 
 	cmd.Flags().StringVarP(&name, "name", "n", "", "Project name (with --template, defaults to the template's app name)")
-	cmd.Flags().StringVar(&template, "template", "", "Named template: simple, counter, taker, webLab (case-insensitive; see 'tamk templates')")
+	cmd.Flags().StringVar(&template, "template", "", "Named template: simple, counter, tasker, webLab (case-insensitive; see 'tamk templates')")
 	cmd.Flags().BoolVar(&listTemplates, "list-templates", false, "List the named templates and exit")
 	cmd.Flags().StringVarP(&projType, "type", "t", "", "Project type: ui_apk, webapp, console (implied by --template)")
 	cmd.Flags().StringVarP(&version, "version", "v", "1.0.0", "Version (SEMVER)")
