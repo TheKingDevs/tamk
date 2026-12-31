@@ -1,24 +1,44 @@
 package {{PACKAGE}};
 
-/** One task in the Taker inbox. */
+/** One task in the Tasker inbox. */
 public final class Task {
     public static final String CATEGORY_PERSONAL = "Personal";
     public static final String CATEGORY_WORK = "Work";
     public static final String CATEGORY_WELLBEING = "Wellbeing";
+
+    /** Icon keys the picker offers; "" means the duration badge. */
+    public static final String[] ICONS = {
+            "", "folder", "briefcase", "heart", "book", "gift",
+            "cart", "plane", "code", "music", "leaf", "star",
+            "phone", "wallet", "home", "check"
+    };
+
+    /** Card colors the picker offers; 0 means the automatic one. */
+    public static final int[] COLORS = {
+            0, 0xFF8E8E99, 0xFFF43F5E, 0xFFFF7A00, 0xFFF5C518,
+            0xFF16A34A, 0xFF0A64FF, 0xFF7C3AED, 0xFFEC4899
+    };
 
     private final long id;
     private final String title;
     private final String category;
     private final int durationMinutes;
     private final String note;
+    private final String icon;
+    private final int color;
     private boolean done;
 
     public Task(long id, String title, boolean done) {
-        this(id, title, done, CATEGORY_PERSONAL, 0, "");
+        this(id, title, done, CATEGORY_PERSONAL, 0, "", "", 0);
     }
 
     public Task(long id, String title, boolean done, String category,
             int durationMinutes, String note) {
+        this(id, title, done, category, durationMinutes, note, "", 0);
+    }
+
+    public Task(long id, String title, boolean done, String category,
+            int durationMinutes, String note, String icon, int color) {
         this.id = id;
         this.title = title;
         this.done = done;
@@ -26,6 +46,15 @@ public final class Task {
                 ? CATEGORY_PERSONAL : category;
         this.durationMinutes = Math.max(0, durationMinutes);
         this.note = note == null ? "" : note;
+        this.icon = icon == null ? "" : icon;
+        this.color = color;
+    }
+
+    /** Edited copy: same id and done state, new editable fields. */
+    public Task edited(String title, String category,
+            int durationMinutes, String icon, int color) {
+        return new Task(id, title, done, category, durationMinutes,
+                note, icon, color);
     }
 
     public long id() {
@@ -54,6 +83,15 @@ public final class Task {
 
     public String note() {
         return note;
+    }
+
+    public String icon() {
+        return icon;
+    }
+
+    /** Chosen card color, or 0 for the automatic badge color. */
+    public int color() {
+        return color;
     }
 
     /** Short badge text: "20m", "2h", or "?" when unscheduled. */

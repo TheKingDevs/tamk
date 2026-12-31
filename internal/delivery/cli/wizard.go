@@ -414,7 +414,7 @@ func createProjectInteractive(ctx context.Context, uc *usecase.CreateProjectUseC
 	}
 	closed := func() error {
 		if inputErr != nil {
-			return fmt.Errorf("wizard canceled: %w (run 'tamk create --template <simple|counter|taker|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
+			return fmt.Errorf("wizard canceled: %w (run 'tamk create --template <simple|counter|tasker|webLab>' or 'tamk create --name <name> --type <ui_apk|webapp|console>' for non-interactive creation)", inputErr)
 		}
 		return nil
 	}

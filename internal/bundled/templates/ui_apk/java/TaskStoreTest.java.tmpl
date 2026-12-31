@@ -56,6 +56,34 @@ class TaskStoreTest {
     }
 
     @Test
+    void editKeepsIdAndDoneAndChangesFields() {
+        Task task = new Task(7, "Old", true, Task.CATEGORY_WORK, 20,
+                "Today", "folder", 0xFF0A64FF);
+        Task edited = task.edited("New", Task.CATEGORY_PERSONAL, 45,
+                "heart", 0xFFF43F5E);
+        assertEquals(7, edited.id());
+        assertTrue(edited.done());
+        assertEquals("New", edited.title());
+        assertEquals(Task.CATEGORY_PERSONAL, edited.category());
+        assertEquals(45, edited.durationMinutes());
+        assertEquals("Today", edited.note());
+        assertEquals("heart", edited.icon());
+        assertEquals(0xFFF43F5E, edited.color());
+    }
+
+    @Test
+    void iconAndColorDefaultToAutomatic() {
+        Task task = new Task(1, "a", false);
+        assertEquals("", task.icon());
+        assertEquals(0, task.color());
+        assertEquals("", Task.ICONS[0]);
+        assertEquals(0, Task.COLORS[0]);
+        for (Task seed : TaskStore.seedTasks()) {
+            assertFalse(seed.icon().isEmpty());
+        }
+    }
+
+    @Test
     void durationBadgeLabels() {
         assertEquals("?", new Task(1, "a", false).durationLabel());
         assertEquals("20m", new Task(1, "a", false,

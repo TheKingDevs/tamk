@@ -10,38 +10,38 @@ import (
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 )
 
-// The taker template creates a pure-Java XML project: Java
+// The tasker template creates a pure-Java XML project: Java
 // sources under src/main/java, a Java JUnit test, no Kotlin
 // source anywhere, and the language recorded in tamk.config.
-func TestCreateTemplateTaker(t *testing.T) {
+func TestCreateTemplateTasker(t *testing.T) {
 	uc, _ := newTemplateCreateUC(t)
 	out, err := uc.Execute(context.Background(), CreateProjectInput{
 		Template: "TAKER", Version: "1.0.0", Company: "Developer",
 	})
 	if err != nil {
-		t.Fatalf("Execute(taker): %v", err)
+		t.Fatalf("Execute(tasker): %v", err)
 	}
-	if out.Project.Name != "Taker" || out.Project.Language != entity.LanguageJava ||
-		out.Project.Template != "taker" || out.Project.UIFramework != entity.UIFrameworkXML {
-		t.Errorf("project = %+v, want Taker/java/taker/xml", out.Project)
+	if out.Project.Name != "Tasker" || out.Project.Language != entity.LanguageJava ||
+		out.Project.Template != "tasker" || out.Project.UIFramework != entity.UIFrameworkXML {
+		t.Errorf("project = %+v, want Tasker/java/tasker/xml", out.Project)
 	}
 	for _, rel := range []string{
-		"src/main/java/com/developer/taker/MainActivity.java",
-		"src/main/java/com/developer/taker/Task.java",
-		"src/main/java/com/developer/taker/TaskStore.java",
-		"src/main/java/com/developer/taker/TaskAdapter.java",
-		"src/test/java/com/developer/taker/TaskStoreTest.java",
+		"src/main/java/com/developer/tasker/MainActivity.java",
+		"src/main/java/com/developer/tasker/Task.java",
+		"src/main/java/com/developer/tasker/TaskStore.java",
+		"src/main/java/com/developer/tasker/TaskAdapter.java",
+		"src/test/java/com/developer/tasker/TaskStoreTest.java",
 		"res/layout/activity_main.xml",
 		"res/layout/item_task.xml",
 	} {
 		if _, err := os.Stat(filepath.Join(out.ProjectPath, filepath.FromSlash(rel))); err != nil {
-			t.Errorf("taker file %s missing: %v", rel, err)
+			t.Errorf("tasker file %s missing: %v", rel, err)
 		}
 	}
 	activity := readProjectFile(t, out.ProjectPath,
-		"src/main/java/com/developer/taker/MainActivity.java")
+		"src/main/java/com/developer/tasker/MainActivity.java")
 	for _, want := range []string{
-		"package com.developer.taker;", "extends Activity",
+		"package com.developer.tasker;", "extends Activity",
 		"TamkLog.init(this)", "setContentView(R.layout.activity_main)",
 		"TaskStore", "MODE_NIGHT_YES",
 	} {
@@ -56,7 +56,7 @@ func TestCreateTemplateTaker(t *testing.T) {
 	// manifest asks for no permission the app does not use.
 	err = filepath.Walk(out.ProjectPath, func(path string, info os.FileInfo, err error) error {
 		if err == nil && strings.HasSuffix(path, ".kt") {
-			t.Errorf("taker carries a Kotlin source: %s", path)
+			t.Errorf("tasker carries a Kotlin source: %s", path)
 		}
 		return err
 	})
@@ -65,7 +65,7 @@ func TestCreateTemplateTaker(t *testing.T) {
 	}
 	manifest := readProjectFile(t, out.ProjectPath, "AndroidManifest.xml")
 	if strings.Contains(manifest, "android.permission.INTERNET") {
-		t.Errorf("taker manifest requests INTERNET it never uses:\n%s", manifest)
+		t.Errorf("tasker manifest requests INTERNET it never uses:\n%s", manifest)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestCreateStartersByLanguage(t *testing.T) {
 func TestCreateLanguageErrors(t *testing.T) {
 	uc, cfg := newTemplateCreateUC(t)
 	if _, err := uc.Execute(context.Background(), CreateProjectInput{
-		Template: "taker", Language: entity.LanguageKotlin, Version: "1.0.0", Company: "Developer",
+		Template: "tasker", Language: entity.LanguageKotlin, Version: "1.0.0", Company: "Developer",
 	}); err == nil || !strings.Contains(err.Error(), "conflicts") {
 		t.Errorf("template/language conflict error = %v", err)
 	}
@@ -241,11 +241,11 @@ func TestLibraryLanguages(t *testing.T) {
 	}
 }
 
-// A package segment that merely contains ".java" (taker) is not
+// A package segment that merely contains ".java" (tasker) is not
 // DEX source metadata; a real source file name is.
 func TestScanSourceMetadataPattern(t *testing.T) {
-	if dexSourceNamePattern.MatchString("com.developer.taker") {
-		t.Error("taker package matched as source metadata")
+	if dexSourceNamePattern.MatchString("com.developer.tasker") {
+		t.Error("tasker package matched as source metadata")
 	}
 	if !dexSourceNamePattern.MatchString("MainActivity.java") {
 		t.Error("MainActivity.java not matched as source metadata")

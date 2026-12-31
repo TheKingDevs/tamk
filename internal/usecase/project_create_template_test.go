@@ -203,7 +203,7 @@ func TestCreateTemplateInvalidAndConflicts(t *testing.T) {
 	_, err := uc.Execute(context.Background(), CreateProjectInput{
 		Template: "bogus", Version: "1.0.0", Company: "Developer",
 	})
-	if err == nil || !strings.Contains(err.Error(), "simple, counter, taker, webLab") {
+	if err == nil || !strings.Contains(err.Error(), "simple, counter, tasker, webLab") {
 		t.Errorf("invalid template error = %v, want the valid list", err)
 	}
 	_, err = uc.Execute(context.Background(), CreateProjectInput{

@@ -27,7 +27,7 @@ func TestRenderTemplateList(t *testing.T) {
 		for _, want := range []string{
 			"simple", "notify", "ui_apk (xml)", "notification lab",
 			"counter", "Counter", "ui_apk (compose)", "Compose tap counter",
-			"taker", "Taker", "ui_apk (xml) · java", "Taker task inbox",
+			"tasker", "Tasker", "ui_apk (xml) · java", "Tasker task inbox",
 			"webLab", "WebLab", "webapp", "internal assets or an external URL",
 			"weblab = webLab",
 		} {
@@ -92,7 +92,7 @@ func TestCreateTemplateFlagErrors(t *testing.T) {
 		return cmd.ExecuteContext(context.Background())
 	}
 	if err := run("create", "--template", "bogus"); err == nil ||
-		!strings.Contains(err.Error(), "simple, counter, taker, webLab") {
+		!strings.Contains(err.Error(), "simple, counter, tasker, webLab") {
 		t.Errorf("invalid template error = %v, want the valid list", err)
 	}
 	if err := run("create", "--template", "counter", "--type", "webapp"); err == nil ||

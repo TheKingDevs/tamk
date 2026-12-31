@@ -65,13 +65,13 @@ var NamedTemplates = []NamedTemplate{
 		Description: "Compose tap counter",
 	},
 	{
-		Name:        "taker",
-		Aliases:     []string{"javaLab"},
-		DefaultName: "Taker",
+		Name:        "tasker",
+		Aliases:     []string{"taker", "javaLab"},
+		DefaultName: "Tasker",
 		Type:        ProjectTypeUIAPK,
 		Framework:   UIFrameworkXML,
 		Language:    LanguageJava,
-		Description: "Taker task inbox in Java: XML views, search, categories, persistence, dark/light theme, tests",
+		Description: "Tasker task inbox in Java: XML views, search, categories, persistence, dark/light theme, tests",
 	},
 	{
 		Name:        "webLab",
@@ -100,7 +100,7 @@ func LookupNamedTemplate(name string) (NamedTemplate, bool) {
 }
 
 // NamedTemplateNames lists the canonical names for error messages,
-// e.g. "simple, counter, taker, webLab".
+// e.g. "simple, counter, tasker, webLab".
 func NamedTemplateNames() string {
 	names := make([]string, len(NamedTemplates))
 	for i, tmpl := range NamedTemplates {

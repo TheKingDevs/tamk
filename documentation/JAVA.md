@@ -11,15 +11,15 @@ short correct examples, and the honest limits.
 ## Create a Java project
 
 ```sh
-tamk templates                                # list, taker included
-tamk create --template taker                # ./Taker, XML + Java
+tamk templates                                # list, tasker included
+tamk create --template tasker                # ./Tasker, XML + Java
 tamk create --name MyApp --type ui_apk --language java
 tamk create --name MyApp --type ui_apk --language mixed
 tamk create --name MyCli --type console --language java
 tamk create --name MyCli --type console --language mixed
 ```
 
-`tamk create` without flags opens the wizard: `taker` is one of
+`tamk create` without flags opens the wizard: `tasker` is one of
 the named templates, and the custom/console paths ask for the
 language (Kotlin, Java or Mixed where the type allows it).
 
@@ -28,9 +28,9 @@ The language is recorded in `tamk.config`:
 ```json
 {
   "type": "ui_apk",
-  "template": "taker",
+  "template": "tasker",
   "language": "java",
-  "name": "Taker",
+  "name": "Tasker",
   "ui_framework": "xml"
 }
 ```
@@ -42,27 +42,29 @@ build itself discovers the real sources, so dropping a `.java`
 file into a Kotlin project — or a `.kt` file into a Java
 project — compiles without editing the config.
 
-## The taker template
+## The tasker template
 
-`taker` (default app `Taker`; the former name `javaLab` is
+`tasker` (default app `Tasker`; the former names `taker` and `javaLab` are
 still accepted as a deprecated alias on creation and never
 listed) is a small, complete XML app written in Java: a task
-inbox with search, categories, duration badges, add with
-category/duration, tap-the-badge to toggle done, visible and
+inbox with search, categories, duration badges, add/edit with
+category, duration, a per-task icon and card color (the pencil
+toggles edit mode, + always creates), tap-the-badge to toggle
+done, visible and
 long-press delete with undo, persisted on the device, with a
 dark-by-default (true black, orange accent) / light / system
-theme choice that survives restarts, edge-to-edge insets,
+theme choice with a sliding indicator that survives restarts, edge-to-edge insets,
 string resources and plurals, `TamkLog` logging and a JUnit
 test. It asks for no permission it does not use. Its sources
 are the worked example for this page:
 
 ```
-src/main/java/com/developer/taker/
+src/main/java/com/developer/tasker/
   MainActivity.java   screen, theme, insets, list wiring
   Task.java           one task (id, title, done)
   TaskStore.java      SharedPreferences + JSON persistence
   TaskAdapter.java    BaseAdapter for the ListView
-src/test/java/com/developer/taker/
+src/test/java/com/developer/tasker/
   TaskStoreTest.java  JUnit 5 test, run by 'tamk test'
 res/layout/activity_main.xml, res/layout/item_task.xml
 ```
@@ -167,7 +169,7 @@ public class MainActivity extends Activity {
 
 Override only what you need; always call `super`. State that
 must survive rotation goes in `onSaveInstanceState` (or a
-persisted store, like `TaskStore` in taker):
+persisted store, like `TaskStore` in tasker):
 
 ```java
 @Override
@@ -188,7 +190,7 @@ int opens = prefs.getInt("opens", 0) + 1;
 prefs.edit().putInt("opens", opens).apply();
 ```
 
-For structured data, taker's `TaskStore` shows the pattern:
+For structured data, tasker's `TaskStore` shows the pattern:
 serialize with `org.json` (bundled with Android) into one
 preference string. For larger data use files in
 `getFilesDir()` or add a database library from the catalog.
@@ -351,7 +353,7 @@ not import the generated support classes as user code.
 
 The MCP tools carry the same surface: `list_templates` reports
 each template's language plus the `languages` list,
-`create_app` accepts `template: "taker"` or
+`create_app` accepts `template: "tasker"` or
 `language: "kotlin" | "java" | "mixed"`, `list_apps` reports
 each project's language, and `build_app`, `test_app`,
 `lint_app`, `preview_app` and `scan_app` work on Java projects
@@ -367,7 +369,7 @@ unchanged. See [MCP.md](MCP.md).
   name not matching the file, `printStackTrace()`, hardcoded
   `http://` URLs, `System.out`/`System.err` in an Android app,
   and a recorded language that disagrees with the sources.
-- `tamk preview` renders Taker's XML layouts like any XML
+- `tamk preview` renders Tasker's XML layouts like any XML
   project: a labeled approximate wireframe, not a screenshot.
   Console Java/mixed projects preview from their sources.
 
