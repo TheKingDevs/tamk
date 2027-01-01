@@ -132,8 +132,8 @@ export class TemplateRepository extends TemplateContract {
       case "simple": {
         return notifyMappings(), null
       }
-      case "taker": {
-        return takerMappings(), null
+      case "tasker": {
+        return taskerMappings(), null
       }
       case "counter": {
         return uiApkMappings(true), null
@@ -214,30 +214,43 @@ func notifyMappings(): []templateEntity.TemplateMapping {
     }, iconMappings("xml")...)
 }
 
-// takerMappings is the taker template: the Taker task inbox
+// taskerMappings is the tasker template: the Tasker task inbox
 // in Java (activity, adapter, model, store, JVM test) with its
 // own true-black dark theme, orange accent and clipboard/clock
 // launcher icon.
-func takerMappings(): []templateEntity.TemplateMapping {
+func taskerMappings(): []templateEntity.TemplateMapping {
   return append([]templateEntity.TemplateMapping{
       templateEntity.TemplateMapping{Dest: manifestDest, Template: "xml/AndroidManifestJava.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_taker.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/layout/activity_main.xml", Template: "xml/activity_main_tasker.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/layout/item_task.xml", Template: "xml/item_task.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/layout/dialog_add_task.xml", Template: "xml/dialog_add_task.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/values/strings.xml", Template: "xml/strings_taker.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/values/styles.xml", Template: "xml/styles_taker.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/values/colors.xml", Template: "xml/colors_taker.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/values-night/colors.xml", Template: "xml/colors_taker_night.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/strings.xml", Template: "xml/strings_tasker.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/styles.xml", Template: "xml/styles_tasker.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values/colors.xml", Template: "xml/colors_tasker.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/values-night/colors.xml", Template: "xml/colors_tasker_night.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/values/attrs.xml", Template: "xml/attrs_notify.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_taker_background.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/drawable/ic_taker_mark.xml", Template: "xml/ic_taker_mark.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_launcher_background.xml", Template: "xml/icon_tasker_background.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_tasker_mark.xml", Template: "xml/ic_tasker_mark.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/drawable/pill_surface.xml", Template: "xml/pill_surface.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/drawable/undo_surface.xml", Template: "xml/undo_surface.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/drawable/segment_selected.xml", Template: "xml/segment_selected.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/drawable/segment_idle.xml", Template: "xml/segment_idle.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/drawable/icon_circle.xml", Template: "xml/icon_circle.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_taker_adaptive.xml.tmpl"},
-      templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_taker_adaptive.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_folder.xml", Template: "xml/ic_task_folder.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_briefcase.xml", Template: "xml/ic_task_briefcase.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_heart.xml", Template: "xml/ic_task_heart.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_book.xml", Template: "xml/ic_task_book.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_gift.xml", Template: "xml/ic_task_gift.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_cart.xml", Template: "xml/ic_task_cart.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_plane.xml", Template: "xml/ic_task_plane.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_code.xml", Template: "xml/ic_task_code.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_music.xml", Template: "xml/ic_task_music.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_leaf.xml", Template: "xml/ic_task_leaf.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_star.xml", Template: "xml/ic_task_star.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_phone.xml", Template: "xml/ic_task_phone.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_wallet.xml", Template: "xml/ic_task_wallet.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_home.xml", Template: "xml/ic_task_home.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/drawable/ic_task_check.xml", Template: "xml/ic_task_check.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher.xml", Template: "xml/icon_tasker_adaptive.xml.tmpl"},
+      templateEntity.TemplateMapping{Dest: "res/mipmap-anydpi-v26/ic_launcher_round.xml", Template: "xml/icon_tasker_adaptive.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/xml/network_security_config.xml", Template: "xml/network_security_config.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/xml/backup_rules.xml", Template: "xml/backup_rules.xml.tmpl"},
       templateEntity.TemplateMapping{Dest: "res/xml/data_extraction_rules.xml", Template: "xml/data_extraction_rules.xml.tmpl"},
@@ -247,7 +260,7 @@ func takerMappings(): []templateEntity.TemplateMapping {
       templateEntity.TemplateMapping{Dest: "src/main/java/TaskAdapter.java", Template: "java/TaskAdapter.java.tmpl"},
       templateEntity.TemplateMapping{Dest: "src/test/java/TaskStoreTest.java", Template: "java/TaskStoreTest.java.tmpl"},
       templateEntity.TemplateMapping{Dest: ".gitignore", Template: "gitignore_root.tmpl"},
-    }, iconMappings("taker")...)
+    }, iconMappings("tasker")...)
 }
 
 func webAppMappings(internal: bool): []templateEntity.TemplateMapping {

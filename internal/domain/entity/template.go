@@ -32,13 +32,19 @@ type NamedTemplate struct {
 	// "WEBLAB" and "webLab" all select the webLab template; the
 	// canonical spelling is what gets recorded.
 	Name string
+	// Aliases are former spellings still accepted on input. They
+	// never appear in listings; the canonical Name is recorded.
+	Aliases []string
 	// DefaultName is the app name used when the user does not give
 	// one. An informed name always wins.
 	DefaultName string
 	Type        ProjectType
 	// Framework is the ui_apk framework the template implies; empty
 	// for webapp.
-	Framework   UIFramework
+	Framework UIFramework
+	// Language is the primary source language the template
+	// implies; empty means Kotlin (the historical templates).
+	Language    Language
 	Description string
 }
 
@@ -59,6 +65,15 @@ var NamedTemplates = []NamedTemplate{
 		Description: "Compose tap counter",
 	},
 	{
+		Name:        "tasker",
+		Aliases:     []string{"taker", "javaLab"},
+		DefaultName: "Tasker",
+		Type:        ProjectTypeUIAPK,
+		Framework:   UIFrameworkXML,
+		Language:    LanguageJava,
+		Description: "Tasker task inbox in Java: XML views, search, categories, persistence, dark/light theme, tests",
+	},
+	{
 		Name:        "webLab",
 		DefaultName: "WebLab",
 		Type:        ProjectTypeWebApp,
@@ -75,12 +90,17 @@ func LookupNamedTemplate(name string) (NamedTemplate, bool) {
 		if strings.EqualFold(name, tmpl.Name) {
 			return tmpl, true
 		}
+		for _, alias := range tmpl.Aliases {
+			if strings.EqualFold(name, alias) {
+				return tmpl, true
+			}
+		}
 	}
 	return NamedTemplate{}, false
 }
 
 // NamedTemplateNames lists the canonical names for error messages,
-// e.g. "simple, counter, webLab".
+// e.g. "simple, counter, tasker, webLab".
 func NamedTemplateNames() string {
 	names := make([]string, len(NamedTemplates))
 	for i, tmpl := range NamedTemplates {
@@ -92,8 +112,20 @@ func NamedTemplateNames() string {
 // TypeLabel names the engine a template implies, the way listings
 // show it: "ui_apk (xml)", "ui_apk (compose)" or "webapp".
 func (t NamedTemplate) TypeLabel() string {
+	label := string(t.Type)
 	if t.Framework != "" {
-		return string(t.Type) + " (" + string(t.Framework) + ")"
+		label += " (" + string(t.Framework) + ")"
 	}
-	return string(t.Type)
+	if t.Language == LanguageJava {
+		label += " · java"
+	}
+	return label
+}
+
+// EffectiveLanguage is the primary language a template creates.
+func (t NamedTemplate) EffectiveLanguage() Language {
+	if t.Language != "" {
+		return t.Language
+	}
+	return LanguageKotlin
 }

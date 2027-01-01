@@ -164,7 +164,7 @@ export class ProjectRepository extends ProjectContract {
 export interface ProjectConfig {
   Type: projectEntity.ProjectType `json:"type"`
   // Template records the named template the project came from
-  // ("simple", "counter", "taker", "webLab"); omitted for --type
+  // ("simple", "counter", "tasker", "webLab"); omitted for --type
   // creations and older projects.
   Template: string `json:"template,omitempty"`
   Language: string `json:"language,omitempty"`

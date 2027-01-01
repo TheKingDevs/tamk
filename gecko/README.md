@@ -161,7 +161,7 @@ Chromium, the wireframe footer fits the PNG, the opencode
 MCP setup is documented, and `tamk update` is channel-aware
 (beta builds update to the next beta; reaching beta.6 from
 beta.2/beta.3 is one last manual download). v2.0.0-beta.5
-adds Java as a first-class project language (the `javaLab`, now `taker`,
+adds Java as a first-class project language (the `javaLab`/`taker`, now `tasker`,
 template, `--language kotlin|java|mixed`, pure-Java projects
 with no Kotlin compiler and no kotlin-stdlib shipped) and the
 hard 16 KB page-alignment gate for distribution builds

@@ -130,8 +130,8 @@ func TestProjectConfigFieldsPerType() {
           var dir = projTempDir()
           defer projTestOs.RemoveAll(dir)
           var project = &projTestEntity.Project{
-            Type: projTestEntity.ProjectTypeUIAPK, Template: "taker", Language: projTestEntity.LanguageJava,
-            Name: "Taker", Version: "1.0.0", Company: "Dev", PackageName: "com.dev.taker",
+            Type: projTestEntity.ProjectTypeUIAPK, Template: "tasker", Language: projTestEntity.LanguageJava,
+            Name: "Tasker", Version: "1.0.0", Company: "Dev", PackageName: "com.dev.tasker",
             UIFramework: projTestEntity.UIFrameworkXML, MinSDK: 24, TargetSDK: 36,
           }
           expect(repo.Save(projTestContext.Background(), project, dir)).toBeNull()
@@ -139,7 +139,7 @@ func TestProjectConfigFieldsPerType() {
           var loaded, err = repo.Load(projTestContext.Background(), dir)
           expect(err).toBeNull()
           expect(loaded.Language == projTestEntity.LanguageJava).toBe(true)
-          expect(loaded.Template).toBe("taker")
+          expect(loaded.Template).toBe("tasker")
         })
       it("round-trips the security config only when enabled", () => {
           var repo = new ProjectRepository()
