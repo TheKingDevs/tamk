@@ -1,0 +1,238 @@
+//go:build linux
+package usecase
+
+import scanLandlockOs from "os"
+import scanLandlockExec from "os/exec"
+import scanLandlockFilepath from "path/filepath"
+import scanLandlockRuntime from "runtime"
+import scanLandlockStrings from "strings"
+import scanLandlockSyscall from "syscall"
+import scanLandlockUnsafe from "unsafe"
+
+// Landlock confinement for deep-scan tools on Linux.
+//
+// The Go 1.28 syscall.SysProcAttr Landlock fields (inherited by
+// the Gecko standard library from its go1.28rc1 pin) apply a
+// ruleset to the child only, before exec; the parent keeps its
+// rights and the rules pass to every descendant. Go applies the
+// sandbox but does not build the rules, so this file creates the
+// ruleset with the raw Landlock syscalls instead of taking a new
+// dependency for three calls.
+//
+// The policy is filesystem-first: read/execute on the system
+// directories and the tool's own directories, read on the package
+// being scanned, write only inside the scan scratch. Network
+// rights are handled with no port granted, which refuses classic
+// TCP bind/connect (ABI 4+) and UDP (ABI 10+). Landlock's TCP
+// rights do not cover MPTCP sockets, so a confined tool can still
+// open an MPTCP connection where the kernel and the peer allow
+// it; the report note says exactly that and nothing stronger.
+//
+// Where Landlock cannot be applied (old or disabled kernel,
+// unwired architecture) the tool still runs, unconfined, and the
+// report names it: fail-open, never silent.
+const landlockSysCreateRuleset = 444
+const landlockSysAddRule = 445
+const landlockCreateRulesetVersion = 1
+const landlockRulePathBeneath = 1
+
+// Filesystem access rights (landlock.h).
+const landlockFSExecute = 1 << 0
+const landlockFSWriteFile = 1 << 1
+const landlockFSReadFile = 1 << 2
+const landlockFSReadDir = 1 << 3
+const landlockFSRemoveDir = 1 << 4
+const landlockFSRemoveFile = 1 << 5
+const landlockFSMakeChar = 1 << 6
+const landlockFSMakeDir = 1 << 7
+const landlockFSMakeReg = 1 << 8
+const landlockFSMakeSock = 1 << 9
+const landlockFSMakeFifo = 1 << 10
+const landlockFSMakeBlock = 1 << 11
+const landlockFSMakeSym = 1 << 12
+const landlockFSRefer = 1 << 13
+const landlockFSTruncate = 1 << 14
+const landlockFSIoctlDev = 1 << 15
+const landlockFSResolveUnix = 1 << 16
+
+// Network access rights. Handled with no port rule granted, so
+// every covered bind/connect is refused.
+const landlockNetBindTCP = 1 << 0
+const landlockNetConnectTCP = 1 << 1
+const landlockNetBindUDP = 1 << 2
+const landlockNetConnectSendUDP = 1 << 3
+
+// Scoped rights (ABI 6+): no abstract UNIX sockets, no signals
+// to processes outside the confinement.
+const landlockScopedAbstractUnix = 1 << 0
+const landlockScopedSignal = 1 << 1
+
+interface LandlockRulesetAttr {
+  handledAccessFS: uint64
+  handledAccessNet: uint64
+  scoped: uint64
+}
+
+interface LandlockPathBeneathAttr {
+  allowedAccess: uint64
+  parentFD: int32
+  pad: int32
+}
+
+// landlockABIVersion probes the kernel. A negative result means
+// Landlock is unsupported (ENOSYS) or disabled at boot
+// (EOPNOTSUPP); both are reported the same way to the caller.
+func landlockABIVersion(): int {
+  var r1, _, errno = scanLandlockSyscall.RawSyscall(landlockSysCreateRuleset, 0, 0, landlockCreateRulesetVersion)
+  if (errno != 0) {
+    return -1
+  }
+  return int(r1)
+}
+
+// landlockHandledFS is every filesystem right the ABI knows, so
+// nothing is implicitly allowed by omission.
+func landlockHandledFS(abi: int): uint64 {
+  var fs: uint64 = landlockFSExecute | landlockFSWriteFile | landlockFSReadFile | landlockFSReadDir |
+  landlockFSRemoveDir | landlockFSRemoveFile | landlockFSMakeChar | landlockFSMakeDir |
+  landlockFSMakeReg | landlockFSMakeSock | landlockFSMakeFifo | landlockFSMakeBlock | landlockFSMakeSym
+  if (abi >= 2) {
+    fs |= landlockFSRefer
+  }
+  if (abi >= 3) {
+    fs |= landlockFSTruncate
+  }
+  if (abi >= 5) {
+    fs |= landlockFSIoctlDev
+  }
+  if (abi >= 9) {
+    fs |= landlockFSResolveUnix
+  }
+  return fs
+}
+
+func landlockCreateRuleset(abi: int): int {
+  var attr = LandlockRulesetAttr{handledAccessFS: landlockHandledFS(abi)}
+  var size: uintptr = 8
+  if (abi >= 4) {
+    attr.handledAccessNet = landlockNetBindTCP | landlockNetConnectTCP
+    if (abi >= 10) {
+      attr.handledAccessNet |= landlockNetBindUDP | landlockNetConnectSendUDP
+    }
+    size = 16
+  }
+  if (abi >= 6) {
+    attr.scoped = landlockScopedAbstractUnix | landlockScopedSignal
+    size = 24
+  }
+  var r1, _, errno = scanLandlockSyscall.RawSyscall(landlockSysCreateRuleset, uintptr(scanLandlockUnsafe.Pointer(&attr)), size, 0)
+  if (errno != 0) {
+    return -1
+  }
+  return int(r1)
+}
+
+// landlockAddPath grants access beneath one path. A missing path
+// is skipped (optional system directories differ by distro); a
+// path that exists but cannot be granted fails the whole
+// confinement, because a partial policy that cannot start the
+// tool is worse than a named unconfined run.
+func landlockAddPath(fd: int, path: string, access: uint64): bool {
+  var resolved, err = scanLandlockFilepath.EvalSymlinks(path)
+  if (err != null) {
+    return true
+  }
+  var file, openErr = scanLandlockOs.Open(resolved)
+  if (openErr != null) {
+    return false
+  }
+  defer file.Close()
+  var attr = LandlockPathBeneathAttr{allowedAccess: access, parentFD: int32(file.Fd())}
+  var _, _, errno = scanLandlockSyscall.RawSyscall(landlockSysAddRule, uintptr(fd), landlockRulePathBeneath, uintptr(scanLandlockUnsafe.Pointer(&attr)))
+  return errno == 0
+}
+
+// landlockToolDirs collects the directories the tool itself lives
+// in: the executable (and its parent when it sits in a bin
+// directory, so a JDK keeps its lib) and the tool jar. Other file
+// arguments are the untrusted input and its output directory;
+// granting their parent would hand the child the whole folder the
+// package came from.
+func landlockToolDirs(argv: []string): []string {
+  var dirs: []string
+  var seen = map[string]bool{}
+  var add = func(dir: string) {
+    if (dir != "" && !seen[dir]) {
+      seen[dir] = true
+      dirs = append(dirs, dir)
+    }
+  }
+  for (var i, arg of argv) {
+    var isToolFile = i == 0 || scanLandlockStrings.HasSuffix(scanLandlockStrings.ToLower(arg), ".jar")
+    if (!isToolFile || !scanLandlockStrings.Contains(arg, "/")) {
+      continue
+    }
+    var path = arg
+    if (i == 0) {
+      var looked, err = scanLandlockExec.LookPath(arg)
+      if (err == null) {
+        path = looked
+      }
+    }
+    var info, err = scanLandlockOs.Stat(path)
+    if (err != null || info.IsDir()) {
+      continue
+    }
+    var dir = scanLandlockFilepath.Dir(path)
+    add(dir)
+    if (scanLandlockFilepath.Base(dir) == "bin") {
+      add(scanLandlockFilepath.Dir(dir))
+    }
+  }
+  return dirs
+}
+
+func applyScanConfinement(cmd: *scanLandlockExec.Cmd, argv: []string, apkPath: string, scratch: string): (string, func()) {
+  var release = func() {}
+  if (scanLandlockRuntime.GOARCH != "amd64" && scanLandlockRuntime.GOARCH != "arm64") {
+    return `; Landlock confinement is not wired for ${scanLandlockRuntime.GOARCH}, so the tool ran unconfined`, release
+  }
+  var abi = landlockABIVersion()
+  if (abi < 1) {
+    return "; Landlock is unavailable on this kernel, so the tool ran unconfined", release
+  }
+  var fd = landlockCreateRuleset(abi)
+  if (fd < 0) {
+    return "; Landlock ruleset could not be created, so the tool ran unconfined", release
+  }
+  var readExec: uint64 = landlockFSExecute | landlockFSReadFile | landlockFSReadDir
+  if (abi >= 5) {
+    readExec |= landlockFSIoctlDev
+  }
+  var ok = true
+  for (var dir of []string{"/usr", "/etc", "/lib", "/lib64"}) {
+    ok = landlockAddPath(fd, dir, readExec) && ok
+  }
+  for (var dir of landlockToolDirs(argv)) {
+    ok = landlockAddPath(fd, dir, readExec) && ok
+  }
+  if (apkPath != "") {
+    ok = landlockAddPath(fd, apkPath, landlockFSReadFile) && ok
+  }
+  ok = landlockAddPath(fd, "/dev/urandom", landlockFSReadFile) && ok
+  ok = landlockAddPath(fd, "/dev/random", landlockFSReadFile) && ok
+  ok = landlockAddPath(fd, "/dev/null", landlockFSReadFile|landlockFSWriteFile) && ok
+  ok = landlockAddPath(fd, scratch, landlockHandledFS(abi)) && ok
+  if (!ok) {
+    _ = scanLandlockSyscall.Close(fd)
+    return "; Landlock policy could not be built, so the tool ran unconfined", release
+  }
+  cmd.SysProcAttr = &scanLandlockSyscall.SysProcAttr{
+    NoNewPrivs: true,
+    UseLandlock: true,
+    LandlockFD: fd,
+    LandlockFlags: 0,
+  }
+  release = func() { _ = scanLandlockSyscall.Close(fd) }
+  return `; confined by Landlock ABI ${abi:d} to the scan scratch (filesystem and classic TCP; MPTCP is not covered by Landlock)`, release
+}

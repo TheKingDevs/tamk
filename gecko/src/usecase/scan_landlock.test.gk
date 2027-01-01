@@ -1,0 +1,99 @@
+package usecase
+
+import scanLandlockTestOs from "os"
+import scanLandlockTestExec from "os/exec"
+import scanLandlockTestFilepath from "path/filepath"
+import scanLandlockTestRuntime from "runtime"
+import scanLandlockTestStrings from "strings"
+
+func TestScanToolEnvAllowlist() {
+  var t = newTestT()
+  defer t.finish()
+  t.Setenv("TAMK_KEYSTORE_PASSWORD", "must-not-leak")
+  t.Setenv("PATH", "/usr/bin")
+  var scratch = t.TempDir()
+  var env = scanToolEnv(scratch)
+  for (var entry of env) {
+    if (scanLandlockTestStrings.Contains(entry, "must-not-leak") || scanLandlockTestStrings.HasPrefix(entry, "TAMK_")) {
+      t.Fatalf("secret leaked into scan tool env: %s", entry)
+    }
+  }
+  var joined = scanLandlockTestStrings.Join(env, "\n")
+  if (!scanLandlockTestStrings.Contains(joined, "HOME="+scanToolScratchHome(scratch))) {
+    t.Fatalf("scratch home missing from env: %s", joined)
+  }
+  if (!scanLandlockTestStrings.Contains(joined, "PATH=/usr/bin")) {
+    t.Fatalf("PATH missing from env: %s", joined)
+  }
+}
+
+func TestScanToolArgvJVMScratch() {
+  var t = newTestT()
+  defer t.finish()
+  var scratch = t.TempDir()
+  var argv = scanToolArgv([]string{"/opt/jdk/bin/java", "-jar", "/tools/apktool.jar", "d"}, scratch)
+  var joined = scanLandlockTestStrings.Join(argv, " ")
+  if (!scanLandlockTestStrings.Contains(joined, "-Duser.home="+scanToolScratchHome(scratch))) {
+    t.Fatalf("user.home not redirected: %s", joined)
+  }
+  if (!scanLandlockTestStrings.Contains(joined, "-Djava.io.tmpdir=")) {
+    t.Fatalf("tmpdir not redirected: %s", joined)
+  }
+  var plain = scanToolArgv([]string{"/usr/bin/jadx", "--version"}, scratch)
+  if (len(plain) != 2) {
+    t.Fatalf("non-JVM argv changed: %v", plain)
+  }
+}
+
+// On a Linux kernel with Landlock, a confined child reads the
+// scratch and the package, and is refused outside both. Where
+// Landlock is unavailable the note must name the unconfined run
+// instead of claiming a barrier.
+func TestScanLandlockConfinement() {
+  var t = newTestT()
+  defer t.finish()
+  if (scanLandlockTestRuntime.GOOS != "linux") {
+    return
+  }
+  var scratch = t.TempDir()
+  var outside = t.TempDir()
+  var secret = scanLandlockTestFilepath.Join(outside, "secret.txt")
+  var err = scanLandlockTestOs.WriteFile(secret, []byte("secret"), 0o600)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var inside = scanLandlockTestFilepath.Join(scratch, "notes.txt")
+  err = scanLandlockTestOs.WriteFile(inside, []byte("inside"), 0o600)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var run = func(path: string): (string, string) {
+    var argv = []string{"/usr/bin/cat", path}
+    var cmd = scanLandlockTestExec.Command(argv[0], argv[1:]...)
+    var confinement = prepareScanTool(cmd, argv, inside, scratch)
+    defer confinement.release()
+    var out, runErr = cmd.CombinedOutput()
+    if (runErr != null) {
+      return confinement.note, "denied: " + string(out)
+    }
+    return confinement.note, string(out)
+  }
+  var note, insideOut = run(inside)
+  if (scanLandlockTestStrings.Contains(note, "unconfined")) {
+    println("landlock unavailable here, note names it: " + note)
+    return
+  }
+  if (!scanLandlockTestStrings.Contains(note, "confined by Landlock")) {
+    t.Fatalf("unexpected confinement note: %q", note)
+  }
+  if (!scanLandlockTestStrings.Contains(note, "MPTCP is not covered")) {
+    t.Fatalf("note overpromises the network barrier: %q", note)
+  }
+  if (insideOut != "inside") {
+    t.Fatalf("confined read inside scratch = %q", insideOut)
+  }
+  var _, outsideOut = run(secret)
+  if (!scanLandlockTestStrings.HasPrefix(outsideOut, "denied:")) {
+    t.Fatalf("confined read outside scratch was allowed: %q", outsideOut)
+  }
+}

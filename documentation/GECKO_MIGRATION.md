@@ -2152,3 +2152,19 @@ published sums) — beta-to-beta by command, as designed.
 Reaching beta.6 from beta.2/beta.3 remains one last manual
 download. Windows/macOS beta artifacts remain cross-built
 only.
+
+## Deep-scan Landlock confinement (beta ahead of official)
+
+The beta confines the deep-scan tools (jadx, apktool) with
+Landlock on Linux through the `syscall.SysProcAttr` fields the
+Gecko standard library inherits from its go1.28rc1 pin
+(`UseLandlock`/`LandlockFD`/`LandlockFlags`/`NoNewPrivs`),
+building the ruleset with the raw Landlock syscalls. The
+official line builds with Go 1.26, which does not have the
+fields, so it ships the same allowlisted environment and
+scratch home and names the tool unconfined in the report until
+the Go 1.28 move. This is a deliberate beta-ahead capability,
+not a parity break: the surface, report shape and tool
+behavior are identical, only the kernel confinement differs.
+Landlock's TCP rights do not cover MPTCP, so neither line
+claims a network barrier for these tools.
