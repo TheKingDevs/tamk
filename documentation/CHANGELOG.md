@@ -6,6 +6,15 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Fixed
+
+- **Tasker theme selector no longer stretches over the whole
+  screen.** The sliding indicator is `match_parent` tall, and
+  inside a `wrap_content` frame that stretched the selector to
+  the full display height on a real device, hiding the task
+  list. The selector now has a fixed pill height, with a
+  regression test keeping it bounded.
+
 ### Changed
 
 - **tamk now expands to Toolkit for Android Management and
