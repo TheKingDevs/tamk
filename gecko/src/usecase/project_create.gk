@@ -36,7 +36,7 @@ func NewCreateProjectUseCase(cfg: *projectCreateConfig.Config, projRepo: *projec
 
 interface CreateProjectInput {
   Name: string
-  // Template is a named template ("simple", "counter", "taker",
+  // Template is a named template ("simple", "counter", "tasker",
   // "webLab"; case-insensitive). It implies Type (and UIFramework
   // for ui_apk) and supplies DefaultName when Name is empty; an
   // informed Name always wins. Type/UIFramework may be left empty

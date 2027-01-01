@@ -248,7 +248,7 @@ tamk/
 > export/import/ci/ota/template/mcp/preview/scan commands,
 > the honest-preview-fidelity and channel-aware-update fixes
 > from the real-Termux validation, Java as a first-class
-> project language with the `taker` template, the hard
+> project language with the `tasker` template, the hard
 > 16 KB page-alignment gate, and the git-describe update fix
 > (channel from the base tag; a stable channel with no stable
 > release answers honestly, naming the prerelease as a manual

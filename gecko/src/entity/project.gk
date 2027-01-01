@@ -56,7 +56,7 @@ export interface Project {
   Name: string
   Type: ProjectType
   // Template is the canonical named template the project was created
-  // from ("simple", "counter", "taker", "webLab"), recorded so
+  // from ("simple", "counter", "tasker", "webLab"), recorded so
   // the origin is visible. Empty for projects created by type or
   // before named templates existed; the build never depends on it.
   Template: string

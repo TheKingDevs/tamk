@@ -139,7 +139,7 @@ func TestTemplateMappings() {
           var cases = [][]string{
             []string{"simple", "ui_apk", "false"},
             []string{"counter", "ui_apk", "true"},
-            []string{"taker", "ui_apk", "false"},
+            []string{"tasker", "ui_apk", "false"},
             []string{"webLab", "webapp", "true"},
             []string{"webLab", "webapp", "false"},
           }

@@ -1,22 +1,30 @@
 package {{PACKAGE}};
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -25,7 +33,7 @@ import android.widget.TextView;
 import java.util.List;
 
 /**
- * Taker: a small, complete Java Android app.
+ * Tasker: a small, complete Java Android app.
  *
  * A task inbox with an XML layout wired from Java: search,
  * categories, durations, persistence in SharedPreferences, a
@@ -46,6 +54,7 @@ public final class MainActivity extends Activity {
     private View undoBar;
     private TextView undoText;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean editMode;
     private Task pendingUndo;
     private int pendingUndoIndex = -1;
     private final Runnable hideUndo = () -> {
@@ -83,6 +92,11 @@ public final class MainActivity extends Activity {
             public void onDelete(Task task) {
                 deleteTask(task);
             }
+
+            @Override
+            public void onEdit(Task task) {
+                showEditDialog(task);
+            }
         });
         list.setAdapter(adapter);
         // Row long-press is wired in the adapter; this covers the
@@ -107,12 +121,16 @@ public final class MainActivity extends Activity {
             }
         });
 
+        // + always creates; the pencil only toggles edit mode.
+        // They used to share the add dialog, so tapping the
+        // pencil surprised the user with a create popup.
         findViewById(R.id.btn_add).setOnClickListener(view -> showAddDialog());
-        findViewById(R.id.btn_compose).setOnClickListener(view -> showAddDialog());
+        findViewById(R.id.btn_edit_mode).setOnClickListener(view -> setEditMode(!editMode));
         findViewById(R.id.btn_undo).setOnClickListener(view -> undoDelete());
         wireThemeSegment(R.id.theme_dark, TaskStore.THEME_DARK);
         wireThemeSegment(R.id.theme_light, TaskStore.THEME_LIGHT);
         wireThemeSegment(R.id.theme_system, TaskStore.THEME_SYSTEM);
+        placeThemeIndicator();
         refresh();
     }
 
@@ -163,30 +181,191 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
+    private void setEditMode(boolean enabled) {
+        editMode = enabled;
+        adapter.setEditMode(enabled);
+        findViewById(R.id.txt_edit_hint).setVisibility(
+                enabled ? View.VISIBLE : View.GONE);
+        TextView pencil = findViewById(R.id.btn_edit_mode);
+        pencil.setBackground(enabled ? circle(resolve(R.attr.appAccent)) : null);
+        pencil.setTextColor(resolve(enabled
+                ? R.attr.appOnAccent : R.attr.appAccent));
+    }
+
     private void showAddDialog() {
+        showTaskDialog(null);
+    }
+
+    private void showEditDialog(Task task) {
+        showTaskDialog(task);
+    }
+
+    /**
+     * One form, two intents: a null task creates, a task edits in
+     * place (same id and done state). The pencil never opens the
+     * create form; it toggles edit mode and row taps land here.
+     */
+    private void showTaskDialog(Task editing) {
         View form = getLayoutInflater().inflate(R.layout.dialog_add_task, null);
         EditText title = form.findViewById(R.id.input_title);
         RadioGroup categories = form.findViewById(R.id.group_category);
         RadioGroup durations = form.findViewById(R.id.group_duration);
+        String[] chosenIcon = {editing == null ? "" : editing.icon()};
+        int[] chosenColor = {editing == null ? 0 : editing.color()};
+        if (editing != null) {
+            title.setText(editing.title());
+            title.setSelection(title.getText().length());
+            checkByText(categories, editing.category());
+            checkByTag(durations, editing.durationMinutes());
+        }
+        buildIconPicker(form, chosenIcon, chosenColor);
+        buildColorPicker(form, chosenIcon, chosenColor);
         new AlertDialog.Builder(this)
-                .setTitle(R.string.add_task)
+                .setTitle(editing == null ? R.string.add_task : R.string.edit_task)
                 .setView(form)
-                .setPositiveButton(R.string.add, (dialog, which) -> {
+                .setPositiveButton(editing == null ? R.string.add : R.string.save,
+                        (dialog, which) -> {
                     String text = title.getText().toString().trim();
                     if (text.isEmpty()) {
                         title.setError(getString(R.string.task_empty_error));
                         return;
                     }
-                    tasks.add(new Task(TaskStore.nextId(tasks), text, false,
-                            checkedText(form, categories),
-                            checkedDuration(form, durations), ""));
+                    String category = checkedText(form, categories);
+                    int duration = checkedDuration(form, durations);
+                    if (editing == null) {
+                        tasks.add(new Task(TaskStore.nextId(tasks), text, false,
+                                category, duration, "",
+                                chosenIcon[0], chosenColor[0]));
+                        TamkLog.i("tasks", "task added");
+                    } else {
+                        int index = tasks.indexOf(editing);
+                        if (index >= 0) {
+                            tasks.set(index, editing.edited(text, category,
+                                    duration, chosenIcon[0], chosenColor[0]));
+                        }
+                        TamkLog.i("tasks", "task edited");
+                    }
                     store.save(tasks);
                     refresh();
-                    TamkLog.i("tasks", "task added");
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show();
         title.requestFocus();
+    }
+
+    private void checkByText(RadioGroup group, String text) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            RadioButton button = (RadioButton) group.getChildAt(i);
+            if (button.getText().toString().equals(text)) {
+                group.check(button.getId());
+                return;
+            }
+        }
+    }
+
+    private void checkByTag(RadioGroup group, int value) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            RadioButton button = (RadioButton) group.getChildAt(i);
+            if (button.getTag() != null
+                    && Integer.parseInt(button.getTag().toString()) == value) {
+                group.check(button.getId());
+                return;
+            }
+        }
+    }
+
+    /** Icon grid: tap selects, the chosen cell carries the color. */
+    private void buildIconPicker(View form, String[] chosenIcon,
+            int[] chosenColor) {
+        LinearLayout grid = form.findViewById(R.id.icon_grid);
+        grid.removeAllViews();
+        int perRow = 6;
+        LinearLayout row = null;
+        for (int i = 0; i < Task.ICONS.length; i++) {
+            if (i % perRow == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                grid.addView(row);
+            }
+            String icon = Task.ICONS[i];
+            FrameLayout cell = new FrameLayout(this);
+            int size = dp(46);
+            LinearLayout.LayoutParams params =
+                    new LinearLayout.LayoutParams(size, size);
+            params.setMargins(dp(3), dp(3), dp(3), dp(3));
+            cell.setLayoutParams(params);
+            boolean selected = icon.equals(chosenIcon[0]);
+            cell.setBackground(circle(selected
+                    ? pickerColor(chosenColor[0])
+                    : resolve(R.attr.appSurface)));
+            int res = TaskAdapter.iconResource(icon);
+            if (res != 0) {
+                ImageView image = new ImageView(this);
+                image.setImageResource(res);
+                image.setColorFilter(selected ? Color.WHITE
+                        : resolve(R.attr.appTextSecondary));
+                FrameLayout.LayoutParams imageParams =
+                        new FrameLayout.LayoutParams(dp(24), dp(24));
+                imageParams.gravity = android.view.Gravity.CENTER;
+                cell.addView(image, imageParams);
+            } else {
+                TextView none = new TextView(this);
+                none.setText("?");
+                none.setGravity(android.view.Gravity.CENTER);
+                none.setTextColor(selected ? Color.WHITE
+                        : resolve(R.attr.appTextSecondary));
+                cell.addView(none, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+            }
+            cell.setContentDescription(icon.isEmpty() ? "duration" : icon);
+            cell.setOnClickListener(view -> {
+                chosenIcon[0] = icon;
+                buildIconPicker(form, chosenIcon, chosenColor);
+            });
+            row.addView(cell);
+        }
+    }
+
+    /** Color row: tap selects the card color (0 = automatic). */
+    private void buildColorPicker(View form, String[] chosenIcon,
+            int[] chosenColor) {
+        LinearLayout row = form.findViewById(R.id.color_row);
+        row.removeAllViews();
+        for (int color : Task.COLORS) {
+            TextView cell = new TextView(this);
+            int size = dp(40);
+            LinearLayout.LayoutParams params =
+                    new LinearLayout.LayoutParams(size, size);
+            params.setMargins(dp(4), dp(4), dp(4), dp(4));
+            cell.setLayoutParams(params);
+            cell.setGravity(android.view.Gravity.CENTER);
+            cell.setText(color == chosenColor[0] ? "✓" : "");
+            cell.setTextColor(Color.WHITE);
+            cell.setBackground(circle(color == 0
+                    ? resolve(R.attr.appSurfaceTint) : color));
+            cell.setOnClickListener(view -> {
+                chosenColor[0] = color;
+                buildColorPicker(form, chosenIcon, chosenColor);
+                buildIconPicker(form, chosenIcon, chosenColor);
+            });
+            row.addView(cell);
+        }
+    }
+
+    private int pickerColor(int chosen) {
+        return chosen != 0 ? chosen : resolve(R.attr.appAccent);
+    }
+
+    private GradientDrawable circle(int color) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.OVAL);
+        drawable.setColor(color);
+        return drawable;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private String checkedText(View form, RadioGroup group) {
@@ -204,24 +383,88 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Direct theme segments: one tap selects exactly that theme.
-     * The old single-button cycle (system -> light -> dark) needed
-     * two taps to leave dark whenever the system was also dark,
-     * because the intermediate "system" step looked unchanged.
+     * Direct theme segments with a sliding indicator: one tap
+     * selects exactly that theme and the accent pill glides to
+     * it (Dark -> Auto included) before the activity recreates
+     * in the new theme. The old single-button cycle needed two
+     * taps to leave dark on a dark system; the first segmented
+     * version jumped with no transition at all.
      */
     private void wireThemeSegment(int id, int theme) {
         TextView segment = findViewById(id);
-        boolean selected = store.theme() == theme;
-        segment.setBackgroundResource(selected
-                ? R.drawable.segment_selected : R.drawable.segment_idle);
-        segment.setTextColor(resolve(selected
+        segment.setTextColor(resolve(store.theme() == theme
                 ? R.attr.appOnAccent : R.attr.appTextSecondary));
-        segment.setOnClickListener(view -> {
-            if (store.theme() != theme) {
+        segment.setOnClickListener(view -> selectTheme(theme));
+    }
+
+    private void selectTheme(int theme) {
+        if (store.theme() == theme) {
+            return;
+        }
+        View indicator = findViewById(R.id.theme_indicator);
+        View target = segmentView(theme);
+        if (indicator == null || target == null || reducedMotion()) {
+            store.setTheme(theme);
+            recreate();
+            return;
+        }
+        float fromX = indicator.getTranslationX();
+        int fromWidth = indicator.getLayoutParams().width;
+        float toX = target.getLeft();
+        int toWidth = target.getWidth();
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(280);
+        animator.setInterpolator(new AccelerateDecelerateInterpolator());
+        animator.addUpdateListener(animation -> {
+            float fraction = (float) animation.getAnimatedValue();
+            indicator.setTranslationX(fromX + (toX - fromX) * fraction);
+            ViewGroup.LayoutParams params = indicator.getLayoutParams();
+            params.width = Math.round(fromWidth + (toWidth - fromWidth) * fraction);
+            indicator.setLayoutParams(params);
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
                 store.setTheme(theme);
                 recreate();
             }
         });
+        animator.start();
+    }
+
+    private View segmentView(int theme) {
+        switch (theme) {
+            case TaskStore.THEME_LIGHT:
+                return findViewById(R.id.theme_light);
+            case TaskStore.THEME_SYSTEM:
+                return findViewById(R.id.theme_system);
+            default:
+                return findViewById(R.id.theme_dark);
+        }
+    }
+
+    /** Places the indicator under the current segment, no motion. */
+    private void placeThemeIndicator() {
+        View indicator = findViewById(R.id.theme_indicator);
+        View selected = segmentView(store.theme());
+        if (indicator == null || selected == null) {
+            return;
+        }
+        selected.post(() -> {
+            ViewGroup.LayoutParams params = indicator.getLayoutParams();
+            params.width = selected.getWidth();
+            indicator.setLayoutParams(params);
+            indicator.setTranslationX(selected.getLeft());
+        });
+    }
+
+    private boolean reducedMotion() {
+        try {
+            return Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private void applyTheme() {

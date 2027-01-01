@@ -18,7 +18,7 @@ import java.util.Locale;
  * class as the single place that knows the storage format.
  */
 public final class TaskStore {
-    private static final String PREFS = "taker";
+    private static final String PREFS = "tasker";
     private static final String KEY_TASKS = "tasks";
     private static final String KEY_THEME = "theme";
     private static final String KEY_SEEDED = "seeded";
@@ -54,7 +54,9 @@ public final class TaskStore {
                         item.optBoolean("done", false),
                         item.optString("category", Task.CATEGORY_PERSONAL),
                         item.optInt("duration", 0),
-                        item.optString("note", "")));
+                        item.optString("note", ""),
+                        item.optString("icon", ""),
+                        item.optInt("color", 0)));
             }
         } catch (JSONException ignored) {
             // Corrupt storage must not crash the app: start empty
@@ -68,15 +70,15 @@ public final class TaskStore {
     static List<Task> seedTasks() {
         List<Task> tasks = new ArrayList<>();
         tasks.add(new Task(1, "Review the proposal", false,
-                Task.CATEGORY_WORK, 120, "Today"));
+                Task.CATEGORY_WORK, 120, "Today", "briefcase", 0xFF0A64FF));
         tasks.add(new Task(2, "Book a health check", false,
-                Task.CATEGORY_PERSONAL, 20, "Today"));
+                Task.CATEGORY_PERSONAL, 20, "Today", "heart", 0xFFF43F5E));
         tasks.add(new Task(3, "Water the plants", false,
-                Task.CATEGORY_WELLBEING, 15, "Today"));
+                Task.CATEGORY_WELLBEING, 15, "Today", "leaf", 0xFF16A34A));
         tasks.add(new Task(4, "Pick up groceries", false,
-                Task.CATEGORY_PERSONAL, 0, "@Grocery store"));
+                Task.CATEGORY_PERSONAL, 0, "@Grocery store", "cart", 0xFF7C3AED));
         tasks.add(new Task(5, "Read a chapter", false,
-                Task.CATEGORY_PERSONAL, 0, "Sometime"));
+                Task.CATEGORY_PERSONAL, 0, "Sometime", "book", 0xFFFF7A00));
         return tasks;
     }
 
@@ -91,6 +93,8 @@ public final class TaskStore {
                 item.put("category", task.category());
                 item.put("duration", task.durationMinutes());
                 item.put("note", task.note());
+                item.put("icon", task.icon());
+                item.put("color", task.color());
             } catch (JSONException ignored) {
                 continue;
             }
@@ -99,7 +103,7 @@ public final class TaskStore {
         prefs.edit().putString(KEY_TASKS, array.toString()).apply();
     }
 
-    /** Dark is the Taker default; the choice persists. */
+    /** Dark is the Tasker default; the choice persists. */
     public int theme() {
         return prefs.getInt(KEY_THEME, THEME_DARK);
     }

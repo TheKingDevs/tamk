@@ -217,8 +217,8 @@ func TestNamedTemplates() {
             "SIMPLE": "simple",
             "counter": "counter",
             "Counter": "counter",
-            "taker": "taker",
-            "TAKER": "taker",
+            "tasker": "tasker",
+            "TAKER": "tasker",
             "webLab": "webLab",
             "weblab": "webLab",
             "WEBLAB": "webLab",
@@ -244,8 +244,8 @@ func TestNamedTemplates() {
           expect(NamedTemplates[1].DefaultName).toBe("Counter")
           expect(NamedTemplates[1].Type).toBe(ProjectTypeUIAPK)
           expect(NamedTemplates[1].Framework).toBe(UIFrameworkCompose)
-          expect(NamedTemplates[2].Name).toBe("taker")
-          expect(NamedTemplates[2].DefaultName).toBe("Taker")
+          expect(NamedTemplates[2].Name).toBe("tasker")
+          expect(NamedTemplates[2].DefaultName).toBe("Tasker")
           expect(NamedTemplates[2].Type).toBe(ProjectTypeUIAPK)
           expect(NamedTemplates[2].Framework).toBe(UIFrameworkXML)
           expect(NamedTemplates[2].Language).toBe(LanguageJava)
@@ -258,7 +258,7 @@ func TestNamedTemplates() {
           for (tmpl of NamedTemplates) {
             expect(tmpl.Description == "").toBe(false)
           }
-          expect(NamedTemplateNames()).toBe("simple, counter, taker, webLab")
+          expect(NamedTemplateNames()).toBe("simple, counter, tasker, webLab")
         })
       it("labels the engine each template implies", () => {
           expect(NamedTemplates[0].TypeLabel()).toBe("ui_apk (xml)")
@@ -278,7 +278,7 @@ func TestNamedTemplates() {
           expect(project.Template).toBe("")
           // Language: default/invalid become kotlin, java on a
           // Kotlin runtime (WebApp/Compose) becomes mixed, and a
-          // recorded taker only survives a java project.
+          // recorded tasker only survives a java project.
           project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML}
           project.NormalizeTypeFields()
           expect(project.Language).toBe(LanguageKotlin)
@@ -291,10 +291,10 @@ func TestNamedTemplates() {
           project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkCompose, Language: LanguageJava}
           project.NormalizeTypeFields()
           expect(project.Language).toBe(LanguageMixed)
-          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Template: "taker", Language: LanguageJava}
+          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Template: "tasker", Language: LanguageJava}
           project.NormalizeTypeFields()
-          expect(project.Template).toBe("taker")
-          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Template: "taker", Language: LanguageKotlin}
+          expect(project.Template).toBe("tasker")
+          project = &Project{Type: ProjectTypeUIAPK, UIFramework: UIFrameworkXML, Template: "tasker", Language: LanguageKotlin}
           project.NormalizeTypeFields()
           expect(project.Template).toBe("")
           expect(LanguageKotlin.UsesKotlin()).toBe(true)

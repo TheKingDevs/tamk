@@ -736,7 +736,7 @@ func (s: *PackageScan) scanSourceMetadata(name: string, data: []byte) {
   // SourceFile / line-number debug info survives as readable
   // file names in the string table of unstripped DEX. The
   // pattern needs a real file name: a package segment such as
-  // "taker" contains ".java" but is not source metadata.
+  // "tasker" contains ".java" but is not source metadata.
   if (dexSourceNamePattern.Match(data)) {
     s.add(ScanFinding{
         ID: "dex-source-metadata", Severity: scanSeverityLow, Confidence: scanSeverityMedium, Category: "obfuscation",

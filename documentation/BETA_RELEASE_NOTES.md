@@ -18,7 +18,7 @@ the binary says `(experimental)`.
 
 - tamk expands to **Toolkit for Android Management and
   Compilation** (the K is a wildcard for the C), and the Java
-  template is now **taker** (app Taker; `javaLab` remains a
+  template is now **tasker** (app Tasker; `taker`/`javaLab` remain
   deprecated creation alias): true-black dark theme by default
   with orange accent, one-tap Dark/Light/Auto selector, search,
   categories, duration badges, visible and long-press delete
