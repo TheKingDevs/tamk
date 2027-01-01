@@ -6,6 +6,22 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Security
+
+- **Deep-scan tools run with an allowlisted environment and a
+  scratch home.** jadx and apktool parse an untrusted package;
+  they no longer inherit the caller's environment (tokens, the
+  keystore password) and their HOME, XDG directories and JVM
+  temp directory live inside the scan scratch, so apktool's
+  framework cache and jadx's config are created and removed
+  with it. Filesystem confinement of the child itself needs the
+  Landlock fields Go 1.28 adds to `syscall.SysProcAttr` on
+  Linux; this line builds with Go 1.26, so on Linux the scan
+  report names the tool as unconfined instead of implying a
+  barrier. The experimental Gecko line already confines the
+  same tools with Landlock. Landlock's TCP rights do not cover
+  MPTCP on any line, so no network barrier is claimed.
+
 ### Fixed
 
 - **Tasker theme selector no longer stretches over the whole
