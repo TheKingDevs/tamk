@@ -67,6 +67,19 @@ func TestCreateTemplateTasker(t *testing.T) {
 	if strings.Contains(manifest, "android.permission.INTERNET") {
 		t.Errorf("tasker manifest requests INTERNET it never uses:\n%s", manifest)
 	}
+	// The theme selector height must stay bounded: its sliding
+	// indicator is match_parent, so a wrap_content selector frame
+	// stretches to the full screen height on a real device and
+	// hides the task list (seen on device, 2026-12-31).
+	layout := readProjectFile(t, out.ProjectPath, "res/layout/activity_main.xml")
+	selector := layout[strings.Index(layout, "@+id/theme_selector"):]
+	if end := strings.Index(selector, ">"); end >= 0 {
+		selector = selector[:end]
+	}
+	if strings.Contains(selector, `android:layout_height="wrap_content"`) ||
+		strings.Contains(selector, `android:layout_height="match_parent"`) {
+		t.Errorf("theme selector height is unbounded, indicator will stretch it:\n%s", selector)
+	}
 }
 
 // Starters by type and language: plain Java UI, mixed UI (Kotlin

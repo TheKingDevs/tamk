@@ -39,11 +39,14 @@
 
         <!-- Theme selector: the accent pill is one indicator view
              that slides between segments (animated in code), so
-             Dark -> Auto glides instead of jumping. -->
+             Dark -> Auto glides instead of jumping. The selector
+             height is fixed on purpose: a match_parent indicator
+             inside a wrap_content frame stretches the frame to
+             the full screen height on a real device. -->
         <FrameLayout
             android:id="@+id/theme_selector"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="38dp"
             android:background="@drawable/pill_surface"
             android:padding="3dp">
 
@@ -55,39 +58,36 @@
 
             <LinearLayout
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
                 android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/theme_dark"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center"
                 android:paddingStart="10dp"
-                android:paddingTop="6dp"
                 android:paddingEnd="10dp"
-                android:paddingBottom="6dp"
                 android:text="@string/theme_dark"
                 android:textSize="12sp"
                 android:textStyle="bold" />
             <TextView
                 android:id="@+id/theme_light"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center"
                 android:paddingStart="10dp"
-                android:paddingTop="6dp"
                 android:paddingEnd="10dp"
-                android:paddingBottom="6dp"
                 android:text="@string/theme_light"
                 android:textSize="12sp"
                 android:textStyle="bold" />
             <TextView
                 android:id="@+id/theme_system"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center"
                 android:paddingStart="10dp"
-                android:paddingTop="6dp"
                 android:paddingEnd="10dp"
-                android:paddingBottom="6dp"
                 android:text="@string/theme_system"
                 android:textSize="12sp"
                 android:textStyle="bold" />
