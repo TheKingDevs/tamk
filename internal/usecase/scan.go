@@ -973,10 +973,12 @@ func (s *packageScan) scanObfuscation(dexStrings []string) {
 
 // --- deep pass: jadx + apktool -------------------------------------
 
-func scanToolVersion(ctx context.Context, argv []string) string {
+func scanToolVersion(ctx context.Context, argv []string, scratch string) string {
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	argv = scanToolArgv(argv, scratch)
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved analysis tool
+	prepareScanTool(cmd, argv, "", scratch)
 	out, _ := cmd.CombinedOutput()
 	line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
 	if len(line) > 80 {
@@ -1028,10 +1030,12 @@ func (s *packageScan) deep(ctx context.Context, cfg *config.Config, path string,
 }
 
 func (s *packageScan) runJadx(ctx context.Context, jadx tools.ScanToolResolution, apkPath, outDir string, timeout time.Duration) {
-	argv := append(append([]string(nil), jadx.Argv...), "--no-res", "--no-imports", "-d", outDir, apkPath)
+	scratch := filepath.Dir(outDir)
+	argv := scanToolArgv(append(append([]string(nil), jadx.Argv...), "--no-res", "--no-imports", "-d", outDir, apkPath), scratch)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved jadx, fixed argv
+	confinementNote := prepareScanTool(cmd, argv, apkPath, scratch)
 	out, err := cmd.CombinedOutput()
 	files := collectTextFiles(outDir, ".java", 4000)
 	if len(files) == 0 {
@@ -1042,19 +1046,21 @@ func (s *packageScan) runJadx(ctx context.Context, jadx tools.ScanToolResolution
 		s.report.Tools = append(s.report.Tools, ScanToolStatus{Name: "jadx", Status: "failed", Origin: jadx.Origin, Detail: fmt.Sprintf("%v %s", err, detail)})
 		return
 	}
-	version := scanToolVersion(ctx, append(append([]string(nil), jadx.Argv...), "--version"))
+	version := scanToolVersion(ctx, append(append([]string(nil), jadx.Argv...), "--version"), scratch)
 	s.report.Tools = append(s.report.Tools, ScanToolStatus{
 		Name: "jadx", Status: "used", Version: version, Origin: jadx.Origin,
-		Detail: fmt.Sprintf("decompiled %d Java files; decompiler output is approximate around obfuscation, reflection and dynamic loading", len(files)),
+		Detail: fmt.Sprintf("decompiled %d Java files; decompiler output is approximate around obfuscation, reflection and dynamic loading%s", len(files), confinementNote),
 	})
 	s.scanDecompiled(files, "jadx")
 }
 
 func (s *packageScan) runApktool(ctx context.Context, apktool tools.ScanToolResolution, apkPath, outDir string, timeout time.Duration) {
-	argv := append(append([]string(nil), apktool.Argv...), "d", "-f", "-o", outDir, apkPath)
+	scratch := filepath.Dir(outDir)
+	argv := scanToolArgv(append(append([]string(nil), apktool.Argv...), "d", "-f", "-o", outDir, apkPath), scratch)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved apktool, fixed argv
+	confinementNote := prepareScanTool(cmd, argv, apkPath, scratch)
 	out, err := cmd.CombinedOutput()
 	if _, statErr := os.Stat(filepath.Join(outDir, scanManifestName)); statErr != nil {
 		detail := strings.TrimSpace(string(out))
@@ -1064,10 +1070,10 @@ func (s *packageScan) runApktool(ctx context.Context, apktool tools.ScanToolReso
 		s.report.Tools = append(s.report.Tools, ScanToolStatus{Name: "apktool", Status: "failed", Origin: apktool.Origin, Detail: fmt.Sprintf("%v %s", err, detail)})
 		return
 	}
-	version := scanToolVersion(ctx, append(append([]string(nil), apktool.Argv...), "--version"))
+	version := scanToolVersion(ctx, append(append([]string(nil), apktool.Argv...), "--version"), scratch)
 	s.report.Tools = append(s.report.Tools, ScanToolStatus{
 		Name: "apktool", Status: "used", Version: version, Origin: apktool.Origin,
-		Detail: "decoded manifest, resources and smali; a rebuild/resign tamper test needs an explicit emulator/device target and is not run by scan",
+		Detail: "decoded manifest, resources and smali; a rebuild/resign tamper test needs an explicit emulator/device target and is not run by scan" + confinementNote,
 	})
 	files := collectTextFiles(outDir, ".smali", 4000)
 	files = append(files, collectTextFiles(filepath.Join(outDir, "res"), ".xml", 1000)...)
