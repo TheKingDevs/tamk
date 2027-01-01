@@ -1,0 +1,12 @@
+//go:build !linux
+package usecase
+
+import scanLandlockOtherExec from "os/exec"
+
+// Landlock is a Linux kernel feature; on every other platform
+// (Android/Termux, Windows, macOS) the deep-scan tools run with
+// the allowlisted environment and scratch home only, and the
+// report makes no confinement claim.
+func applyScanConfinement(cmd: *scanLandlockOtherExec.Cmd, argv: []string, apkPath: string, scratch: string): (string, func()) {
+  return "", func() {}
+}

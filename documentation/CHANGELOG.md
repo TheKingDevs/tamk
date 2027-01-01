@@ -6,6 +6,25 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Security
+
+- **Deep-scan tools are Landlock-confined on Linux and run with
+  an allowlisted environment.** jadx and apktool parse an
+  untrusted package; on Linux they now run under a Landlock
+  ruleset (the Go 1.28 `syscall.SysProcAttr` fields the Gecko
+  standard library inherits from its go1.28rc1 pin) that grants
+  read/execute on the system and tool directories, read on the
+  package, and write only inside the scan scratch, with classic
+  TCP bind/connect refused. Landlock's TCP rights do not cover
+  MPTCP, so the report says exactly that and no network barrier
+  is claimed. Where Landlock is unavailable the tool still runs
+  and the report names it unconfined. On every platform the
+  tools also get an allowlisted environment (never the caller's
+  tokens or keystore password) and a scratch HOME/JVM temp
+  directory. The official Go line gets the environment and
+  scratch home now and the confinement when it moves to
+  Go 1.28.
+
 ### Fixed
 
 - **Tasker theme selector no longer stretches over the whole
