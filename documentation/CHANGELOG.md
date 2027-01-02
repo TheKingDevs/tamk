@@ -43,6 +43,24 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Dead surface removed, config typos refused.** Two bundled
+  templates nothing referenced (`icon_circle`, `segment_idle`)
+  and the write-only fields and contracts the audit proved dead
+  are gone. An unknown top-level field in `tamk.config` or
+  `libraries.json` is now refused by name, while legacy keys
+  (`security`, `debug_password`, `author`, `icon_source_url`,
+  the catalog `version`, devices' `last_seen`) still load and
+  drop on the next save. Redefining the built-in `debug` or
+  `release` build profile is an error instead of being silently
+  ignored, community-template creation refuses `--version` and
+  `--language` (the template declares both), the HMR bridge acts
+  on `js-update` pushes, `tamk doctor` reports the recorded
+  community-template origin with its author fingerprint, and a
+  `--guardian` build whose app never starts the security modules
+  says so instead of implying active protection. The MCP
+  `list_libraries` catalog matches the official line: `category`
+  is the display name and each entry carries `group`/`artifact`
+  (no `categoryName`).
 - **Dead config surface removed.** The documented `security`
   block in `tamk.config` (enabled/level/guardian toggles) was
   loaded and re-saved but no consumer ever read it: Guardian is

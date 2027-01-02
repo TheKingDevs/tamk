@@ -2173,3 +2173,25 @@ not a parity break: the surface, report shape and tool
 behavior are identical, only the kernel confinement differs.
 Landlock's TCP rights do not cover MPTCP, so neither line
 claims a network barrier for these children.
+
+## Dead-surface cleanup parity
+
+The beta mirrors the official line's dead-surface cleanup: dead
+bundled templates, write-only fields and uncalled contracts are
+removed from the Gecko tree (and the bundled asset copies stay
+byte-identical to the Go tree), unknown top-level fields in
+`tamk.config`/`libraries.json` are refused with legacy keys
+still loading, built-in `debug`/`release` profiles cannot be
+redefined, community creation refuses `--version`/`--language`,
+the HMR bridge handles `js-update`, doctor reports the recorded
+`template_origin`, `--guardian` warns when the app never starts
+the security modules, and MCP `list_libraries` carries the
+official catalog shape (display `category`, `group`/`artifact`,
+no `categoryName`). The unconnected duplicate dev server that
+only the Gecko tree carried is removed; the live dev session in
+the use-case layer is the one HTTP/HMR surface, covered by its
+own tests. The beta Go tree remains a reference copy, not a
+built line (CI builds Go only on `main`); its template catalog
+compiles again with the minimum `Language` surface it uses.
+`documentation/DOCTOR_PROFILES_QUALITY.md` is ported from the
+official line.
