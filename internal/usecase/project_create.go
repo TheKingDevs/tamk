@@ -290,7 +290,6 @@ func (uc *CreateProjectUseCase) Execute(ctx context.Context, input CreateProject
 		if err := uc.generateKeystore(ctx, project, projectPath, input.Password); err != nil {
 			return fail(fmt.Errorf("failed to generate keystore: %w", err))
 		}
-		project.KeystorePath = filepath.Join(projectPath, "secret", "project.keystore")
 	}
 
 	if err := uc.projRepo.Save(ctx, project, projectPath); err != nil {
@@ -517,7 +516,6 @@ func (uc *CreateProjectUseCase) GenerateProjectKeystore(ctx context.Context, pro
 	if err := uc.generateKeystore(ctx, project, projectPath, password); err != nil {
 		return err
 	}
-	project.KeystorePath = filepath.Join(projectPath, "secret", "project.keystore")
 	return nil
 }
 

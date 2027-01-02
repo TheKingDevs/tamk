@@ -344,7 +344,6 @@ func (uc: *CreateProjectUseCase) Execute(ctx: projectCreateContext.Context, inpu
         return fail(error(`failed to generate keystore`, err))
       }
     }
-    project.KeystorePath = projectCreateFilepath.Join(projectPath, "secret", "project.keystore")
   }
   {
     var err = uc.projRepo.Save(ctx, project, projectPath)
@@ -582,7 +581,6 @@ func (uc: *CreateProjectUseCase) GenerateProjectKeystore(ctx: projectCreateConte
   if (err != null) {
     return err
   }
-  project.KeystorePath = projectCreateFilepath.Join(projectPath, "secret", "project.keystore")
   return null
 }
 

@@ -47,9 +47,6 @@ export class ProjectRepository extends ProjectContract {
       TemplateOrigin: project.TemplateOrigin,
     }
     // Only include the security config when it is enabled.
-    if (project.Security.Enabled) {
-      cfg.Security = &project.Security
-    }
     var data, marshalErr = projectJson.MarshalIndent(cfg, "", "  ")
     if (marshalErr != null) {
       return error("failed to marshal config", marshalErr)
@@ -142,9 +139,6 @@ export class ProjectRepository extends ProjectContract {
     // web_url into ui_apk/console projects) instead of failing
     // the build.
     project.NormalizeTypeFields()
-    if (cfg.Security != null) {
-      project.Security = *cfg.Security
-    }
     return project, null
   }
 
@@ -191,7 +185,6 @@ export interface ProjectConfig {
   Capabilities: []projectEntity.WebCapability `json:"capabilities,omitempty"`
   OTA: *projectEntity.OTAConfig `json:"ota,omitempty"`
   TemplateOrigin: *projectEntity.TemplateOrigin `json:"template_origin,omitempty"`
-  Security: *projectEntity.SecurityConfig `json:"security,omitempty"`
   // LegacyIconSourceURL is read-only compatibility, like
   // LegacyAuthor: configs written before the icon origin moved
   // to local state carry "icon_source_url" duplicating web_url.
