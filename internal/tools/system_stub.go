@@ -21,10 +21,6 @@ func (m *stubSystemManager) Setup() error {
 	return fmt.Errorf("system tools not available on Windows; use embedded tools")
 }
 
-func (m *stubSystemManager) IsSetup() bool {
-	return false
-}
-
 func (m *stubSystemManager) ToolsDir() string {
 	return ""
 }

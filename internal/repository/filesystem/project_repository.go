@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
 
 	"github.com/TheKingDevs/tamk/internal/domain/entity"
 	"github.com/TheKingDevs/tamk/internal/domain/valueobject"
@@ -53,6 +56,49 @@ type projectConfig struct {
 	// It is never written back (omitempty and Save leaves it
 	// empty), so the next save migrates the config without it.
 	LegacyIconSourceURL string `json:"icon_source_url,omitempty"`
+	// LegacySecurity and LegacyDebugPassword are read-only
+	// compatibility, like LegacyAuthor: old samples documented a
+	// "security" block and a "debug_password" key that no consumer
+	// ever read. They load ignored (any JSON shape) and are never
+	// written back, so the next save drops them. Every other
+	// unknown top-level field is refused by name on load instead
+	// of being silently ignored.
+	LegacySecurity      json.RawMessage `json:"security,omitempty"`
+	LegacyDebugPassword json.RawMessage `json:"debug_password,omitempty"`
+}
+
+// rejectUnknownConfigFields refuses a top-level tamk.config field
+// that projectConfig does not declare (legacy fields included in
+// the struct count as declared): a typo'd key must fail loudly
+// naming the field instead of being silently ignored while the
+// user believes it took effect. The first unknown field in
+// alphabetical order is named, so the error is deterministic.
+func rejectUnknownConfigFields(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		// Not a JSON object: the struct decode below reports the
+		// real parse error.
+		return nil
+	}
+	known := map[string]bool{}
+	structType := reflect.TypeOf(projectConfig{})
+	for i := 0; i < structType.NumField(); i++ {
+		name, _, _ := strings.Cut(structType.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			known[name] = true
+		}
+	}
+	var unknown []string
+	for name := range fields {
+		if !known[name] {
+			unknown = append(unknown, name)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	sort.Strings(unknown)
+	return fmt.Errorf("unknown field %q in tamk.config: remove it, or check it for a typo", unknown[0])
 }
 
 func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, path string) error {
@@ -96,6 +142,10 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 	data, err := os.ReadFile(tamkConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", tamkConfigPath, err)
+	}
+
+	if err := rejectUnknownConfigFields(data); err != nil {
+		return nil, err
 	}
 
 	var cfg projectConfig
@@ -157,7 +207,7 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 	if err := project.OTA.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid project config: %w", err)
 	}
-	for name := range project.Profiles {
+	for _, name := range project.SortedProfileNames() {
 		if _, err := project.ResolveBuildProfile(name, false); err != nil {
 			return nil, fmt.Errorf("invalid project config: %w", err)
 		}

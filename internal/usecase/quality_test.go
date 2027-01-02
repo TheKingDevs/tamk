@@ -188,8 +188,17 @@ func TestLintSecretsAndXMLFiles(t *testing.T) {
 		t.Errorf("malformed res XML did not fail lint")
 	}
 
+	// An unknown top-level field is refused at load, before lint
+	// even runs: a secret field cannot hide in tamk.config.
 	secretConfig := strings.Replace(extUIConfig, `"target_sdk": 36`, `"target_sdk": 36, "api_key": "abc123"`, 1)
 	dir = writeLintProject(t, secretConfig, extCleanManifest)
+	report, err = LintProject(dir, false)
+	if err == nil || !strings.Contains(err.Error(), `unknown field "api_key" in tamk.config`) {
+		t.Errorf("api_key config lint err = %v, want unknown-field refusal", err)
+	}
+	// The legacy debug_password still loads, and lint flags it.
+	legacySecret := strings.Replace(extUIConfig, `"target_sdk": 36`, `"target_sdk": 36, "debug_password": "abc123"`, 1)
+	dir = writeLintProject(t, legacySecret, extCleanManifest)
 	report, err = LintProject(dir, false)
 	if err != nil {
 		t.Fatal(err)

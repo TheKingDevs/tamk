@@ -129,7 +129,7 @@ install_binary() {
     INSTALL_TMP="$BIN_DIR/.tamk.tmp.$$"
     trap 'rm -f "$INSTALL_TMP"' EXIT
     if ! (cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath \
-        -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=${VERSION}' -X 'github.com/TheKingDevs/tamk/internal/config.Commit=$(git -C "$REPO_ROOT" log --format=%h -1 2>/dev/null || echo unknown)' -X 'github.com/TheKingDevs/tamk/internal/config.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)'" \
+        -ldflags="-s -w -X 'github.com/TheKingDevs/tamk/internal/config.Version=${VERSION}'" \
         -o "$INSTALL_TMP" ./cmd/tamk) >"$LOG_DIR/tamk_build.log" 2>&1; then
         err "Build failed:"
         cat "$LOG_DIR/tamk_build.log"

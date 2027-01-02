@@ -38,11 +38,10 @@ type selectedDeviceFile struct {
 }
 
 type registryDevice struct {
-	ID       string `json:"id"`
-	Serial   string `json:"serial"`
-	Kind     string `json:"kind"`
-	Model    string `json:"model,omitempty"`
-	LastSeen string `json:"last_seen,omitempty"`
+	ID     string `json:"id"`
+	Serial string `json:"serial"`
+	Kind   string `json:"kind"`
+	Model  string `json:"model,omitempty"`
 }
 
 type registryPairing struct {
@@ -192,7 +191,6 @@ func (uc *DeviceUseCase) saveRegistry(reg *deviceRegistry) error {
 func (r *deviceRegistry) upsert(serial, model string) *registryDevice {
 	for i := range r.Devices {
 		if r.Devices[i].Serial == serial {
-			r.Devices[i].LastSeen = time.Now().UTC().Format(time.RFC3339)
 			if model != "" {
 				r.Devices[i].Model = model
 			}
@@ -207,7 +205,6 @@ func (r *deviceRegistry) upsert(serial, model string) *registryDevice {
 				}
 				r.Devices[i].Serial = serial
 				r.Devices[i].Kind = string(MethodWiFi)
-				r.Devices[i].LastSeen = time.Now().UTC().Format(time.RFC3339)
 				if model != "" {
 					r.Devices[i].Model = model
 				}
@@ -216,11 +213,10 @@ func (r *deviceRegistry) upsert(serial, model string) *registryDevice {
 		}
 	}
 	entry := registryDevice{
-		ID:       strconv.Itoa(r.NextID),
-		Serial:   serial,
-		Kind:     string(classifySerial(serial)),
-		Model:    model,
-		LastSeen: time.Now().UTC().Format(time.RFC3339),
+		ID:     strconv.Itoa(r.NextID),
+		Serial: serial,
+		Kind:   string(classifySerial(serial)),
+		Model:  model,
 	}
 	r.NextID++
 	r.Devices = append(r.Devices, entry)

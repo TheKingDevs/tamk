@@ -36,6 +36,22 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Dead surface cleanup and config honesty.** Two bundled
+  templates nothing referenced, write-only fields
+  (`devices.json` `last_seen`, the catalog `version`, the
+  stamped-but-unread build commit/date), uncalled wrappers and
+  contracts, and dead entity fields are gone. An unknown
+  top-level field in `tamk.config` or `libraries.json` is now
+  refused by name instead of silently ignored (legacy keys
+  `author`, `icon_source_url`, `security` and `debug_password`
+  still load and drop on the next save); redefining the
+  built-in `debug`/`release` profiles under `profiles` is
+  refused by name; community-template creation refuses
+  `--version`/`--language`; the HMR bridge handles the
+  `js-update` message the server already sent; `tamk doctor`
+  reports the recorded community-template origin; and a
+  `--guardian` build whose app never starts the security
+  modules warns instead of implying active protection.
 - **Dead config surface removed.** The documented `security`
   block in `tamk.config` (enabled/level/guardian toggles) was
   loaded and re-saved but no consumer ever read it: Guardian is

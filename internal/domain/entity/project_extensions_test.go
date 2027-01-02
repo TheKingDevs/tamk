@@ -326,3 +326,34 @@ func TestProfileSortedNames(t *testing.T) {
 		t.Errorf("empty project profile names = %v", names)
 	}
 }
+
+// debug and release are built in: redefining either in the project
+// profiles (any case) is refused by name instead of silently never
+// applying, while extending a built-in from another name keeps
+// working.
+func TestProfileBuiltinRedefinitionRefused(t *testing.T) {
+	for _, defined := range []string{"debug", "release", "Debug", "RELEASE"} {
+		project := &Project{Profiles: map[string]BuildProfile{
+			defined: {PackageSuffix: ".custom"},
+		}}
+		_, err := project.ResolveBuildProfile("staging", false)
+		if err == nil {
+			t.Errorf("profiles.%s redefinition resolved without error", defined)
+			continue
+		}
+		if !strings.Contains(err.Error(), `"`+defined+`"`) ||
+			!strings.Contains(err.Error(), "built in and cannot be redefined") {
+			t.Errorf("profiles.%s error = %v, want it named as built in and cannot be redefined", defined, err)
+		}
+	}
+	extending := &Project{Profiles: map[string]BuildProfile{
+		"development": {Extends: "debug", PackageSuffix: ".dev"},
+		"staging":     {Extends: "release", PackageSuffix: ".staging"},
+	}}
+	if got, err := extending.ResolveBuildProfile("development", false); err != nil || !got.Debug {
+		t.Errorf("extending debug = %+v, %v; want debuggable", got, err)
+	}
+	if got, err := extending.ResolveBuildProfile("staging", false); err != nil || got.Debug {
+		t.Errorf("extending release = %+v, %v; want release", got, err)
+	}
+}

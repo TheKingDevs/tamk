@@ -82,6 +82,17 @@ func (p *Project) ResolveBuildProfile(name string, debugFlag bool) (ResolvedBuil
 	if !profileNamePattern.MatchString(name) {
 		return ResolvedBuildProfile{}, fmt.Errorf("invalid build profile %q: use lowercase letters, digits, '-' or '_'", name)
 	}
+	// debug and release are built in: a project profile with either
+	// name (any case) would silently never apply, because the
+	// built-in wins during resolution. Refuse it by name instead;
+	// extending a built-in from another profile name is the way to
+	// customize it. Sorted keys keep the error deterministic when
+	// both are redefined.
+	for _, defined := range p.SortedProfileNames() {
+		if strings.EqualFold(defined, "debug") || strings.EqualFold(defined, "release") {
+			return ResolvedBuildProfile{}, fmt.Errorf("build profile %q is built in and cannot be redefined: extend it from another profile name instead", defined)
+		}
+	}
 	resolved := ResolvedBuildProfile{Name: name, Target: "apk"}
 	seen := map[string]bool{}
 	var apply func(string) error

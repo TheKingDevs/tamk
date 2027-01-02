@@ -420,7 +420,7 @@ func (uc *CreateProjectUseCase) createUIAPKStructure(ctx context.Context, projec
 // mappings when one was chosen (simple differs from the plain XML
 // starter; counter/webLab reuse theirs), otherwise the plain
 // starter for the type. isInternal carries the webapp internal flag
-// or, for ui_apk, the compose flag, matching GetMappings.
+// or, for ui_apk, the compose flag, matching GetMappingsForLanguage.
 func (uc *CreateProjectUseCase) mappingsFor(ctx context.Context, input CreateProjectInput, projectType string, isInternal bool) ([]entity.TemplateMapping, error) {
 	if input.Template != "" {
 		return uc.tmplRepo.GetNamedTemplateMappings(ctx, input.Template, isInternal)

@@ -438,19 +438,12 @@ func buildToolNamesFor(projPath string, project *entity.Project, guardian, debug
 	return names
 }
 
-// MissingBuildTools returns the build tools that cannot be resolved
-// right now, in catalog order. It only resolves paths — no
-// downloads, no installs — so callers can offer to fix the list
-// MissingBuildTools lists the build tools this build needs that
-// are not usable on this device, so the CLI can offer to install
-// them before asking for the keystore password.
-func (uc *BuildProjectUseCase) MissingBuildTools(ctx context.Context, debug bool, targets []entity.BuildTarget) []tools.MissingTool {
-	return uc.MissingBuildToolsFor(ctx, "", false, debug, targets)
-}
-
-// MissingBuildToolsFor is MissingBuildTools for a concrete project
-// folder, so a Java-only project is not told to install the Kotlin
-// compiler it will never run.
+// MissingBuildToolsFor lists the build tools this build needs that
+// are not usable on this device, in catalog order, so the CLI can
+// offer to install them before asking for the keystore password.
+// It only resolves paths — no downloads, no installs. Scoped to a
+// concrete project folder, so a Java-only project is not told to
+// install the Kotlin compiler it will never run.
 func (uc *BuildProjectUseCase) MissingBuildToolsFor(ctx context.Context, projPath string, guardian, debug bool, targets []entity.BuildTarget) []tools.MissingTool {
 	var project *entity.Project
 	if projPath != "" {
@@ -774,6 +767,59 @@ func applyGuardian(project *entity.Project, projectPath string) {
 	} else if dirHasFiles(filepath.Join(projectPath, "src", "main", "assets")) {
 		logger.Warn("Guardian: app files are packaged as-is; asset encryption is not applied to this project type because the app has no runtime decryption for them yet")
 	}
+
+	// Guardian is a library the app must start itself: tamk
+	// compiles the security modules in, but never inserts the
+	// call that turns them on. Say so plainly when no project
+	// source makes that call, instead of letting a --guardian
+	// build look protected when nothing runs at runtime.
+	if !guardianWired(projectPath) {
+		logger.Warn("Guardian: the security modules are compiled into the app but are not started by any project source, so they provide no runtime protection yet; call RASPSecurityModule.start(this) or GuardianBridge.initialize(this) from MainActivity.onCreate to enable them")
+	}
+}
+
+// guardianWired reports whether the project's own Kotlin/Java
+// sources start Guardian. The injected security templates never
+// count: they reference each other (RASPSecurityModule.start calls
+// GuardianBridge.initialize internally, and its doc comment shows
+// the start call), so counting them would report every --guardian
+// build as wired even when the app never turns protection on.
+func guardianWired(projectPath string) bool {
+	injected := make(map[string]bool, len(securityTemplates))
+	for _, tmpl := range securityTemplates {
+		injected[strings.TrimSuffix(tmpl, ".tmpl")] = true
+	}
+	wired := false
+	for _, root := range []string{"kotlin", "java"} {
+		if wired {
+			break
+		}
+		dir := filepath.Join(projectPath, "src", "main", root)
+		_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return nil
+			}
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".kt", ".java":
+			default:
+				return nil
+			}
+			if injected[filepath.Base(path)] {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			if strings.Contains(string(data), "RASPSecurityModule.start") ||
+				strings.Contains(string(data), "GuardianBridge.initialize") {
+				wired = true
+				return filepath.SkipAll
+			}
+			return nil
+		})
+	}
+	return wired
 }
 
 // AssetsOnlyBuild repackages the current local web assets into a

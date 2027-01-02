@@ -368,6 +368,13 @@ func (uc *DoctorUseCase) projectChecks(projectPath string) []DoctorCheck {
 		Path:   filepath.Join(projectPath, "tamk.config"),
 		Detail: fmt.Sprintf("%s, %s, package %s, version %s (%d)", project.Name, project.Type, project.PackageName, project.Version, project.VersionCode),
 	}}
+	if project.TemplateOrigin != nil {
+		origin := project.TemplateOrigin
+		checks = append(checks, DoctorCheck{
+			ID: "project.template-origin", Name: "template origin", Status: doctorStatusInfo,
+			Detail: fmt.Sprintf("community template %s@%s, author fingerprint %s", origin.Name, origin.Version, origin.Fingerprint),
+		})
+	}
 	if project.Type != entity.ProjectTypeConsole {
 		manifest := filepath.Join(projectPath, "AndroidManifest.xml")
 		if _, err := os.Stat(manifest); err != nil {

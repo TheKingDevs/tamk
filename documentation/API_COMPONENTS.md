@@ -144,7 +144,6 @@ with Go `archive/zip`, zipalign, apksigner with
 | `LoadTemplateForType(ctx, projectType, name) (string, error)` | Load a `.tmpl` (override, then embedded) |
 | `ApplyPlaceholdersFor(destPath, content, placeholders) string` | Apply replacements with per-destination escaping |
 | `WriteTemplate(ctx, projectPath, destPath, content) error` | Write the rendered file |
-| `GetMappings(ctx, projectType, isInternal) ([]entity.TemplateMapping, error)` | Starter mappings for a type |
 | `GetMappingsForLanguage(ctx, projectType, isInternal, language)` | Language-aware mappings |
 | `GetNamedTemplateMappings(ctx, template, isInternal)` | Named-template mappings (simple/counter/tasker/webLab) |
 

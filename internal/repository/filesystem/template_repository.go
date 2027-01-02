@@ -102,13 +102,10 @@ func (r *TemplateRepository) WriteTemplate(ctx context.Context, projectPath, des
 	return os.WriteFile(fullPath, []byte(content), 0o644)
 }
 
-func (r *TemplateRepository) GetMappings(ctx context.Context, projectType string, isInternal bool) ([]entity.TemplateMapping, error) {
-	return r.GetMappingsForLanguage(ctx, projectType, isInternal, entity.LanguageKotlin)
-}
-
-// GetMappingsForLanguage is GetMappings with the primary source
-// language: java gets the Java starter, mixed gets the Kotlin
-// starter plus a Java class it can call, kotlin the historical one.
+// GetMappingsForLanguage returns the starter mappings for a project
+// type, with the primary source language selecting the starter:
+// java gets the Java starter, mixed gets the Kotlin starter plus a
+// Java class it can call, kotlin the historical one.
 func (r *TemplateRepository) GetMappingsForLanguage(ctx context.Context, projectType string, isInternal bool, language entity.Language) ([]entity.TemplateMapping, error) {
 	switch projectType {
 	case "webapp":
@@ -251,10 +248,10 @@ func (r *TemplateRepository) getWebAppMappings(internal bool) []entity.TemplateM
 	mappings = append(mappings, iconMappings("webapp")...)
 	if internal {
 		mappings = append(mappings,
-			entity.TemplateMapping{Dest: "src/main/assets/index.html", Template: "index.html.tmpl", Internal: true},
-			entity.TemplateMapping{Dest: "src/main/assets/css/styles.css", Template: "css/styles.css.tmpl", Internal: true},
-			entity.TemplateMapping{Dest: "src/main/assets/js/app.js", Template: "js/app.js.tmpl", Internal: true},
-			entity.TemplateMapping{Dest: "src/main/assets/.gitignore", Template: "gitignore_assets.tmpl", Internal: true},
+			entity.TemplateMapping{Dest: "src/main/assets/index.html", Template: "index.html.tmpl"},
+			entity.TemplateMapping{Dest: "src/main/assets/css/styles.css", Template: "css/styles.css.tmpl"},
+			entity.TemplateMapping{Dest: "src/main/assets/js/app.js", Template: "js/app.js.tmpl"},
+			entity.TemplateMapping{Dest: "src/main/assets/.gitignore", Template: "gitignore_assets.tmpl"},
 		)
 	}
 	return mappings
