@@ -32,10 +32,6 @@ class StubEmbeddedManager extends ToolManager {
     return error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
   }
 
-  IsSetup(): bool {
-    return false
-  }
-
   AAPT2(ctx: stubEmbeddedContext.Context): (string, error) {
     return "", error(`embedded tools not available on ${stubEmbeddedRuntime.GOOS}`)
   }

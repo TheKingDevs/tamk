@@ -565,6 +565,11 @@ interface CommunityManifest {
   Framework: string `json:"framework,omitempty"`
   Language: string `json:"language,omitempty"`
   WebMode: string `json:"webMode,omitempty"`
+  // License and Author are author-supplied metadata carried
+  // through pack into the signed manifest: the signature covers
+  // the manifest bytes, so dropping the fields here would
+  // silently strip them on repack. Nothing consumes them yet;
+  // they stay as tolerant signed-schema fields.
   License: string `json:"license,omitempty"`
   Author: string `json:"author,omitempty"`
   Files: []CommunityFile `json:"files"`

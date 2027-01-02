@@ -38,7 +38,6 @@ interface InstallOutput {
   URL: string
   Port: int
   APKPath: string
-  ServeDir: string
 }
 
 // InstallUseCase installs the built APK one of two ways: the
@@ -110,7 +109,6 @@ func (uc: *InstallUseCase) Serve(ctx: installContext.Context, projectPath: strin
     return null, error(`unexpected listener address ${listener.Addr()}`)
   }
   var actualPort = tcpAddr.Port
-  var serveDir = installFilepath.Dir(apkPath)
   var apkName = installFilepath.Base(apkPath)
   var localIP = getLocalIP()
   var url = `http://localhost:${actualPort:d}/?t=${token}`
@@ -218,11 +216,10 @@ func (uc: *InstallUseCase) Serve(ctx: installContext.Context, projectPath: strin
     URL:      url,
     Port:     actualPort,
     APKPath:  apkPath,
-    ServeDir: serveDir,
   }, null
 }
 
-// The install page lives as real files under internal/bundled/pages/
+// The install page lives as real files under the bundled pages/
 // install/ (index.html.tmpl + install.css + install.js), embedded in
 // the binary like the project templates. It is not a template: no
 // TAMK_HOME override, because the page carries the session token and

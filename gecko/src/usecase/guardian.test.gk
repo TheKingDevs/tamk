@@ -11,6 +11,45 @@ import guardianTestEntity from "tamk/entity"
 // in-place encryption destroyed src/main/assets/** with ciphertext
 // no shipped runtime could decrypt. Applying Guardian now only
 // turns on the security configuration.
+// The honest-warning scan: only the app's own call counts, the
+// injected security sources calling each other do not.
+func TestGuardianWiredScan() {
+  var t = newTestT()
+  defer t.finish()
+  var dir = t.TempDir()
+  var pkg = guardianTestFilepath.Join(dir, "src", "main", "kotlin", "com", "example", "app")
+  var security = guardianTestFilepath.Join(pkg, "security")
+  {
+    var err = guardianTestOs.MkdirAll(security, 0o755)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  if (guardianWired(dir)) {
+    t.Error("empty project reported as wired")
+  }
+  var rasp = guardianTestFilepath.Join(security, "RASPSecurityModule.kt")
+  {
+    var err = guardianTestOs.WriteFile(rasp, []byte("object RASPSecurityModule { fun start() { GuardianBridge.initialize(ctx) } }"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  if (guardianWired(dir)) {
+    t.Error("injected security sources alone reported as wired")
+  }
+  var main = guardianTestFilepath.Join(pkg, "MainActivity.kt")
+  {
+    var err = guardianTestOs.WriteFile(main, []byte("class MainActivity { fun onCreate() { RASPSecurityModule.start(this) } }"), 0o644)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  if (!guardianWired(dir)) {
+    t.Error("app calling RASPSecurityModule.start not detected")
+  }
+}
+
 func TestApplyGuardianLeavesAssetSourcesUntouched() {
   var t = newTestT()
   defer t.finish()

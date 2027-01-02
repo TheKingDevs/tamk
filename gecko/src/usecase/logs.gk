@@ -103,11 +103,9 @@ func ParseLogLevel(s: string): (LogLevel, error) {
 interface LogEntry {
   Time: string // HH:MM:SS.mmm
   PID: int
-  TID: int
   Level: LogLevel
   Tag: string
   Message: string
-  Raw: string
 }
 
 // threadtime: "12-19 14:02:11.123  1234  1234 I tamk: [app] started"
@@ -121,11 +119,10 @@ func ParseLogcatLine(line: string): (LogEntry, bool) {
     return LogEntry{}, false
   }
   var pid, _ = logsStrconv.Atoi(m[2])
-  var tid, _ = logsStrconv.Atoi(m[3])
   var level, _ = ParseLogLevel(m[4])
   return LogEntry{
-    Time: m[1], PID: pid, TID: tid, Level: level,
-    Tag: logsStrings.TrimSpace(m[5]), Message: m[6], Raw: line,
+    Time: m[1], PID: pid, Level: level,
+    Tag: logsStrings.TrimSpace(m[5]), Message: m[6],
   }, true
 }
 
@@ -140,7 +137,7 @@ func ParseLogFileLine(line: string): (LogEntry, bool) {
   }
   var level, _ = ParseLogLevel(m[2])
   return LogEntry{
-    Time: m[1], Level: level, Tag: "tamk", Message: m[3], Raw: line,
+    Time: m[1], Level: level, Tag: "tamk", Message: m[3],
   }, true
 }
 

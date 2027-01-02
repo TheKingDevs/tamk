@@ -662,6 +662,7 @@ func (uc: *DevModeUseCase) injectDevBridge(): error {
                 link.href = link.href.split('?')[0] + '?t=' + Date.now();
             });
         }
+        else if (msg.type === 'js-update') { location.reload(); }
     };
     ws.onopen = function() {
         ws.send(JSON.stringify({type: 'hello', url: window.location.href}));

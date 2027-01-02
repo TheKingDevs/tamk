@@ -37,7 +37,6 @@ interface GithubRelease {
   TagName: string `json:"tag_name"`
   Name: string `json:"name"`
   Body: string `json:"body"`
-  PublishedAt: string `json:"published_at"`
   Prerelease: bool `json:"prerelease"`
   Draft: bool `json:"draft"`
   Assets: []AnonShapeBbc137 `json:"assets"`
@@ -128,7 +127,6 @@ export class UpdateRepository extends UpdateContract {
             CurrentVersion: currentVersion,
             LatestVersion:  updateRepositoryStrings.TrimPrefix(pre.TagName, "v"),
             Level:          updateRepositoryEntity.UpdateLevelOptional,
-            ReleaseDate:    pre.PublishedAt,
             PrereleaseOnly: true,
           }, null
         }
@@ -144,7 +142,6 @@ export class UpdateRepository extends UpdateContract {
       ReleaseNotes:   best.Body,
       DownloadURL:    assetURL,
       ChecksumURL:    checksumURL,
-      ReleaseDate:    best.PublishedAt,
     }
     this.saveCache(info)
     return info, null

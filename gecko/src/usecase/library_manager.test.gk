@@ -127,3 +127,45 @@ func TestLoadRegistry_CorruptOverrideFailsLoudly() {
     t.Errorf("error does not name the file and the way back: %v", err)
   }
 }
+
+// An unknown top-level field in libraries.json is refused by
+// name; the legacy catalog "version" (in overrideCatalog above)
+// still loads and is ignored.
+func TestParseRegistry_UnknownTopLevelFieldRefused() {
+  var t = newTestT()
+  defer t.finish()
+  var _, err = parseRegistry([]byte(`{"libraries": {}, "categories": {}, "bogus": 1}`))
+  if (err == null || !libraryManagerTestStrings.Contains(err.Error(), `unknown field "bogus" in libraries.json`)) {
+    t.Errorf("parseRegistry unknown field err = %v", err)
+  }
+  var reg, legacyErr = parseRegistry([]byte(overrideCatalog))
+  if (legacyErr != null || len(reg.Libraries) != 1) {
+    t.Errorf("legacy catalog with version = %+v, %v", reg, legacyErr)
+  }
+}
+
+// The structured catalog behind MCP list_libraries matches the
+// official line: category is the display name, group/artifact
+// are present, and there is no categoryName.
+func TestCatalogShapeMatchesOfficialLine() {
+  var t = newTestT()
+  defer t.finish()
+  var m, _ = libraryManagerWithHome(t)
+  var entries, err = m.Catalog()
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (len(entries) == 0) {
+    t.Fatal("catalog is empty")
+  }
+  for (var entry of entries) {
+    if (entry.Group == "" || entry.Artifact == "" || entry.Category == "") {
+      t.Errorf("catalog entry missing group/artifact/category: %+v", entry)
+    }
+    // Display names are capitalized words, never the raw key.
+    if (entry.Category == "networking" || entry.Category == "kotlinx" ||
+    entry.Category == "androidx" || entry.Category == "utils") {
+      t.Errorf("catalog category is the raw key, want display name: %+v", entry)
+    }
+  }
+}

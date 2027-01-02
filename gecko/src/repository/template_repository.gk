@@ -26,12 +26,8 @@ export class TemplateRepository {
     throw "TemplateRepository.WriteTemplate is not implemented"
   }
 
-  GetMappings(ctx: templateContext.Context, projectType: string, isInternal: bool): ([]templateEntity.TemplateMapping, error) {
-    throw "TemplateRepository.GetMappings is not implemented"
-  }
-
-  // GetMappingsForLanguage is GetMappings with the primary source
-  // language (kotlin, java or mixed) selecting the starter.
+  // GetMappingsForLanguage returns the mappings with the primary
+  // source language (kotlin, java or mixed) selecting the starter.
   GetMappingsForLanguage(ctx: templateContext.Context, projectType: string, isInternal: bool, language: templateEntity.Language): ([]templateEntity.TemplateMapping, error) {
     throw "TemplateRepository.GetMappingsForLanguage is not implemented"
   }
@@ -47,4 +43,4 @@ export class TemplateRepository {
   }
 }
 
-export { LoadTemplateForType, ApplyPlaceholdersFor, WriteTemplate, GetMappings, GetMappingsForLanguage, GetNamedTemplateMappings }
+export { LoadTemplateForType, ApplyPlaceholdersFor, WriteTemplate, GetMappingsForLanguage, GetNamedTemplateMappings }

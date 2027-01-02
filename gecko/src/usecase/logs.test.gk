@@ -18,7 +18,7 @@ func TestParseLogcatLine() {
   var t = newTestT()
   defer t.finish()
   var e = entry(t, "12-19 14:02:11.123  1234  1250 I tamk: [app] started")
-  if (e.Time != "14:02:11.123" || e.PID != 1234 || e.TID != 1250 ||
+  if (e.Time != "14:02:11.123" || e.PID != 1234 ||
   e.Level != LogInfo || e.Tag != "tamk" || e.Message != "[app] started") {
     t.Errorf("entry = %+v", e)
   }

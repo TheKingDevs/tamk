@@ -97,6 +97,12 @@ func TestDevBridgeRestorePreservesSessionEdits() {
   if (!developmentSecurityTestStrings.Contains(string(injected), "tamk-hmr-bridge")) {
     t.Fatal("bridge not injected")
   }
+  // The server pushes js-update for .js edits; the bridge must
+  // act on it, not drop it on the floor.
+  if (!developmentSecurityTestStrings.Contains(string(injected), "'js-update'") ||
+  !developmentSecurityTestStrings.Contains(string(injected), "'css-update'")) {
+    t.Errorf("bridge does not handle every push type: %s", injected)
+  }
   var edited = developmentSecurityTestStrings.Replace(string(injected), "hi", "edited during session", 1)
   {
     var err = developmentSecurityTestOs.WriteFile(index, []byte(edited), 0o644)

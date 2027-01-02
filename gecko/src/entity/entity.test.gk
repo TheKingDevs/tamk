@@ -34,10 +34,8 @@ func TestBuild() {
           expect(result.ErrorMsg).toBe("compilation error")
         })
       it("tracks cache hashes and change state", () => {
-          var cache = BuildCache{Hash: "abc", PrevHash: "def", Changed: true}
+          var cache = BuildCache{Hash: "abc"}
           expect(cache.Hash).toBe("abc")
-          expect(cache.PrevHash).toBe("def")
-          expect(cache.Changed).toBe(true)
         })
     })
 }
@@ -243,17 +241,10 @@ func TestNamedTemplates() {
           expect(LanguageMixed.UsesKotlin()).toBe(true)
           expect(LanguageMixed.UsesJava()).toBe(true)
         })
-      it("carries template files and mappings", () => {
-          var tmpl = Template{
-            Name: "main",
-            SourcePath: "templates/main",
-            DestPath: "app/main",
-            Placeholders: map[string]string{"name": "App"},
-          }
-          expect(tmpl.Placeholders["name"]).toBe("App")
-          var mapping = TemplateMapping{Dest: "icon.png", Template: "icon", Internal: true, Binary: true}
+      it("carries template mappings", () => {
+          var mapping = TemplateMapping{Dest: "icon.png", Template: "icon", Binary: true}
+          expect(mapping.Dest).toBe("icon.png")
           expect(mapping.Binary).toBe(true)
-          expect(mapping.Internal).toBe(true)
         })
     })
 }

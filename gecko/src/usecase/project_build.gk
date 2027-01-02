@@ -152,7 +152,7 @@ func buildDexArgs(debug: bool, sdkPath: string, outputDir: string, minAPI: strin
     args = append(args, "--debug")
   } else {
     // Generic SourceFile instead of the default r8-map-id string;
-    // debug info is stripped from the DEX after R8 (dex_strip.go).
+    // debug info is stripped from the DEX after R8 (dex_strip.gk).
     args = append(args, "--release", "--source-file-template", "SourceFile")
     if (pgConf != "") {
       args = append(args, "--pg-conf", pgConf)
@@ -454,19 +454,12 @@ func buildToolNamesFor(projPath: string, project: *projectBuildEntity.Project, g
   return names
 }
 
-// MissingBuildTools returns the build tools that cannot be resolved
-// right now, in catalog order. It only resolves paths — no
-// downloads, no installs — so callers can offer to fix the list
-// MissingBuildTools lists the build tools this build needs that
-// are not usable on this device, so the CLI can offer to install
-// them before asking for the keystore password.
-func (uc: *BuildProjectUseCase) MissingBuildTools(ctx: projectBuildContext.Context, debug: bool, targets: []projectBuildEntity.BuildTarget): []projectBuildTools.MissingTool {
-  return uc.MissingBuildToolsFor(ctx, "", false, debug, targets)
-}
-
-// MissingBuildToolsFor is MissingBuildTools for a concrete project
-// folder, so a Java-only project is not told to install the Kotlin
-// compiler it will never run.
+// MissingBuildToolsFor lists the build tools this build needs that
+// are not usable on this device, for a concrete project folder, so
+// a Java-only project is not told to install the Kotlin compiler it
+// will never run. It only resolves paths — no downloads, no
+// installs — so the CLI can offer to install them before asking for
+// the keystore password.
 func (uc: *BuildProjectUseCase) MissingBuildToolsFor(ctx: projectBuildContext.Context, projPath: string, guardian: bool, debug: bool, targets: []projectBuildEntity.BuildTarget): []projectBuildTools.MissingTool {
   var project: *projectBuildEntity.Project
   if (projPath != "") {
@@ -804,13 +797,54 @@ func applyGuardian(project: *projectBuildEntity.Project, projectPath: string) {
   // off until a runtime decryptor exists for these project
   // types. WebApp local assets are the exception: the
   // release pipeline encrypts a staged copy and the WebApp
-  // runtime decrypts it (see webapp_runtime.go); project
+  // runtime decrypts it (see webapp_runtime.gk); project
   // sources are never written either way.
   if (project.Type == projectBuildEntity.ProjectTypeWebApp) {
     projectBuildLogger.Debug("WebApp local assets are encrypted by the distribution build from a staged copy; project sources are never modified")
   } else if (dirHasFiles(projectBuildFilepath.Join(projectPath, "src", "main", "assets"))) {
     projectBuildLogger.Warn("Guardian: app files are packaged as-is; asset encryption is not applied to this project type because the app has no runtime decryption for them yet")
   }
+  // The security modules are compiled into the app, but nothing
+  // calls them: tamk does not edit the project's MainActivity,
+  // so until the app starts them itself they are inert code the
+  // shrinker may even strip. Say so instead of letting the flag
+  // imply active protection.
+  if (!guardianWired(projectPath)) {
+    projectBuildLogger.Warn("Guardian: the security modules are compiled in but not started; call RASPSecurityModule.start(this) from your MainActivity (it initializes GuardianBridge) or they do nothing")
+  }
+}
+
+// guardianWired reports whether the project's own sources start
+// the Guardian modules. The injected security sources themselves
+// do not count: RASPSecurityModule calls GuardianBridge on its
+// own, which proves nothing about the app wiring it up.
+func guardianWired(projectPath: string): bool {
+  var wired = false
+  for (var root of []string{"kotlin", "java"}) {
+    var dir = projectBuildFilepath.Join(projectPath, "src", "main", root)
+    _ = projectBuildFilepath.Walk(dir, func(path: string, info: projectBuildOs.FileInfo, err: error): error {
+        if (err != null || info.IsDir() || wired) {
+          return null
+        }
+        var name = info.Name()
+        if (!projectBuildStrings.HasSuffix(name, ".kt") && !projectBuildStrings.HasSuffix(name, ".java")) {
+          return null
+        }
+        for (var tmpl of securityTemplates) {
+          if (name == projectBuildStrings.TrimSuffix(tmpl, ".tmpl")) {
+            return null
+          }
+        }
+        var data, readErr = projectBuildOs.ReadFile(path) // #nosec G304 -- walking the project's own sources
+        if (readErr == null &&
+          (projectBuildStrings.Contains(string(data), "RASPSecurityModule.start") ||
+            projectBuildStrings.Contains(string(data), "GuardianBridge.initialize"))) {
+          wired = true
+        }
+        return null
+      })
+  }
+  return wired
 }
 
 // AssetsOnlyBuild repackages the current local web assets into a
@@ -1037,7 +1071,6 @@ interface BuildTools {
 // and AAB targets: mode, scratch directory, hardened manifest,
 // injected resources, guard sources and expected signer.
 interface BuildPlan {
-  debugBuild: bool
   scratch: string
   dexDir: string
   // compiled/shrunkProto let APK and AAB targets share one
@@ -1219,7 +1252,7 @@ func (uc: *BuildProjectUseCase) executeBuild(ctx: projectBuildContext.Context, p
   }
   // XML projects created before the insetsController ordering fix
   // carry a MainActivity that crashes on API 30+; stage a fixed
-  // copy instead of editing the project (see xml_activity.go).
+  // copy instead of editing the project (see xml_activity.gk).
   {
     var stagedDir, err = stageXMLKotlinSources(project, projPath, scratch)
     if (err != null) {
@@ -1233,7 +1266,7 @@ func (uc: *BuildProjectUseCase) executeBuild(ctx: projectBuildContext.Context, p
     if (stageErrs[2] != null) {
       return failedResult(projectBuildEntity.BuildPhaseAAPT2Compile, stageErrs[2].Error())
     }
-    var plan = &BuildPlan{debugBuild: input.Debug, scratch: scratch, dexDir: projectBuildFilepath.Join(scratch, "dex"), fingerprints: fingerprints}
+    var plan = &BuildPlan{scratch: scratch, dexDir: projectBuildFilepath.Join(scratch, "dex"), fingerprints: fingerprints}
     if (wantAAB && !input.Debug) {
       if (r8MetadataSupported) {
         plan.r8MetadataPath = projectBuildFilepath.Join(scratch, "r8.json")
@@ -2190,4 +2223,4 @@ func failedResult(phase: projectBuildEntity.BuildPhase, msg: string): *projectBu
   }
 }
 
-export { NewBuildProjectUseCase, MissingBuildTools, MissingBuildToolsFor, DownloadMissingBuildTools, PreflightBuildToolsFor, PreflightBuildToolsForProject, FullBuild, AssetsOnlyBuild, WarnIncapableAlignmentTool, BuildProjectUseCase, BuildInput }
+export { NewBuildProjectUseCase, MissingBuildToolsFor, DownloadMissingBuildTools, PreflightBuildToolsFor, PreflightBuildToolsForProject, FullBuild, AssetsOnlyBuild, WarnIncapableAlignmentTool, BuildProjectUseCase, BuildInput }

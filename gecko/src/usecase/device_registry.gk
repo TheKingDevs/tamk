@@ -42,7 +42,6 @@ interface RegistryDevice {
   Serial: string `json:"serial"`
   Kind: string `json:"kind"`
   Model: string `json:"model,omitempty"`
-  LastSeen: string `json:"last_seen,omitempty"`
 }
 
 interface RegistryPairing {
@@ -216,7 +215,6 @@ func (uc: *DeviceUseCase) saveRegistry(reg: *DeviceRegistry): error {
 func (r: *DeviceRegistry) upsert(serial: string, model: string): *RegistryDevice {
   for (var i in r.Devices) {
     if (r.Devices[i].Serial == serial) {
-      r.Devices[i].LastSeen = deviceRegistryTime.Now().UTC().Format(deviceRegistryTime.RFC3339)
       if (model != "") {
         r.Devices[i].Model = model
       }
@@ -235,7 +233,6 @@ func (r: *DeviceRegistry) upsert(serial: string, model: string): *RegistryDevice
             }
             r.Devices[i].Serial = serial
             r.Devices[i].Kind = string(MethodWiFi)
-            r.Devices[i].LastSeen = deviceRegistryTime.Now().UTC().Format(deviceRegistryTime.RFC3339)
             if (model != "") {
               r.Devices[i].Model = model
             }
@@ -249,8 +246,7 @@ func (r: *DeviceRegistry) upsert(serial: string, model: string): *RegistryDevice
     ID:       deviceRegistryStrconv.Itoa(r.NextID),
     Serial:   serial,
     Kind:     string(classifySerial(serial)),
-    Model:    model,
-    LastSeen: deviceRegistryTime.Now().UTC().Format(deviceRegistryTime.RFC3339),
+    Model:  model,
   }
   r.NextID++
   r.Devices = append(r.Devices, entry)

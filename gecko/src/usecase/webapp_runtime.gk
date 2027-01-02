@@ -233,22 +233,17 @@ func effectiveWebURL(project: *webappRuntimeEntity.Project): (string, error) {
   return "https://" + assetOriginHost + "/" + entry, null
 }
 
-// stagedWebApp is the per-build staging result for a WebApp: where
+// StagedWebApp is the per-build staging result for a WebApp: where
 // the Kotlin sources and assets to package live, and whether the
-// runtime wiring is in place.
+// packaged assets are encrypted.
 interface StagedWebApp {
   kotlinDir: string
   assetsDir: string // "" when the project has no local assets
   encrypted: bool
-  wired: bool
 }
 
-// stageWebApp prepares scratch copies of the WebApp sources and
-// assets for one build. The project tree is only read.
-func stageWebApp(project: *webappRuntimeEntity.Project, projectPath: string, scratch: string, debug: bool): (*StagedWebApp, error) {
-  return stageWebAppForProfile(project, projectPath, scratch, debug, webappRuntimeEntity.ResolvedBuildProfile{Name: "release"})
-}
-
+// stageWebAppForProfile prepares scratch copies of the WebApp
+// sources and assets for one build. The project tree is only read.
 func stageWebAppForProfile(project: *webappRuntimeEntity.Project, projectPath: string, scratch: string, debug: bool, profile: webappRuntimeEntity.ResolvedBuildProfile): (*StagedWebApp, error) {
   var webURL, err = effectiveWebURL(project)
   if (err == null && profile.APIURL != "" && project.WebMode == webappRuntimeEntity.WebContentExternal) {
@@ -347,7 +342,6 @@ func stageWebAppForProfile(project: *webappRuntimeEntity.Project, projectPath: s
     kotlinDir: stagedKotlin,
     assetsDir: stagedAssets,
     encrypted: encrypted,
-    wired:     wired,
   }, null
 }
 

@@ -43,6 +43,4 @@ export interface BuildResult {
 
 export interface BuildCache {
   Hash: string
-  PrevHash: string
-  Changed: bool
 }

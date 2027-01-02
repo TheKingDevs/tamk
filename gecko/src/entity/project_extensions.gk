@@ -92,6 +92,15 @@ export func (p: *Project) ResolveBuildProfile(name: string, debugFlag: bool): (R
   if (!profileNamePattern.MatchString(name)) {
     return ResolvedBuildProfile{}, error(`invalid build profile ${quote(name)}: use lowercase letters, digits, '-' or '_'`)
   }
+  // debug and release are built in: a project profile with one
+  // of those names was silently ignored, so the settings under
+  // it never applied. Refuse it by name instead.
+  for (defined in p.Profiles) {
+    var lowered = extStrings.ToLower(extStrings.TrimSpace(defined))
+    if (lowered == "debug" || lowered == "release") {
+      return ResolvedBuildProfile{}, error(`build profile ${quote(defined)} is built in and cannot be redefined under "profiles" in tamk.config: rename the profile, or extend ${quote(lowered)} from another name`)
+    }
+  }
   var resolved = ResolvedBuildProfile{Name: name, Target: "apk"}
   var seen = map[string]bool{}
   var chain: []BuildProfile
@@ -183,9 +192,9 @@ export func (p: ResolvedBuildProfile) Validate(): error {
     var slash = extStrings.ReplaceAll(p.Keystore, "\\", "/")
     var clean = extFilepath.Clean(p.Keystore)
     if (extFilepath.IsAbs(clean) || extStrings.HasPrefix(slash, "/") ||
-      (len(slash) > 2 && slash[1] == ':' && slash[2] == '/') ||
-      clean == ".." || extStrings.HasPrefix(clean, ".." + string(extFilepath.Separator)) ||
-      extStrings.HasPrefix(slash, "../")) {
+    (len(slash) > 2 && slash[1] == ':' && slash[2] == '/') ||
+    clean == ".." || extStrings.HasPrefix(clean, ".." + string(extFilepath.Separator)) ||
+    extStrings.HasPrefix(slash, "../")) {
       return error(`profile ${quote(p.Name)} keystore must be a path inside the project, such as "secret/staging.keystore"`)
     }
   }

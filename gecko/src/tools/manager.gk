@@ -69,11 +69,6 @@ export class ToolManager {
     throw "ToolManager.Setup is not implemented"
   }
 
-  // IsSetup returns true if tools are already extracted and valid.
-  IsSetup(): bool {
-    throw "ToolManager.IsSetup is not implemented"
-  }
-
   // AAPT2 returns the path to the aapt2 binary.
   AAPT2(ctx: managerContext.Context): (string, error) {
     throw "ToolManager.AAPT2 is not implemented"
@@ -143,7 +138,6 @@ export class ToolManager {
 export {
   Inspect,
   Setup,
-  IsSetup,
   AAPT2,
   ApkSigner,
   Zipalign,
@@ -183,9 +177,6 @@ export interface Config {
   // re-derives a state root of its own, so tools and the rest
   // of the state can never end up in two different places.
   ToolsDir: string
-  // UseEmbedded forces use of embedded tools even if system
-  // tools exist.
-  UseEmbedded: bool
 }
 
 // ConfigFor wires the tool manager from the resolved
@@ -203,13 +194,13 @@ func ConfigFor(cfg: *managerConfig.Config): Config {
 }
 
 // New creates a tool manager for the current platform: the
-// embedded manager on Windows (or when forced), the system
-// manager everywhere else.
+// embedded manager on Windows, the system manager everywhere
+// else.
 func New(cfg: Config): *ToolManager {
   if (cfg.ToolsDir == "") {
     throw "tools.New: ToolsDir is required; pass the resolved ToolsDir so tool state shares the TAMKHome root"
   }
-  if (managerRuntime.GOOS == "windows" || cfg.UseEmbedded) {
+  if (managerRuntime.GOOS == "windows") {
     return embeddedManagerFor(cfg)
   }
   return systemManagerFor(cfg)

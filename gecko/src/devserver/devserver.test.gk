@@ -12,13 +12,13 @@ import testSync from "sync"
 import testTime from "time"
 import { describe, expect, it } from "gecko/test"
 
-// The same cases as the Go originals (origin table, client count,
-// css/js/html/other pushes, ping keepalive, Host refusal, symlink
-// escape, --no-ws refusal) over real loopback sockets, plus the
-// coverage they never had: client and message limits under
-// concurrency, a client that never pongs, bridge injection that
-// leaves the file on disk untouched, method refusal, close
-// semantics and goroutine leaks.
+// The HMR push server over real loopback sockets: origin and
+// host checks, client count, css/js/html/other pushes, ping
+// keepalive, client and message limits under concurrency, a
+// client that never pongs, close semantics and goroutine leaks.
+// The HTTP surface around it (static preview, bridge injection,
+// --no-ws, loopback bind) lives in the dev session use case and
+// is covered by its tests.
 func assetsDir(): string {
   var dir, err = testOs.MkdirTemp("", "tamk-dev-*")
   expect(err).toBeNull()
@@ -53,15 +53,7 @@ func readPush(conn: *testWebsocket.Conn): map[string]any {
   return m
 }
 
-func get(handler: testHttp.Handler, host: string, path: string): (int, string) {
-  var req = testHttptest.NewRequest(testHttp.MethodGet, "http://"+host+path, null)
-  req.Host = host
-  var rec = testHttptest.NewRecorder()
-  handler.ServeHTTP(rec, req)
-  return rec.Code, rec.Body.String()
-}
-
-func TestDevServer() {
+func TestHMRServer() {
   describe("origin and host checks", () => {
       it("accepts only local origins", () => {
           var cases = map[string]bool{
@@ -90,8 +82,8 @@ func TestDevServer() {
       it("refuses a foreign Origin at the upgrade", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           defer dev.Close()
           var header = testHttp.Header{}
@@ -103,26 +95,20 @@ func TestDevServer() {
           if (conn != null) {
             conn.Close()
           }
-          expect(dev.HMR().ClientCount()).toBe(0)
+          expect(dev.ClientCount()).toBe(0)
         })
 
-      it("rejects non-loopback Host, including on health", () => {
-          var dir = assetsDir()
-          defer testOs.RemoveAll(dir)
-          var handler = New(dir, false).Handler()
-          var cases = map[string]int{
-            "127.0.0.1:8765": testHttp.StatusOK,
-            "localhost:8765": testHttp.StatusOK,
-            "[::1]:8765": testHttp.StatusOK,
-            "evil.example": testHttp.StatusForbidden,
-            "evil.example:80": testHttp.StatusForbidden,
-            "192.168.0.10": testHttp.StatusForbidden,
+      it("recognizes only loopback hosts", () => {
+          var cases = map[string]bool{
+            "127.0.0.1:8765": true,
+            "localhost:8765": true,
+            "[::1]:8765": true,
+            "evil.example": false,
+            "evil.example:80": false,
+            "192.168.0.10": false,
           }
           for (host, want of cases) {
-            var code, _ = get(handler, host, "/")
-            expect(code).toBe(want)
-            var healthCode, _ = get(handler, host, "/__tamk/health")
-            expect(healthCode).toBe(want)
+            expect(IsLoopbackHost(host)).toBe(want)
           }
         })
     })
@@ -130,51 +116,51 @@ func TestDevServer() {
       it("counts clients as they connect and disconnect", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           defer dev.Close()
-          expect(dev.HMR().ClientCount()).toBe(0)
+          expect(dev.ClientCount()).toBe(0)
           var conn1 = dial(ts.URL)
-          expect(waitClients(dev.HMR(), 1)).toBe(true)
+          expect(waitClients(dev, 1)).toBe(true)
           var conn2 = dial(ts.URL)
-          expect(waitClients(dev.HMR(), 2)).toBe(true)
+          expect(waitClients(dev, 2)).toBe(true)
           conn1.Close()
-          expect(waitClients(dev.HMR(), 1)).toBe(true)
+          expect(waitClients(dev, 1)).toBe(true)
           conn2.Close()
-          expect(waitClients(dev.HMR(), 0)).toBe(true)
+          expect(waitClients(dev, 0)).toBe(true)
         })
 
       it("pushes css, js and reload with relative paths", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           defer dev.Close()
           var conn = dial(ts.URL)
           defer conn.Close()
-          expect(waitClients(dev.HMR(), 1)).toBe(true)
+          expect(waitClients(dev, 1)).toBe(true)
 
-          dev.HMR().OnFileChanged(testFilepath.Join(dir, "style.css"))
+          dev.OnFileChanged(testFilepath.Join(dir, "style.css"))
           var css = readPush(conn)
           expect(css["type"]).toBe("css-update")
           expect(css["filepath"]).toBe("style.css")
 
-          dev.HMR().OnFileChanged(testFilepath.Join(dir, "js", "app.js"))
+          dev.OnFileChanged(testFilepath.Join(dir, "js", "app.js"))
           var js = readPush(conn)
           expect(js["type"]).toBe("js-update")
           expect(js["filepath"]).toBe(testFilepath.Join("js", "app.js"))
 
-          dev.HMR().OnFileChanged(testFilepath.Join(dir, "index.html"))
+          dev.OnFileChanged(testFilepath.Join(dir, "index.html"))
           expect(readPush(conn)["type"]).toBe("reload")
 
-          dev.HMR().OnFileChanged(testFilepath.Join(dir, "logo.png"))
+          dev.OnFileChanged(testFilepath.Join(dir, "logo.png"))
           expect(readPush(conn)["type"]).toBe("reload")
 
           // A path outside the assets root degrades to its base name,
           // never a ../ chain into the page.
-          dev.HMR().SendCSSUpdate("/etc/tamk-secret.css")
+          dev.SendCSSUpdate("/etc/tamk-secret.css")
           var outside = readPush(conn)
           expect(outside["filepath"]).toBe("tamk-secret.css")
         })
@@ -196,10 +182,10 @@ func TestDevServer() {
       it("keeps an idle client alive with pings", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          dev.HMR().pingEvery = 20 * testTime.Millisecond
-          dev.HMR().readWithin = 100 * testTime.Millisecond
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          dev.pingEvery = 20 * testTime.Millisecond
+          dev.readWithin = 100 * testTime.Millisecond
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           defer dev.Close()
           var conn = dial(ts.URL)
@@ -221,8 +207,8 @@ func TestDevServer() {
           }()
           // Idle for several read-timeout windows.
           testTime.Sleep(450 * testTime.Millisecond)
-          expect(dev.HMR().ClientCount()).toBe(1)
-          dev.HMR().SendReload()
+          expect(dev.ClientCount()).toBe(1)
+          dev.SendReload()
           var got: map[string]any
           select {
             case got = <-msgs: {
@@ -237,10 +223,10 @@ func TestDevServer() {
       it("drops a client that never pongs", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          dev.HMR().pingEvery = 20 * testTime.Millisecond
-          dev.HMR().readWithin = 120 * testTime.Millisecond
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          dev.pingEvery = 20 * testTime.Millisecond
+          dev.readWithin = 120 * testTime.Millisecond
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           defer dev.Close()
           var conn = dial(ts.URL)
@@ -255,33 +241,33 @@ func TestDevServer() {
               }
             }
           }()
-          expect(waitClients(dev.HMR(), 1)).toBe(true)
-          expect(waitClients(dev.HMR(), 0)).toBe(true)
+          expect(waitClients(dev, 1)).toBe(true)
+          expect(waitClients(dev, 0)).toBe(true)
         })
 
       it("drops a client sending an oversized frame", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           defer dev.Close()
           var conn = dial(ts.URL)
           defer conn.Close()
-          expect(waitClients(dev.HMR(), 1)).toBe(true)
+          expect(waitClients(dev, 1)).toBe(true)
           var big = make([]byte, MaxMessageBytes+1)
           for (i = 0; i < len(big); i++) {
             big[i] = 97
           }
           conn.WriteMessage(testWebsocket.TextMessage, big)
-          expect(waitClients(dev.HMR(), 0)).toBe(true)
+          expect(waitClients(dev, 0)).toBe(true)
         })
 
       it("caps clients at the limit even under concurrent dials", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           defer dev.Close()
           var wsURL = "ws" + testStrings.TrimPrefix(ts.URL, "http") + "/"
@@ -307,18 +293,18 @@ func TestDevServer() {
           wg.Wait()
           expect(len(conns)).toBe(MaxClients)
           expect(refused).toBe(8)
-          expect(waitClients(dev.HMR(), MaxClients)).toBe(true)
+          expect(waitClients(dev, MaxClients)).toBe(true)
           for (conn of conns) {
             conn.Close()
           }
-          expect(waitClients(dev.HMR(), 0)).toBe(true)
+          expect(waitClients(dev, 0)).toBe(true)
         })
 
       it("survives broadcast hammering while clients churn", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           defer dev.Close()
           var wg: testSync.WaitGroup
@@ -327,9 +313,9 @@ func TestDevServer() {
             go func() {
               defer wg.Done()
               for (i = 0; i < 25; i++) {
-                dev.HMR().SendReload()
-                dev.HMR().OnFileChanged(testFilepath.Join(dir, "style.css"))
-                dev.HMR().ClientCount()
+                dev.SendReload()
+                dev.OnFileChanged(testFilepath.Join(dir, "style.css"))
+                dev.ClientCount()
               }
             }()
           }
@@ -353,21 +339,21 @@ func TestDevServer() {
             }()
           }
           wg.Wait()
-          expect(waitClients(dev.HMR(), 0)).toBe(true)
+          expect(waitClients(dev, 0)).toBe(true)
         })
 
       it("close disconnects clients and refuses new ones", () => {
           var dir = assetsDir()
           defer testOs.RemoveAll(dir)
-          var dev = New(dir, false)
-          var ts = testHttptest.NewServer(dev.Handler())
+          var dev = NewHMRServer(dir)
+          var ts = testHttptest.NewServer(testHttp.HandlerFunc(dev.HandleWebSocket))
           defer ts.Close()
           var conn = dial(ts.URL)
           defer conn.Close()
-          expect(waitClients(dev.HMR(), 1)).toBe(true)
+          expect(waitClients(dev, 1)).toBe(true)
           var before = testRuntime.NumGoroutine()
           dev.Close()
-          expect(waitClients(dev.HMR(), 0)).toBe(true)
+          expect(waitClients(dev, 0)).toBe(true)
           conn.SetReadDeadline(testTime.Now().Add(3 * testTime.Second))
           var _, _, readErr = conn.ReadMessage()
           expect(readErr).not.toBeNull()
@@ -385,105 +371,6 @@ func TestDevServer() {
             leaked = testRuntime.NumGoroutine() > before+2
           }
           expect(leaked).toBe(false)
-        })
-    })
-  describe("static preview", () => {
-      it("serves index with the bridge injected in memory only", () => {
-          var dir = assetsDir()
-          defer testOs.RemoveAll(dir)
-          var handler = New(dir, false).Handler()
-          var code, body = get(handler, "127.0.0.1:8765", "/")
-          expect(code).toBe(testHttp.StatusOK)
-          expect(testStrings.Contains(body, "tamk-hmr-bridge")).toBe(true)
-          expect(testStrings.Contains(body, "hi")).toBe(true)
-          // The file on disk is byte-identical: no backup, no restore
-          // race against edits made during the session.
-          var onDisk, err = testOs.ReadFile(testFilepath.Join(dir, "index.html"))
-          expect(err).toBeNull()
-          expect(string(onDisk)).toBe("<html><body>hi</body></html>")
-        })
-
-      it("serves assets with no-store and refuses the rest", () => {
-          var dir = assetsDir()
-          defer testOs.RemoveAll(dir)
-          expect(testOs.MkdirAll(testFilepath.Join(dir, "sub"), 0o755)).toBeNull()
-          var handler = New(dir, false).Handler()
-          var req = testHttptest.NewRequest(testHttp.MethodGet, "http://127.0.0.1/style.css", null)
-          var rec = testHttptest.NewRecorder()
-          handler.ServeHTTP(rec, req)
-          expect(rec.Code).toBe(testHttp.StatusOK)
-          expect(rec.Header().Get("Cache-Control")).toBe("no-store")
-          expect(rec.Body.String()).toBe("body{}")
-
-          // Traversal is cleaned by the mux into a path still
-          // inside the assets (a redirect), never resolved
-          // against the disk outside them: /../../etc/passwd
-          // lands on /etc/passwd, which the confined static
-          // handler then refuses.
-          var traversal, _ = get(handler, "127.0.0.1", "/../style.css")
-          expect(traversal).toBe(testHttp.StatusTemporaryRedirect)
-          var escape, _ = get(handler, "127.0.0.1", "/sub/../../etc/passwd")
-          expect(escape).toBe(testHttp.StatusTemporaryRedirect)
-          var landed, landedBody = get(handler, "127.0.0.1", "/etc/passwd")
-          expect(landed).toBe(testHttp.StatusNotFound)
-          expect(testStrings.Contains(landedBody, "root:")).toBe(false)
-          var missing, _ = get(handler, "127.0.0.1", "/nope.js")
-          expect(missing).toBe(testHttp.StatusNotFound)
-          var directory, _ = get(handler, "127.0.0.1", "/sub")
-          expect(directory).toBe(testHttp.StatusNotFound)
-
-          var post = testHttptest.NewRequest(testHttp.MethodPost, "http://127.0.0.1/style.css", null)
-          var postRec = testHttptest.NewRecorder()
-          handler.ServeHTTP(postRec, post)
-          expect(postRec.Code).toBe(testHttp.StatusMethodNotAllowed)
-        })
-
-      it("does not serve a symlink pointing outside the assets", () => {
-          var dir = assetsDir()
-          defer testOs.RemoveAll(dir)
-          var outsideDir, err = testOs.MkdirTemp("", "tamk-outside-*")
-          expect(err).toBeNull()
-          defer testOs.RemoveAll(outsideDir)
-          var secret = testFilepath.Join(outsideDir, "secret.txt")
-          expect(testOs.WriteFile(secret, []byte("secret"), 0o644)).toBeNull()
-          expect(testOs.Symlink(secret, testFilepath.Join(dir, "leak.txt"))).toBeNull()
-          // A symlink staying inside the assets still serves.
-          expect(testOs.Symlink(testFilepath.Join(dir, "style.css"), testFilepath.Join(dir, "alias.css"))).toBeNull()
-          var handler = New(dir, false).Handler()
-          var code, body = get(handler, "127.0.0.1", "/leak.txt")
-          expect(code).toBe(testHttp.StatusNotFound)
-          expect(testStrings.Contains(body, "secret")).toBe(false)
-          var aliasCode, aliasBody = get(handler, "127.0.0.1", "/alias.css")
-          expect(aliasCode).toBe(testHttp.StatusOK)
-          expect(aliasBody).toBe("body{}")
-        })
-
-      it("refuses upgrades and injects nothing with --no-ws", () => {
-          var dir = assetsDir()
-          defer testOs.RemoveAll(dir)
-          var handler = New(dir, true).Handler()
-          var req = testHttptest.NewRequest(testHttp.MethodGet, "http://127.0.0.1/", null)
-          req.Header.Set("Upgrade", "websocket")
-          var rec = testHttptest.NewRecorder()
-          handler.ServeHTTP(rec, req)
-          expect(rec.Code).toBe(testHttp.StatusUpgradeRequired)
-          expect(testStrings.Contains(rec.Body.String(), "--no-ws")).toBe(true)
-          var code, body = get(handler, "127.0.0.1", "/")
-          expect(code).toBe(testHttp.StatusOK)
-          expect(testStrings.Contains(body, "tamk-hmr-bridge")).toBe(false)
-        })
-
-      it("binds loopback only and falls back when the port is busy", () => {
-          var first, firstPort, firstErr = Listen()
-          expect(firstErr).toBeNull()
-          defer first.Close()
-          expect(firstPort > 0).toBe(true)
-          expect(testStrings.HasPrefix(first.Addr().String(), "127.0.0.1:")).toBe(true)
-          var second, secondPort, secondErr = Listen()
-          expect(secondErr).toBeNull()
-          defer second.Close()
-          expect(secondPort).not.toBe(firstPort)
-          expect(testStrings.HasPrefix(second.Addr().String(), "127.0.0.1:")).toBe(true)
         })
     })
 }

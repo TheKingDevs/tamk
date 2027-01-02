@@ -90,12 +90,8 @@ export class TemplateRepository extends TemplateContract {
     return writeFileAtomic(fullPath, []byte(content), 0o644)
   }
 
-  GetMappings(ctx: templateContext.Context, projectType: string, isInternal: bool): ([]templateEntity.TemplateMapping, error) {
-    return this.GetMappingsForLanguage(ctx, projectType, isInternal, templateEntity.LanguageKotlin)
-  }
-
-  // GetMappingsForLanguage is GetMappings with the primary source
-  // language: java gets the Java starter, mixed gets the Kotlin
+  // GetMappingsForLanguage returns the mappings for the primary
+  // source language: java gets the Java starter, mixed gets the Kotlin
   // starter plus a Java class it can call, kotlin the historical
   // one.
   GetMappingsForLanguage(ctx: templateContext.Context, projectType: string, isInternal: bool, language: templateEntity.Language): ([]templateEntity.TemplateMapping, error) {
@@ -280,10 +276,10 @@ func webAppMappings(internal: bool): []templateEntity.TemplateMapping {
   mappings = append(mappings, iconMappings("webapp")...)
   if (internal) {
     mappings = append(mappings,
-      templateEntity.TemplateMapping{Dest: "src/main/assets/index.html", Template: "index.html.tmpl", Internal: true},
-      templateEntity.TemplateMapping{Dest: "src/main/assets/css/styles.css", Template: "css/styles.css.tmpl", Internal: true},
-      templateEntity.TemplateMapping{Dest: "src/main/assets/js/app.js", Template: "js/app.js.tmpl", Internal: true},
-      templateEntity.TemplateMapping{Dest: "src/main/assets/.gitignore", Template: "gitignore_assets.tmpl", Internal: true},
+      templateEntity.TemplateMapping{Dest: "src/main/assets/index.html", Template: "index.html.tmpl"},
+      templateEntity.TemplateMapping{Dest: "src/main/assets/css/styles.css", Template: "css/styles.css.tmpl"},
+      templateEntity.TemplateMapping{Dest: "src/main/assets/js/app.js", Template: "js/app.js.tmpl"},
+      templateEntity.TemplateMapping{Dest: "src/main/assets/.gitignore", Template: "gitignore_assets.tmpl"},
     )
   }
   return mappings
@@ -408,7 +404,7 @@ func consoleMappingsForLanguage(language: templateEntity.Language): []templateEn
   }
 }
 
-export { LoadTemplateForType, ApplyPlaceholdersFor, WriteTemplate, GetMappings, GetMappingsForLanguage, GetNamedTemplateMappings }
+export { LoadTemplateForType, ApplyPlaceholdersFor, WriteTemplate, GetMappingsForLanguage, GetNamedTemplateMappings }
 
 // TemplateRepositoryAsContract returns the file-backed template
 // repository as the contract callers depend on; see

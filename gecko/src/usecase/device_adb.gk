@@ -47,7 +47,7 @@ interface DeviceUseCase {
   // doubles per attempt, capped, so retries stay bounded.
   backoff: deviceAdbTime.Duration
   // mdnsProbeTimeout and enableCodeTimeout bound the optional
-  // pairing-code shortcut (device_enable_code.go): the raw
+  // pairing-code shortcut (device_enable_code.gk): the raw
   // command waits for a device forever, so it never runs
   // unbounded.
   mdnsProbeTimeout: deviceAdbTime.Duration

@@ -533,13 +533,3 @@ func swapScanToolDir(staged: string, dest: string): error {
   }
   return null
 }
-
-// ScanToolPin returns the pinned download for one scan tool,
-// for doctor/lockfile reporting.
-export func ScanToolPin(name: string): (ToolDownloadPin, bool) {
-  var spec, ok = scanToolSpecFor(name)
-  if (!ok) {
-    return ToolDownloadPin{}, false
-  }
-  return ToolDownloadPin{Name: spec.Name, Version: spec.Version, URL: spec.URL(), SHA256: spec.SHA256()}, true
-}

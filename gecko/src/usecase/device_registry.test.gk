@@ -402,3 +402,42 @@ func TestLogSanitization() {
     t.Errorf("formatted line has no redaction marker: %s", line)
   }
 }
+
+// A registry written by an older tamk still carries last_seen;
+// it loads, and the next save drops the dead field.
+func TestRegistryLegacyLastSeenDropped() {
+  var t = newTestT()
+  defer t.finish()
+  var uc = testDeviceUC(t, PlatformLinux, &FakeADB{})
+  {
+    var err = deviceRegistryTestOs.MkdirAll(uc.cfg.TAMKHome, 0o700)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var path = deviceRegistryTestFilepath.Join(uc.cfg.TAMKHome, "devices.json")
+  var legacy = `{"version":1,"next_id":2,"devices":[{"id":"1","serial":"emulator-5554","kind":"emulator","model":"sdk","last_seen":"2026-12-20T00:00:00Z"}]}`
+  {
+    var err = deviceRegistryTestOs.WriteFile(path, []byte(legacy), 0o600)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var reg = uc.loadRegistry()
+  if (len(reg.Devices) != 1 || reg.Devices[0].ID != "1") {
+    t.Fatalf("legacy registry = %+v", reg)
+  }
+  {
+    var err = uc.saveRegistry(reg)
+    if (err != null) {
+      t.Fatal(err)
+    }
+  }
+  var data, err = deviceRegistryTestOs.ReadFile(path)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  if (deviceRegistryTestStrings.Contains(string(data), "last_seen")) {
+    t.Errorf("saved registry still carries last_seen: %s", data)
+  }
+}

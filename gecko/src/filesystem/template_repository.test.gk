@@ -124,7 +124,7 @@ func TestTemplateMappings() {
             []string{"console", "false"},
           }
           for (tc of cases) {
-            var mappings, err = repo.GetMappings(tmplTestContext.Background(), tc[0], tc[1] == "true")
+            var mappings, err = repo.GetMappingsForLanguage(tmplTestContext.Background(), tc[0], tc[1] == "true", tmplTestEntity.LanguageKotlin)
             tmplExpect(err).toBeNull()
             tmplExpect(len(mappings) > 0).toBe(true)
             for (mapping of mappings) {
@@ -186,7 +186,7 @@ func TestTemplateMappings() {
       tmplIt("refuses an unknown project type", () => {
           var repo = tmplRepo()
           defer tmplTestOs.RemoveAll(repo.cfg.TAMKHome)
-          var _, err = repo.GetMappings(tmplTestContext.Background(), "bogus", false)
+          var _, err = repo.GetMappingsForLanguage(tmplTestContext.Background(), "bogus", false, tmplTestEntity.LanguageKotlin)
           tmplExpect(err).not.toBeNull()
           tmplExpect(tmplTestStrings.Contains(`${err}`, "unknown project type")).toBe(true)
         })
