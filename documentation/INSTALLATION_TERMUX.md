@@ -60,7 +60,7 @@ Confira o download contra o `SHA256SUMS.txt` da release.
 
 ```bash
 tamk version
-tamk setup     # instala/baixa as ferramentas, baixa o SDK e gera a keystore de debug
+tamk setup     # instala/baixa as ferramentas fixadas, extrai o android.jar embutido (sem baixar SDK) e gera a keystore de debug
 tamk create    # assistente de criação (de qualquer diretório)
 tamk build     # dentro do projeto criado
 ```

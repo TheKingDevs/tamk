@@ -10,11 +10,14 @@ Framework de automação para desenvolver, compilar e assinar APKs Android diret
 
 ### Quais os requisitos?
 
-Android com Termux, Go 1.26+, OpenJDK 21, Kotlin, aapt2, apksigner, zip, wget. O `setup-install.sh` automatiza tudo.
+Android com Termux (ou Linux/macOS/Windows), Go 1.26+ só para compilar o tamk do código-fonte, OpenJDK 21 e as ferramentas de build — que o `tamk setup` baixa nas versões fixadas para `~/.tamk/tools` (o `android.jar` da plataforma vai embutido no binário, sem download). Não é preciso `zip` nem `wget`: o empacotamento é feito pelo próprio binário. O `setup-install.sh` automatiza a instalação.
 
-### Funciona no SmartIDE?
+### Funciona em outro ambiente Android além do Termux?
 
-Sim. O instalador detecta SmartIDE e ajusta paths automaticamente.
+O caminho suportado no Android é o Termux: o instalador e a detecção
+de ambiente conhecem Termux, Debian, Ubuntu, Arch/Manjaro, Fedora e
+Windows/macOS. Não há detecção nem ajuste de paths para IDEs Android
+de terceiros.
 
 ### Preciso de root?
 
@@ -66,7 +69,14 @@ Incremente `versionCode`/`versionName` no `AndroidManifest.xml`, faça o build, 
 
 ### CI/CD?
 
-Tecnicamente possível. Requer ambiente com Java, Kotlin, aapt2, apksigner. Não oficialmente suportado.
+Sim, suportado: `tamk ci generate` escreve o workflow do GitHub
+Actions do projeto (`.github/workflows/tamk.yml` + `docs/CI.md`) —
+instala o tamk da release oficial com verificação de checksum,
+restaura a chave de assinatura de um secret e roda doctor, setup,
+lint, testes, build assinado APK+AAB e analyze. Secrets necessários:
+`TAMK_KEYSTORE_BASE64` e `TAMK_KEYSTORE_PASSWORD`.
+`--play-internal` adiciona um job manual de upload para a trilha
+interna do Play, experimental e ainda não executado pelo tamk.
 
 ---
 
@@ -78,7 +88,7 @@ Use a senha definida na criação: `tamk build` pede a senha no prompt. Perdeu? 
 
 ### WebApp exibe tela em branco?
 
-1. `webView.loadUrl()` aponta para `file:///android_asset/index.html`?
+1. O conteúdo interno é servido pelo runtime do WebApp na origem virtual `https://appassets.invalid/` (o WebView tem `allowFileAccess = false`); confira se `src/main/assets/index.html` existe e se o `web_url` do `tamk.config` está certo?
 2. `javaScriptEnabled = true`?
 3. Habilite `chrome://inspect` para ver erros no console.
 
@@ -104,9 +114,11 @@ Remova `.build_cache` para forçar rebuild.
 
 ### Modo dev não inicia?
 
-```bash
-tamk build  # Precisa de APK base primeiro
-```
+`tamk dev` é só para WebApp (interno com live reload, externo em
+modo status); para `ui_apk`/`console` ele indica `tamk build` /
+`tamk run`. Não precisa de APK base para iniciar: sem ele o preview
+funciona e só o reempacotamento do APK de dev fica indisponível até
+o primeiro `tamk build`.
 
 ### Erro "aapt2 not found"?
 

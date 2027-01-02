@@ -8,12 +8,12 @@ Logger baseado em `log/slog` com níveis customizados e cores ANSI.
 
 ### Níveis
 
-- `LevelDebug(-4)` — cinza
-- `LevelInfo(0)` — azul
-- `LevelStep(2)` — ciano
-- `LevelSuccess(4)` — verde
-- `LevelWarn(-4)` — amarelo (reusa nível slog)
-- `LevelError(8)` — vermelho
+- `LevelDebug(-4)` — cinza (`slog.LevelDebug`)
+- `LevelInfo(0)` — azul (`slog.LevelInfo`)
+- `LevelStep(2)` — ciano (customizado)
+- `LevelSuccess(3)` — verde (customizado; 4 é o `slog.LevelWarn`)
+- `LevelWarn(4)` — amarelo (`slog.LevelWarn`)
+- `LevelError(8)` — vermelho (`slog.LevelError`)
 
 ### Inicialização
 
@@ -83,8 +83,7 @@ exportados; o estilo de cor é interno ao pacote CLI.
 | Antes | Depois |
 | :--- | :--- |
 | `tput cols` para largura do terminal | `golang.org/x/term.GetSize()` |
-| `toilet -f standard -F metal` | `toilet` (fonte padrão) ou cadeia de fallback |
-| Falha se `standard.tlf` não existia | Fallback para 5 fontes conhecidas + Go puro |
+| Ferramenta externa de ASCII art para o banner | Arte em texto puro embutida (`assets/logo.ascii`), renderizada em Go; nenhuma ferramenta externa é executada e não há cadeia de fallback de fontes |
 
 ---
 

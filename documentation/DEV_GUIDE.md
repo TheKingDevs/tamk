@@ -107,22 +107,23 @@ tamk dev
 ### Opções
 
 ```bash
-tamk dev --verbose       # Logs detalhados
+tamk dev -V              # Logs detalhados
+tamk dev --no-ws         # Preview HTTP puro, sem websocket (refresh manual)
+tamk dev -p MeuWebApp    # De qualquer pasta, pelo nome ou caminho
 ```
 
 ### Comportamento por Tipo de Arquivo
 
-| Arquivo | Ação | Tempo | Estado |
-| :--- | :--- | :--- | :--- |
-| `styles.css` | Logs only (HMR-ready) | < 50ms | ✅ Preservado |
-| `app.js` | Logs only (HMR-ready) | < 100ms | ✅ Preservado |
-| `data.json` | Logs only (HMR-ready) | < 50ms | ✅ Preservado |
-| `index.html` | Rebuild + reload | ~2-5s | ⚠️ Parcial |
-| `logo.png` | Rebuild + reload | ~2-5s | ⚠️ Parcial |
+| Arquivo | Com página conectada | Sem página conectada |
+| :--- | :--- | :--- |
+| `styles.css` | stylesheet trocado sem reload (estado preservado) | só log |
+| `app.js` | reload da página | só log |
+| `index.html`, imagens e demais | reload da página | reempacota o APK de dev (`AssetsOnlyBuild`, re-assinado; senha pedida uma vez no início da sessão) |
 
-*(HMR bridge injects a WebSocket client inline for future hot-reload support; currently logs changes only)*
-
----
+Não há push, broadcast nem instalação automática via ADB: o APK de
+dev fica na pasta do projeto e você instala com `tamk install`.
+Sem APK base o preview funciona; só o reempacotamento espera o
+primeiro `tamk build`. Detalhes em [HMR_SYSTEM.md](HMR_SYSTEM.md).
 
 ## 4. Debugging
 
@@ -157,11 +158,10 @@ adb logcat -s MainActivity
 
 ### Status do HMR
 
-Status é exibido no log durante execução do `tamk dev`:
-
-```
-Build status: monitoring src/main/assets/ (5 builds completed)
-```
+O endereço do preview e cada mudança/reempacotamento aparecem no log
+do `tamk dev` (a porta pode não ser 8765 se ela estiver ocupada —
+abra o endereço mostrado). Não há comandos de teclado na sessão;
+encerre com Ctrl+C.
 
 ---
 
@@ -175,7 +175,7 @@ Edite `src/main/kotlin/com/.../MainActivity.kt`:
 webView.settings.apply {
     javaScriptEnabled = true
     domStorageEnabled = true
-    allowFileAccess = true
+    allowFileAccess = false           // como no template: páginas locais vêm da origem virtual https://appassets.invalid/
     allowContentAccess = false        // Segurança
     cacheMode = WebSettings.LOAD_DEFAULT
     setSupportZoom(true)
@@ -202,13 +202,15 @@ No JavaScript:
 console.log(Android.getDeviceInfo());
 ```
 
-### BroadcastReceiver para Refresh
+### BroadcastReceiver de refresh (não é um caminho manual)
 
-O template já inclui `BroadcastReceiver` para `<pacote>.ACTION_REFRESH_ASSET` e `<pacote>.ACTION_REFRESH_ALL` (actions escopadas pelo pacote do app). Use:
-
-```bash
-adb shell am broadcast -a com.exemplo.meuapp.ACTION_REFRESH_ALL
-```
+O template inclui um `BroadcastReceiver` para
+`<pacote>.ACTION_REFRESH_ASSET` / `<pacote>.ACTION_REFRESH_ALL`,
+registrado como **não exportado** no Android 13+ (API 33). Nada no
+tamk envia esses broadcasts — não há push nem broadcast via ADB no
+modo dev — e um `adb shell am broadcast` manual **não chega** ao
+receiver. O refresh do desenvolvimento é o preview local do
+`tamk dev` (ver [HMR_SYSTEM.md](HMR_SYSTEM.md)).
 
 ---
 

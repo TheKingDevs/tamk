@@ -217,17 +217,27 @@ if (Build.VERSION.SDK_INT >= 33
 
 Create a channel once (Android 8+), then post with a
 `PendingIntent` back into the app. The `simple` template is the
-full notification lab in Kotlin; the same APIs from Java:
+full notification lab in Kotlin; the same APIs from Java
+(illustrative snippet for your own Activity — tamk does not wire
+this into a generated project; on Android 13+ you also need the
+`POST_NOTIFICATIONS` runtime permission, as in the `simple`
+template):
 
 ```java
 NotificationManager manager = getSystemService(NotificationManager.class);
 manager.createNotificationChannel(new NotificationChannel(
         "avisos", "Avisos", NotificationManager.IMPORTANCE_DEFAULT));
 
+Intent open = new Intent(this, MainActivity.class);
+PendingIntent pending = PendingIntent.getActivity(
+        this, 0, open,
+        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
 Notification notification = new Notification.Builder(this, "avisos")
         .setSmallIcon(android.R.drawable.ic_dialog_info)
         .setContentTitle("Hello")
         .setContentText("From Java")
+        .setContentIntent(pending)
         .setAutoCancel(true)
         .build();
 manager.notify(1, notification);
@@ -303,29 +313,34 @@ language can reference.
 
 ### Kotlin/Java interoperability (mixed)
 
+The mixed UI starter ships a Java class the Kotlin side can call
+(`internal/bundled/templates/ui_apk/java/AppInfo.java.tmpl`):
+
 ```java
-// src/main/java/com/example/myapp/AppInfo.java
 package com.example.myapp;
 
 public final class AppInfo {
-    public static String greeting(String name) {
-        return "Hello, " + name + "!";
+    private AppInfo() {
+    }
+
+    public static String summary() {
+        return "MyApp v1.0.0"; // {{NAME}} v{{VERSION}} in the template
     }
 }
 ```
 
 ```kotlin
-// src/main/kotlin/com/example/myapp/MainActivity.kt
-val text = AppInfo.greeting("Java")   // Kotlin calls Java
+// Kotlin calls Java directly:
+val text = AppInfo.summary()
 ```
 
-```java
-// Java calls Kotlin the same way, through the compiled class:
-String label = CounterKt.labelFor(3);
-```
-
-The mixed starter (`--language mixed`) and the mixed console
-ship this wiring already working.
+Java calling Kotlin works through the compiled Kotlin class the
+same way (a top-level Kotlin `fun labelFor(n: Int)` in
+`Counter.kt` is `CounterKt.labelFor(3)` from Java) — that part is
+illustrative: no `CounterKt` ships in a generated project. The
+wiring that does ship and is exercised is the mixed console:
+`MainMixed.kt` calls the Java `Helper.greeting(...)` next to it,
+and `tamk run` proves it.
 
 ## Libraries from Java
 

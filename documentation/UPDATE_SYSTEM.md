@@ -1,13 +1,13 @@
 # Sistema de Atualizações do T.A.M.K
 
-Sistema de atualizações automáticas com níveis de prioridade.
+Atualização manual com `tamk update`, com níveis de prioridade: só CRITICAL instala sem perguntar, todos os demais níveis perguntam antes. Nenhum comando checa atualização na inicialização.
 
 ---
 
 ## Visão Geral
 
-- Detecção automática via GitHub API
-- Níveis de prioridade (CRITICAL → auto-install, MAJOR/MINOR → prompt)
+- Verificação manual via GitHub API, só quando você roda `tamk update` (sem checagem na inicialização)
+- Níveis de prioridade (CRITICAL → instala sem perguntar; PATCH/MAJOR/MINOR/OPTIONAL → pergunta)
 - Cache de 6 horas para evitar requisições excessivas
 - Notificações visuais com banners coloridos
 - `UpdateUseCase.Check()` consulta a GitHub API, retorna info, exibe ao usuário
@@ -22,7 +22,7 @@ Sistema de atualizações automáticas com níveis de prioridade.
 | 🟡 **PATCH** | Correções menores | Pergunta antes de instalar |
 | 🟢 **MAJOR** | Novas funcionalidades | **Pergunta** ao usuário |
 | 🔵 **MINOR** | Melhorias incrementais | **Pergunta** ao usuário |
-| ⚪ **OPTIONAL** | Cosmético/docs | **Notifica** apenas |
+| ⚪ **OPTIONAL** | Cosmético/docs | **Pergunta** ao usuário |
 
 ### Detecção de Nível
 
@@ -93,11 +93,10 @@ and overrides under `~/.tamk` are never touched. See
 ### Fluxo
 
 ```
-1. Verificar GitHub API → cache válido?
+1. `tamk update` (manual) → verificar GitHub API → cache válido?
 2. Nova versão? → Detectar nível
-3. Somente CRITICAL → auto-instalar; demais níveis perguntam antes
-4. MAJOR/MINOR → Perguntar usuário
-5. Atualizar → Sucesso? → OK
+3. Somente CRITICAL → instalar sem perguntar; PATCH/MAJOR/MINOR/OPTIONAL perguntam antes
+4. Atualizar → Sucesso? → OK
 ```
 
 ---

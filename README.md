@@ -46,12 +46,12 @@ T.A.M.K (Toolkit for Android Management and Compilation) v1.0.0 — framework de
 | **Assinatura Segura** | Keystore privada por projeto + validacao de senha inline |
 | **Build de Distribuicao Endurecido** | Padrao em todo `tamk build`: R8 modo completo (encolhimento, ofuscacao, sem metadados de debug), encolhimento de recursos, manifesto endurecido e verificacao de assinatura em runtime; `--debug` explicito para depurar. Detalhes e limites reais em [documentation/SECURITY_HARDENING.md](documentation/SECURITY_HARDENING.md) |
 | **Cache Inteligente** | Build pulado se nada mudou (hash SHA-256) |
-| **ADB Integration** | Push de assets e broadcast via ADB |
+| **ADB Integration** | Instala o APK e le os logs no aparelho conectado (`tamk install --adb`, `tamk logs`); o dev/HMR nao faz push nem broadcast via ADB (ver [documentation/HMR_SYSTEM.md](documentation/HMR_SYSTEM.md)) |
 | **Template Engine** | Arquivos `.tmpl` com placeholders — customizacao sem alterar o nucleo |
-| **Sistema de Updates** | Verificacao via GitHub API com niveis de prioridade |
+| **Sistema de Updates** | `tamk update` manual via GitHub API: so CRITICAL instala sem perguntar, os demais niveis perguntam; nao ha checagem na inicializacao |
 | **Instalacao via QR Code** | Servidor HTTP + QR code no terminal (`tamk install`) |
 | **Conexao de Dispositivos** | `tamk device --list` (aparelhos conhecidos com id e estado real), `--connect` (fluxo guiado Wi-Fi separando porta de pareamento e de conexao), `--remove <id>`; USB, emulador, rede local e mesmo aparelho (Termux), com o metodo recomendado por sistema; o aparelho conectado e lembrado para `tamk logs` e `tamk install --adb`, e `--device <id>` funciona nos dois (ver documentation/DEVICE_CONNECTION.md) |
-| **Shell Interativo** | REPL com comandos create, build, dev, setup, install, update |
+| **Shell Interativo** | REPL com os mesmos comandos da CLI (create, build, dev, install, logs, device, libs, templates, doctor, lock, lint, test, analyze, preview, scan, launch, export, import, ci, ota, template, setup, update, run, version) mais `cd`, `pwd`, `history` e `help [topico]` |
 
 ---
 
@@ -116,7 +116,7 @@ tamk version
 | `tamk lint [--strict] [--json]` | Checa o projeto como escrito (regras do tamk, nao o Android Lint) |
 | `tamk test [--json]` | Testes unitarios JVM (JUnit 5) de `src/test/kotlin` e `src/test/java` |
 | `tamk analyze <app.apk\|app.aab>` | Inspeciona o pacote: permissoes, componentes, libs nativas, tamanhos, assinatura |
-| `tamk preview [-p projeto] [--list]` | PNG da tela sem instalar o app: screenshot real do WebApp (Chromium headless), Compose fiel com o Android CLI, wireframe aproximado rotulado para XML/console |
+| `tamk preview [-p projeto] [--list]` | PNG da tela sem instalar o app, com fidelidade honesta por ambiente: screenshot real so com Chromium instalado (WebApp) ou render fiel so com o Android CLI (Compose); sem o motor, wireframe aproximado rotulado no PNG, e WebApp externo sem navegador e `unavailable` (nunca inventado); `--list` mostra a fidelidade que a geracao entregaria aqui, `--faithful` recusa o wireframe nomeando o setup |
 | `tamk scan <app.apk\|app.aab> [--deep]` | Auditoria de seguranca do pacote: componentes exportados, permissoes, deep links, assinatura, indicadores no DEX, segredos redigidos, guard; `--deep` usa jadx/apktool (copias pinadas de `tamk setup --scan-tools`, ou `TAMK_JADX`/`TAMK_APKTOOL`/PATH) e reporta os ausentes como pulados nomeando esse comando, sem download silencioso |
 | `tamk launch [--device id] [--no-logs]` | Builda, instala, abre o app e segue os logs num comando so |
 | `tamk export` / `tamk import <gradle>` | Ponte com Gradle/Android Studio: exporta projeto padrao; importa projeto simples sem executar o Gradle |
@@ -126,15 +126,24 @@ tamk version
 | `tamk mcp [--workspace pasta]` | Servidor MCP (Model Context Protocol) em stdio para clientes de IA: ferramentas tipadas create_app/build_app/analyze_app/preview_app/scan_app/list_apps/list_templates/install_app/adb_connect/list_devices e outras (21 no total; preview_app devolve o PNG como imagem para o agente mostrar ao usuario), confinadas a um workspace, sem senha como argumento (ver documentation/MCP.md) |
 | `tamk update` | Verifica atualizacoes via GitHub API |
 | `tamk version` | Exibe versao e ambiente |
-| `tamk shell` | Shell interativo com os mesmos comandos e flags da CLI (create, build, dev, install, logs, device, libs, templates, doctor, lock, lint, test, analyze, preview, scan, launch, export, import, ci, ota, template) mais `cd`, `pwd`, `history` e `help [topico]` (ex. `help device-use`) |
+| `tamk shell` | Shell interativo com os mesmos comandos e flags da CLI (create, build, dev, install, logs, device, libs, templates, doctor, lock, lint, test, analyze, preview, scan, launch, export, import, ci, ota, template, setup, update, run, version) mais `cd`, `pwd`, `history` e `help [topico]` (ex. `help device-use`) |
+| `tamk run [arquivo]` | Compila e executa arquivo Kotlin/Java ou o projeto console (`Main.kt`, `Main.java`, ou os dois no misto); sem arquivo, procura em `src/` |
+| `tamk libs list\|install <artefato>\|remove <artefato>\|installed\|classpath` | Catalogo de bibliotecas Android (20 entradas, incluindo AndroidX/Compose): lista, instala com dependencias, remove, mostra instaladas e o classpath |
+| `tamk completion bash\|fish\|powershell\|zsh` | Gera o script de autocompletar do shell indicado |
 
 ### Flags Globais
 
 | Flag | Descricao |
 | :--- | :--- |
-| `-p, --project PASTA` | Pasta do projeto em `build`/`dev`/`install` (nome ou caminho) |
 | `--password SENHA` | Senha da keystore (prefira o prompt, que mostra um asterisco por caractere, ou a variavel `TAMK_KEYSTORE_PASSWORD` no CI; a flag aparece no historico e na lista de processos) |
 | `-V, --verbose` | Logs detalhados, com nomes e versoes das ferramentas (o log normal mostra so as etapas limpas do build) |
+| `-v, --version` | Versao (so na raiz; `tamk version` mostra o ambiente tambem) |
+
+`-p, --project PASTA` **nao e global**: cada comando de projeto define a
+sua (`build`, `dev`, `install`, `logs`, `doctor`, `lint`, `test`,
+`preview`, `launch`, `lock`, `export`, `ci generate`, `ota ...`), sempre
+com o mesmo sentido — pasta do projeto por nome ou caminho, padrao a
+pasta atual.
 
 ---
 
@@ -263,17 +272,21 @@ tamk dev
 ### Fluxo
 
 ```
-File Watcher (fsnotify) → Assets Build → ADB Install → WebView
+File Watcher (fsnotify) → preview local (127.0.0.1:8765) → paginas conectadas
   1. Edita arquivo em assets/
   2. fsnotify detecta mudanca (500ms debounce)
-  3. AssetsOnlyBuild() reconstroi APK
-  4. ADB instala APK atualizado
-  5. Broadcast ACTION_REFRESH para WebView recarregar
+  3. Com pagina conectada: .css troca sem reload, .js e demais recarregam
+  4. Sem pagina conectada, mudanca que nao e .css/.js reempacota os
+     assets no APK de desenvolvimento (AssetsOnlyBuild, re-assinado)
+  5. Nao ha push, broadcast nem instalacao automatica via ADB: o APK de
+     dev fica na pasta do projeto; instale com `tamk install`
 ```
+
+Detalhes e limites em [documentation/HMR_SYSTEM.md](documentation/HMR_SYSTEM.md).
 
 ### Extensoes Monitoradas
 
-`.html`, `.css`, `.js`, `.json`, `.png`, `.jpg`, `.svg`, `.webp`, `.xml`, `.kt`
+`.html`, `.css`, `.js`, `.json`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.webp`, `.xml`, `.kt`, `.java`, `.config`
 
 ### Bridge JS Inline
 
@@ -301,11 +314,15 @@ Um WebSocket client e injetado no `index.html` para conectar em `ws://localhost:
 | Nivel | Exemplos | Comportamento |
 | :--- | :--- | :--- |
 | **CRITICAL** | Seguranca, bugs graves | Instalacao automatica |
-| **PATCH** | Correcoes menores | Instalacao automatica |
+| **PATCH** | Correcoes menores | Pergunta ao usuario |
 | **MAJOR/MINOR** | Novas funcionalidades | Pergunta ao usuario |
-| **OPTIONAL** | Docs, cosmeticos | Notifica apenas |
+| **OPTIONAL** | Docs, cosmeticos | Pergunta ao usuario |
 
 ### Metodos
+
+Nao ha checagem de atualizacao na inicializacao de nenhum comando:
+a verificacao acontece quando voce roda `tamk update`, e so um
+release CRITICAL instala sem perguntar nesse fluxo.
 
 O update substitui so o executavel instalado, no lugar, com o asset
 exato da plataforma conferido contra o `SHA256SUMS.txt` da release
@@ -327,7 +344,7 @@ MeuWebApp/
 ├── res/
 │   ├── values/strings.xml
 │   ├── values/styles.xml
-│   ├── drawable/ic_launcher.xml
+│   ├── drawable/ (icones do launcher gerados)
 │   └── xml/network_security_config.xml
 ├── src/main/
 │   ├── assets/
@@ -337,7 +354,7 @@ MeuWebApp/
 │   │   └── .gitignore
 │   └── kotlin/com/company/name/
 │       └── MainActivity.kt
-└── app-final.apk
+└── MeuWebApp-1.0.0-release.apk   # apos `tamk build` (nome-versao-modo)
 ```
 
 ---
@@ -375,7 +392,18 @@ CLI (Cobra) → Use Cases → Domain Entities → Templates → Projeto Gerado
 | [documentation/UPDATE_SYSTEM.md](documentation/UPDATE_SYSTEM.md) | Sistema de atualizacoes |
 | [documentation/SELF_CONTAINED_BINARY.md](documentation/SELF_CONTAINED_BINARY.md) | Binario autossuficiente, overrides e instalacao global |
 | [documentation/MCP.md](documentation/MCP.md) | Servidor MCP para clientes de IA: ferramentas, workspace, seguranca |
+| [documentation/TEMPLATES.md](documentation/TEMPLATES.md) | Templates nomeados e starters |
+| [documentation/JAVA.md](documentation/JAVA.md) | Java como linguagem de primeira classe |
+| [documentation/DEVICE_CONNECTION.md](documentation/DEVICE_CONNECTION.md) | Conexao de aparelhos (USB, Wi-Fi, emulador) |
+| [documentation/APP_LOGS.md](documentation/APP_LOGS.md) | Logs do app instalado |
+| [documentation/SECURITY_HARDENING.md](documentation/SECURITY_HARDENING.md) | Build de distribuicao endurecido e limites |
+| [documentation/GUARDIAN_SECURITY.md](documentation/GUARDIAN_SECURITY.md) | Modulo Guardian injetado com `--guardian` (biblioteca; o app inicializa) |
+| [documentation/INSTALLATION.md](documentation/INSTALLATION.md) | Instalacao por plataforma |
+| [documentation/FAQ.md](documentation/FAQ.md) | Perguntas frequentes |
 | [PRD/workflow.md](PRD/workflow.md) | Product Requirements Document |
+
+A lista completa sao os 30 documentos em `documentation/` (mais
+`VERSIONING.txt`); a tabela acima e o caminho de entrada.
 
 ---
 

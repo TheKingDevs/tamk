@@ -1,49 +1,32 @@
-# Windows Embedded Binaries
+# Embedded tool payloads
 
-This directory contains the Windows binaries embedded into the TAMK binary via `go:embed`.
+This directory holds the third-party payloads embedded into the
+tamk binary via `go:embed`. It is not a drop zone for new files:
+adding a payload means wiring it in code and pinning its version
+and checksum.
 
-## Required Files
+## What is actually here
 
-| File | Source | Size |
-|------|--------|------|
-| `aapt2.exe` | Android SDK Build-Tools | ~1.5MB |
-| `apksigner.jar` | Android SDK Build-Tools | ~2MB |
-| `zipalign.exe` | Android SDK Build-Tools | ~1MB |
-| `d8.jar` | Android SDK Build-Tools | ~1.5MB |
-| `kotlinc.zip` | Kotlin Compiler | ~80MB |
+| Path | Embedded by | Platforms |
+| :--- | :--- | :--- |
+| `sdk/android.jar` (~21 MB) | `internal/tools/sdk_embed.go` | every binary (the one managed copy is extracted to `~/.tamk/tools/<os>/android.jar`; setup downloads no platform archive) |
+| `windows/apksigner.jar` | `internal/tools/embedded.go` | Windows only |
+| `windows/d8.jar` | `internal/tools/embedded.go` | Windows only |
+| `windows/kotlinc.zip` | `internal/tools/embedded.go` | Windows only |
 
-## How to Obtain
+The Windows payloads total ~103 MB in the repository. There is no
+embedded `aapt2.exe` or `zipalign.exe`: on Windows those come from
+the pinned download path like the other build tools
+(`tamk setup`), and on Linux/macOS/Termux from the system or the
+same pinned downloads.
 
-### Option 1: Download from Android SDK
+## Updating a payload
 
-```bash
-# Install Android SDK command-line tools
-# Then download build-tools:
-sdkmanager "build-tools;34.0.0"
-
-# Copy files from:
-# $ANDROID_HOME/build-tools/34.0.0/aapt2.exe
-# $ANDROID_HOME/build-tools/34.0.0/lib/apksigner.jar
-# $ANDROID_HOME/build-tools/34.0.0/zipalign.exe
-# $ANDROID_HOME/build-tools/34.0.0/lib/d8.jar
-```
-
-### Option 2: Download Kotlin Compiler
+Replace the file only together with the version pin and checksum
+the code verifies (`internal/tools/pins.go`, `versions.go`), and
+prove a build on the affected platform. Verify checksums before
+embedding:
 
 ```bash
-# Download from https://kotlinlang.org/docs/command-line.html
-# Extract kotlinc.zip from the distribution
-```
-
-## Build Impact
-
-- **Linux/macOS/Termux builds**: These files are NOT embedded (build tag `!windows`)
-- **Windows builds**: These files ARE embedded, increasing binary size to ~280MB
-
-## Security Note
-
-These binaries are third-party tools. Verify checksums before embedding:
-
-```bash
-sha256sum binaries/windows/*
+sha256sum internal/tools/binaries/windows/* internal/tools/binaries/sdk/*
 ```

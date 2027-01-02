@@ -48,24 +48,29 @@ tamk device --connect [IP]:[Porta_Principal]
 tamk device --list
 ```
 
-Deve aparecer seu dispositivo na lista, pronto (`device`). A
+Deve aparecer seu dispositivo na lista com estado `ready` (pronto; os outros estados são `unauthorized`, `offline` e `disconnected` — ver [DEVICE_CONNECTION.md](DEVICE_CONNECTION.md)). A
 conexão fica lembrada: `tamk install --adb` instala direto nela e
 `tamk logs` mostra os logs. Detalhes e a matriz de métodos por
 sistema em [DEVICE_CONNECTION.md](DEVICE_CONNECTION.md).
 
 ### Passo 3: Instalar o Aplicativo
 
-Com o dispositivo conectado e o arquivo APK localizado (por exemplo, na pasta `/sdcard/Download/`):
+Com o dispositivo conectado:
 
 ```bash
-# Pelo tamk, direto no aparelho conectado (substitui mantendo os dados)
+# Pelo tamk, direto no aparelho conectado: instala o APK do projeto
+# da pasta atual (ou de -p <projeto>), substituindo e mantendo os dados
 tamk install --adb
-
-# Ou manualmente com o adb
-adb install -r /sdcard/Download/nome-do-seu-app.apk
+tamk install --adb -p MeuApp
 ```
 
-**Nota:** O caminho do APK pode ser qualquer localização acessível no dispositivo. Certifique-se de que o arquivo existe e o caminho está correto.
+`tamk install` instala **o APK do projeto** — ele não recebe um
+caminho de APK arbitrário. Para instalar um `.apk` qualquer (por
+exemplo um baixado em `/sdcard/Download/`), use o adb diretamente:
+
+```bash
+adb install -r /sdcard/Download/nome-do-seu-app.apk
+```
 
 ---
 

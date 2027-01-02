@@ -26,7 +26,7 @@ bin/tamk version
 
 **Manual dependencies (if needed):**
 ```bash
-pkg install -y golang openjdk-21 aapt2 aapt termux-tools git ncurses-utils toilet
+pkg install -y golang openjdk-21 aapt2 aapt git
 ```
 
 ---
@@ -34,17 +34,20 @@ pkg install -y golang openjdk-21 aapt2 aapt termux-tools git ncurses-utils toile
 ## Step 1: Create a WebApp
 
 ```bash
-./tamk create
-# or use the installed binary: tamk create
+tamk create
+# non-interactive equivalent:
+tamk create --template webLab --name MyWebApp
 ```
 
-In the wizard:
-1. **Name**: `MyWebApp`
-2. **Company**: Your name
-3. **Version**: `1.0.0` (default)
-4. **Type**: Select `[3] WebApp (WebView + HTML/CSS/JS)`
-5. **Content mode**: `[1] Internal (assets/)`
-6. **Keystore password**: Create a password (min. 6 chars) and **save it**
+In the wizard, in this order:
+1. **Template**: `[4] webLab` (WebApp), or `[6] custom` to pick the
+   engine yourself (`[1] simple`, `[2] counter`, `[3] tasker`,
+   `[5] console` are the other choices)
+2. **Name**: `MyWebApp` (default: the template's app name)
+3. **Company**: your name/company (package `com.<company>.<project>`)
+4. **Version**: `1.0.0` (default)
+5. **Web content** (WebApp): internal (`assets/`) or external (URL)
+6. **Keystore password**: create a password (min. 6 chars) and **save it**
 
 ---
 
@@ -94,13 +97,12 @@ The pipeline executes:
 3. 🏗️ Compile resources (aapt2)
 4. ☕ Compile Kotlin
 5. 📦 Generate DEX (d8)
-6. ✍️ Sign + align (apksigner + zipalign)
+6. ✍️ Align + sign (zipalign + apksigner, password via environment)
 
-**Expected output:**
-```
-✅ SUCCESS: {name}-{version}-release.apk generated successfully!
-📦 APK Size: 45.2 KB
-```
+The signed APK lands in the project folder as
+`{name}-{version}-release.apk` (its real size is printed by the
+build and recorded in `.tamk/build-report.json`; there is no fixed
+expected size — it depends on your content and libraries).
 
 ---
 
@@ -110,7 +112,11 @@ The pipeline executes:
 tamk install
 ```
 
-Android will open the installer. Confirm installation and open the app.
+By default this serves a download page with a QR code on your local
+network: scan it with the phone, download the APK and confirm the
+installation there — nothing installs automatically. With a device
+connected (`tamk device --connect`), `tamk install --adb` installs
+straight to it instead.
 
 ---
 
@@ -123,19 +129,21 @@ tamk dev
 
 Edit files in `src/main/assets/` and see changes in real time.
 
+Open the preview address printed in the log
+(`http://127.0.0.1:8765/`, or the free port chosen) and edit
+`src/main/assets/`:
+
 | File | Behavior |
 | :--- | :--- |
-| `css/styles.css` | Change logged (HMR-ready, WS server pending) |
-| `js/app.js` | Change logged (HMR-ready, WS server pending) |
-| `index.html` | Triggers full assets rebuild + APK re-sign + install |
+| `css/styles.css` | Stylesheet swapped in connected pages, no reload |
+| `js/app.js` | Connected pages reload |
+| `index.html` and other files | Connected pages reload; with no page connected, the dev APK is repackaged and re-signed in the project folder |
 
-**Dev mode commands:**
-| Key | Action |
-| :--- | :--- |
-| `s` | Status (builds, clients, modules) |
-| `b` | Force rebuild |
-| `i` | Install APK |
-| `q` | Quit |
+There is no ADB push/broadcast/auto-install and no keyboard
+commands in the session: install the dev APK with `tamk install`
+when you want it on the phone, and stop the session with Ctrl+C.
+`tamk dev --no-ws` is the plain-HTTP preview (manual refresh, no
+bridge injected). See [HMR_SYSTEM.md](HMR_SYSTEM.md).
 
 ---
 
@@ -144,7 +152,7 @@ Edit files in `src/main/assets/` and see changes in real time.
 | Action | Description |
 | :--- | :--- |
 | 🎨 **Use React/Vue** | Compile to static and copy to `assets/` |
-| 🖼️ **Customize icon** | Edit `res/drawable/ic_launcher.xml` |
+| 🖼️ **Customize icon** | Replace the generated launcher icons under `res/drawable/` (external WebApps: `--icon site\|local` at creation) |
 | 📄 **Remote URL** | Create project with external URL mode |
 | 🔄 **Update** | `tamk update` to check for new versions |
 | ❓ **Help** | Check the [FAQ](FAQ.md) |
