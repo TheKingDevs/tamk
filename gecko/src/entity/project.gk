@@ -87,7 +87,6 @@ export interface Project {
   // only duplicate web_url here.
   IconSource: string
   UIFramework: UIFramework
-  KeystorePath: string
   // LegacyIconSourceURL is the icon origin URL older configs recorded
   // next to the icon source. It is read on load so the origin can
   // migrate into the local state file, and it is never written back:
@@ -95,9 +94,6 @@ export interface Project {
   LegacyIconSourceURL: string
   MinSDK: int
   TargetSDK: int
-  Security: SecurityConfig `json:"security,omitempty"`
-  CreatedAt: string
-  UpdatedAt: string
 }
 
 // Launcher icon origins recorded in tamk.config (external WebApp

@@ -183,3 +183,43 @@ func TestLegacyIconSourceURLConfigLoadsAndMigrates(t *testing.T) {
 		t.Errorf("migrated config lost icon_source or web_url:\n%s", data)
 	}
 }
+
+// Fields no consumer ever read (the documented "security" block and
+// stray keys such as "debug_password" from old samples) must not
+// break loading an old config, and the next save drops them: the
+// config on disk only carries fields with a real consumer.
+func TestDeadConfigFieldsLoadAndDropOnSave(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{
+  "type": "ui_apk",
+  "name": "MyApp",
+  "version": "1.0.0",
+  "company": "Dev",
+  "package": "com.dev.myapp",
+  "ui_framework": "xml",
+  "min_sdk": 24,
+  "target_sdk": 36,
+  "debug_password": "not-a-real-secret",
+  "security": {"enabled": true, "level": "maximum", "guardian": {"anti_debug": true}}
+}`
+	if err := os.WriteFile(filepath.Join(dir, "tamk.config"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewProjectRepository()
+	project, err := repo.Load(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("legacy config must load: %v", err)
+	}
+	if err := repo.Save(context.Background(), project, dir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "tamk.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dead := range []string{`"debug_password"`, `"security"`, `"anti_debug"`} {
+		if strings.Contains(string(data), dead) {
+			t.Errorf("saved config still carries dead field %s:\n%s", dead, data)
+		}
+	}
+}
