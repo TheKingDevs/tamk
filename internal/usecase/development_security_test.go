@@ -108,6 +108,28 @@ func TestDevBridgeRestorePreservesSessionEdits(t *testing.T) {
 	}
 }
 
+// The HMR server sends js-update when a .js file changes; the
+// injected bridge must reload on it alongside reload, keeping the
+// in-place css-update swap, or JS edits never reach the preview page.
+func TestDevBridgeReloadsOnJSUpdate(t *testing.T) {
+	uc, assets := devUCWithAssets(t)
+	if err := uc.injectDevBridge(); err != nil {
+		t.Fatal(err)
+	}
+	injected, err := os.ReadFile(filepath.Join(assets, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"msg.type === 'reload' || msg.type === 'js-update') { location.reload(); }",
+		"msg.type === 'css-update'",
+	} {
+		if !strings.Contains(string(injected), want) {
+			t.Errorf("injected bridge missing %q:\n%s", want, injected)
+		}
+	}
+}
+
 // --no-ws: websocket upgrades are refused with the reason, plain
 // HTTP preview still serves.
 func TestDevNoWebSocketRefusesUpgrade(t *testing.T) {

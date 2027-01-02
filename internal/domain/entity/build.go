@@ -36,7 +36,5 @@ type BuildResult struct {
 }
 
 type BuildCache struct {
-	Hash     string
-	PrevHash string
-	Changed  bool
+	Hash string
 }

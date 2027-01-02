@@ -48,9 +48,6 @@ type ToolManager interface {
 	// Setup extracts tools to persistent directory if needed.
 	Setup() error
 
-	// IsSetup returns true if tools are already extracted and valid.
-	IsSetup() bool
-
 	// AAPT2 returns path to the aapt2 binary.
 	AAPT2(ctx context.Context) (string, error)
 
@@ -121,9 +118,6 @@ type Config struct {
 	// state root of its own, so tools and the rest of the state can
 	// never end up in two different places.
 	ToolsDir string
-
-	// UseEmbedded forces use of embedded tools even if system tools exist.
-	UseEmbedded bool
 }
 
 // ConfigFor wires the tool manager from the resolved config. It is
@@ -146,7 +140,7 @@ func New(cfg Config) ToolManager {
 		panic("tools.New: ToolsDir is required; pass config.Config.ToolsDir so tool state shares the TAMKHome root")
 	}
 
-	if runtime.GOOS == "windows" || cfg.UseEmbedded {
+	if runtime.GOOS == "windows" {
 		return newEmbeddedManager(cfg)
 	}
 	return newSystemManager(cfg)

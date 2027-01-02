@@ -638,7 +638,7 @@ func (uc *DevModeUseCase) injectDevBridge() error {
     var ws = new WebSocket('ws://localhost:%d');
     ws.onmessage = function(e) {
         var msg = JSON.parse(e.data);
-        if (msg.type === 'reload') { location.reload(); }
+        if (msg.type === 'reload' || msg.type === 'js-update') { location.reload(); }
         else if (msg.type === 'css-update') {
             document.querySelectorAll('link[rel="stylesheet"]').forEach(function(link) {
                 link.href = link.href.split('?')[0] + '?t=' + Date.now();

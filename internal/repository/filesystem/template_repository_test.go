@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/TheKingDevs/tamk/internal/config"
+	"github.com/TheKingDevs/tamk/internal/domain/entity"
 )
 
 func TestApplyPlaceholdersFor_EscapesByDestination(t *testing.T) {
@@ -136,7 +137,7 @@ func TestLoadTemplateForType_OverrideWins(t *testing.T) {
 // template that exists in the binary. A mapping added without its
 // template (or a template renamed without its mapping) fails here
 // instead of on a user's machine.
-func TestGetMappings_AllTemplatesEmbedded(t *testing.T) {
+func TestGetMappingsForLanguage_AllTemplatesEmbedded(t *testing.T) {
 	cfg := config.New()
 	cfg.TAMKHome = t.TempDir()
 	r := NewTemplateRepository(cfg)
@@ -150,12 +151,12 @@ func TestGetMappings_AllTemplatesEmbedded(t *testing.T) {
 		{"ui_apk", false}, // xml
 		{"console", false},
 	} {
-		mappings, err := r.GetMappings(context.Background(), tc.typ, tc.internal)
+		mappings, err := r.GetMappingsForLanguage(context.Background(), tc.typ, tc.internal, entity.LanguageKotlin)
 		if err != nil {
-			t.Fatalf("GetMappings(%q, %v): %v", tc.typ, tc.internal, err)
+			t.Fatalf("GetMappingsForLanguage(%q, %v, kotlin): %v", tc.typ, tc.internal, err)
 		}
 		if len(mappings) == 0 {
-			t.Fatalf("GetMappings(%q, %v) returned no mappings", tc.typ, tc.internal)
+			t.Fatalf("GetMappingsForLanguage(%q, %v, kotlin) returned no mappings", tc.typ, tc.internal)
 		}
 		for _, m := range mappings {
 			if _, err := r.LoadTemplateForType(context.Background(), tc.typ, m.Template); err != nil {

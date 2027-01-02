@@ -177,7 +177,6 @@ func (r *UpdateRepository) CheckForUpdates(ctx context.Context, currentVersion s
 					CurrentVersion: currentVersion,
 					LatestVersion:  strings.TrimPrefix(pre.TagName, "v"),
 					Level:          entity.UpdateLevelOptional,
-					ReleaseDate:    pre.PublishedAt,
 					PrereleaseOnly: true,
 				}, nil
 			}
@@ -194,7 +193,6 @@ func (r *UpdateRepository) CheckForUpdates(ctx context.Context, currentVersion s
 		ReleaseNotes:   best.Body,
 		DownloadURL:    assetURL,
 		ChecksumURL:    checksumURL,
-		ReleaseDate:    best.PublishedAt,
 	}
 	r.saveCache(info)
 	return info, nil

@@ -388,11 +388,6 @@ func (m *systemToolManager) javaTool(jarName string) (string, error) {
 	return fmt.Sprintf("%s -jar %s", java, jar), nil
 }
 
-func (m *systemToolManager) IsSetup() bool {
-	ver := readVersion(m.toolsDir)
-	return ver == config.DisplayVersion()
-}
-
 func (m *systemToolManager) ToolsDir() string {
 	return m.toolsDir
 }

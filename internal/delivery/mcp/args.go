@@ -193,5 +193,6 @@ func stringArrayProp(description string, values ...string) map[string]interface{
 	}
 	return map[string]interface{}{
 		keyType: "array", keyDescription: description, "items": items,
+		"uniqueItems": true,
 	}
 }

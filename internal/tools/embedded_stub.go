@@ -21,10 +21,6 @@ func (m *stubEmbeddedManager) Setup() error {
 	return fmt.Errorf("embedded tools not available on %s", runtime.GOOS)
 }
 
-func (m *stubEmbeddedManager) IsSetup() bool {
-	return false
-}
-
 func (m *stubEmbeddedManager) ToolsDir() string {
 	return ""
 }

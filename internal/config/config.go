@@ -16,8 +16,6 @@ var (
 	// "1.0.0-55-g7f7cdd3"); DisplayVersion tolerates a stray prefix so
 	// a build that stamps "v1.0.0" never renders as "vv1.0.0".
 	Version = "1.0.0"
-	Commit  = "unknown"
-	Date    = ""
 
 	once     sync.Once
 	instance *Config

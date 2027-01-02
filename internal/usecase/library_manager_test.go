@@ -95,3 +95,24 @@ func TestLoadRegistry_CorruptOverrideFailsLoudly(t *testing.T) {
 		t.Errorf("error does not name the file and the way back: %v", err)
 	}
 }
+
+// An unknown top-level field in libraries.json is refused by name
+// (first alphabetically, deterministically); the legacy "version"
+// key older catalogs carried loads ignored.
+func TestParseRegistryUnknownFieldRefusedLegacyVersionLoads(t *testing.T) {
+	legacy := `{"version":"1.1.0","categories":{"utils":"Utils"},"libraries":{}}`
+	if _, err := parseRegistry([]byte(legacy)); err != nil {
+		t.Errorf("legacy catalog with version must load: %v", err)
+	}
+	unknown := `{"categories":{},"libraries":{},"zzz_unknown":{},"aaa_unknown":{}}`
+	_, err := parseRegistry([]byte(unknown))
+	if err == nil {
+		t.Fatal("catalog with unknown fields parsed")
+	}
+	if !strings.Contains(err.Error(), `"aaa_unknown"`) {
+		t.Errorf("error = %v, want it to name aaa_unknown (first alphabetically)", err)
+	}
+	if strings.Contains(err.Error(), "zzz_unknown") {
+		t.Errorf("error = %v, want only the first unknown field named", err)
+	}
+}

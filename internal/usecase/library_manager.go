@@ -36,7 +36,6 @@ type LibraryInfo struct {
 }
 
 type LibraryRegistry struct {
-	Version    string                  `json:"version"`
 	Libraries  map[string]*LibraryInfo `json:"libraries"`
 	Categories map[string]string       `json:"categories"`
 }
@@ -140,6 +139,24 @@ func (m *LibraryManager) loadRegistry() error {
 }
 
 func parseRegistry(data []byte) (*LibraryRegistry, error) {
+	// An unknown top-level field is refused by name (first in
+	// alphabetical order, so the error is deterministic): a typo'd
+	// key in a catalog override must not be silently ignored. The
+	// legacy "version" key older catalogs carried loads ignored;
+	// nothing ever consumed it.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err == nil {
+		var unknown []string
+		for name := range fields {
+			if name != "libraries" && name != "categories" && name != "version" {
+				unknown = append(unknown, name)
+			}
+		}
+		if len(unknown) > 0 {
+			sort.Strings(unknown)
+			return nil, fmt.Errorf("unknown field %q in libraries.json: remove it, or check it for a typo", unknown[0])
+		}
+	}
 	var registry LibraryRegistry
 	if err := json.Unmarshal(data, &registry); err != nil {
 		return nil, fmt.Errorf("failed to parse library registry: %w", err)

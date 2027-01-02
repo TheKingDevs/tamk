@@ -19,7 +19,6 @@ type UpdateInfo struct {
 	// ChecksumURL is the SHA256SUMS.txt asset of the same release,
 	// when the release publishes one.
 	ChecksumURL string
-	ReleaseDate string
 	// PrereleaseOnly marks the honest no-target answer for a
 	// stable-channel build when the only newer release is an
 	// experimental prerelease: LatestVersion names it so the

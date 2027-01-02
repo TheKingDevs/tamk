@@ -223,3 +223,56 @@ func TestDeadConfigFieldsLoadAndDropOnSave(t *testing.T) {
 		}
 	}
 }
+
+// An unknown top-level field is refused by name instead of being
+// silently ignored while the user believes it took effect. With
+// several unknown fields the first in alphabetical order is named,
+// so the error is deterministic.
+func TestUnknownConfigFieldRefusedByName(t *testing.T) {
+	dir := t.TempDir()
+	config := `{"type":"ui_apk","name":"MyApp","version":"1.0.0","company":"Dev","package":"com.dev.myapp","zzz_unknown":true,"aaa_unknown":true}`
+	if err := os.WriteFile(filepath.Join(dir, "tamk.config"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewProjectRepository().Load(context.Background(), dir)
+	if err == nil {
+		t.Fatal("config with unknown fields loaded")
+	}
+	if !strings.Contains(err.Error(), `"aaa_unknown"`) {
+		t.Errorf("error = %v, want it to name aaa_unknown (first alphabetically)", err)
+	}
+	if strings.Contains(err.Error(), "zzz_unknown") {
+		t.Errorf("error = %v, want only the first unknown field named", err)
+	}
+}
+
+// The legacy fields author, icon_source_url, security and
+// debug_password still load, and the next save drops every one of
+// them: only fields with a real consumer stay on disk.
+func TestLegacyConfigFieldsLoadAndDropOnSave(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{"type":"webapp","name":"MyWeb","version":"1.0.0","author":"acme","package":"com.acme.myweb","web_url":"https://example.com","web_mode":"external","icon_source":"site","icon_source_url":"https://example.com","security":{"enabled":true},"debug_password":"not-a-real-secret"}`
+	if err := os.WriteFile(filepath.Join(dir, "tamk.config"), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo := NewProjectRepository()
+	project, err := repo.Load(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("legacy config must load: %v", err)
+	}
+	if project.Company != "acme" {
+		t.Errorf("company = %q, want acme from legacy author", project.Company)
+	}
+	if err := repo.Save(context.Background(), project, dir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "tamk.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dead := range []string{`"author"`, `"icon_source_url"`, `"security"`, `"debug_password"`} {
+		if strings.Contains(string(data), dead) {
+			t.Errorf("saved config still carries legacy field %s:\n%s", dead, data)
+		}
+	}
+}
