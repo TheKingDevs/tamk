@@ -1,0 +1,199 @@
+package usecase
+
+import childLandlockTestOs from "os"
+import childLandlockTestExec from "os/exec"
+import childLandlockTestFilepath from "path/filepath"
+import childLandlockTestRuntime from "runtime"
+import childLandlockTestStrings from "strings"
+
+func TestChildEnvAllowlist() {
+  var t = newTestT()
+  defer t.finish()
+  t.Setenv("TAMK_KEYSTORE_PASSWORD", "must-not-leak")
+  t.Setenv("PATH", "/usr/bin")
+  var scratch = t.TempDir()
+  var env = childEnv(scratch)
+  for (var entry of env) {
+    if (childLandlockTestStrings.Contains(entry, "must-not-leak") || childLandlockTestStrings.HasPrefix(entry, "TAMK_")) {
+      t.Fatalf("secret leaked into child env: %s", entry)
+    }
+  }
+  var joined = childLandlockTestStrings.Join(env, "\n")
+  if (!childLandlockTestStrings.Contains(joined, "HOME="+childScratchHome(scratch))) {
+    t.Fatalf("scratch home missing from env: %s", joined)
+  }
+  if (!childLandlockTestStrings.Contains(joined, "PATH=/usr/bin")) {
+    t.Fatalf("PATH missing from env: %s", joined)
+  }
+}
+
+func TestJVMScratchArgv() {
+  var t = newTestT()
+  defer t.finish()
+  var scratch = t.TempDir()
+  var argv = jvmScratchArgv([]string{"/opt/jdk/bin/java", "-jar", "/tools/apktool.jar", "d"}, scratch)
+  var joined = childLandlockTestStrings.Join(argv, " ")
+  if (!childLandlockTestStrings.Contains(joined, "-Duser.home="+childScratchHome(scratch))) {
+    t.Fatalf("user.home not redirected: %s", joined)
+  }
+  if (!childLandlockTestStrings.Contains(joined, "-Djava.io.tmpdir=")) {
+    t.Fatalf("tmpdir not redirected: %s", joined)
+  }
+  var plain = jvmScratchArgv([]string{"/usr/bin/jadx", "--version"}, scratch)
+  if (len(plain) != 2) {
+    t.Fatalf("non-JVM argv changed: %v", plain)
+  }
+}
+
+// On a Linux kernel with Landlock, a confined child reads the
+// scratch and the package, and is refused outside both. Where
+// Landlock is unavailable the note must name the unconfined run
+// instead of claiming a barrier.
+func TestChildLandlockConfinement() {
+  var t = newTestT()
+  defer t.finish()
+  if (childLandlockTestRuntime.GOOS != "linux") {
+    return
+  }
+  var scratch = t.TempDir()
+  var outside = t.TempDir()
+  var secret = childLandlockTestFilepath.Join(outside, "secret.txt")
+  var err = childLandlockTestOs.WriteFile(secret, []byte("topsecret-value"), 0o600)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var inside = childLandlockTestFilepath.Join(scratch, "notes.txt")
+  err = childLandlockTestOs.WriteFile(inside, []byte("inside"), 0o600)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var run = func(path: string): (string, string) {
+    var argv = []string{"/usr/bin/cat", path}
+    var cmd = childLandlockTestExec.Command(argv[0], argv[1:]...)
+    var confinement = prepareScanTool(cmd, argv, inside, scratch)
+    defer confinement.release()
+    var out, runErr = cmd.CombinedOutput()
+    if (runErr != null) {
+      return confinement.note, "denied: " + string(out)
+    }
+    return confinement.note, string(out)
+  }
+  var note, insideOut = run(inside)
+  if (childLandlockTestStrings.Contains(note, "unconfined")) {
+    println("landlock unavailable here, note names it: " + note)
+    return
+  }
+  if (!childLandlockTestStrings.Contains(note, "confined by Landlock")) {
+    t.Fatalf("unexpected confinement note: %q", note)
+  }
+  if (!childLandlockTestStrings.Contains(note, "MPTCP is not covered")) {
+    t.Fatalf("note overpromises the network barrier: %q", note)
+  }
+  if (insideOut != "inside") {
+    t.Fatalf("confined read inside scratch = %q", insideOut)
+  }
+  var _, outsideOut = run(secret)
+  if (!childLandlockTestStrings.HasPrefix(outsideOut, "denied:")) {
+    t.Fatalf("confined read outside scratch was allowed: %q", outsideOut)
+  }
+}
+
+// The update probe shape: the staged binary is granted as one
+// file, not its directory, so a probe that reaches for a
+// neighbour file is refused while the binary itself still runs.
+func TestChildLandlockUpdateProbeShape() {
+  var t = newTestT()
+  defer t.finish()
+  if (childLandlockTestRuntime.GOOS != "linux") {
+    return
+  }
+  var scratch = t.TempDir()
+  var installDir = t.TempDir()
+  var secret = childLandlockTestFilepath.Join(installDir, "secret.txt")
+  var err = childLandlockTestOs.WriteFile(secret, []byte("topsecret-value"), 0o600)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var staging = childLandlockTestFilepath.Join(installDir, ".tamk-update-new")
+  var script = "#!/bin/sh\necho v9.9.9\ncat " + secret + " || echo neighbour-denied\n"
+  err = childLandlockTestOs.WriteFile(staging, []byte(script), 0o700)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var argv = []string{staging, "version"}
+  var cmd = childLandlockTestExec.Command(argv[0], argv[1:]...)
+  cmd.Dir = scratch
+  var confinement = prepareChild(cmd, ChildSpec{argv: argv, readPaths: []string{staging}, scratch: scratch, subject: "the downloaded binary", scope: "a scratch directory"})
+  defer confinement.release()
+  var out, runErr = cmd.CombinedOutput()
+  if (runErr != null) {
+    t.Fatalf("probe did not run: %v (%s)", runErr, string(out))
+  }
+  if (childLandlockTestStrings.Contains(confinement.note, "unconfined")) {
+    println("landlock unavailable here, note names it: " + confinement.note)
+    return
+  }
+  if (!childLandlockTestStrings.Contains(string(out), "v9.9.9")) {
+    t.Fatalf("probe output missing version: %q", string(out))
+  }
+  if (!childLandlockTestStrings.Contains(string(out), "neighbour-denied") || childLandlockTestStrings.Contains(string(out), "topsecret-value")) {
+    t.Fatalf("probe read a neighbour file: %q", string(out))
+  }
+}
+
+// The tamk test shape: the child reads the project, writes only
+// inside the scratch, and is refused reading outside the project
+// or writing into the real home directory.
+func TestChildLandlockTestShape() {
+  var t = newTestT()
+  defer t.finish()
+  if (childLandlockTestRuntime.GOOS != "linux") {
+    return
+  }
+  var scratch = t.TempDir()
+  var project = t.TempDir()
+  var outside = t.TempDir()
+  var err = childLandlockTestOs.WriteFile(childLandlockTestFilepath.Join(project, "data.txt"), []byte("project-data"), 0o600)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var secret = childLandlockTestFilepath.Join(outside, "secret.txt")
+  err = childLandlockTestOs.WriteFile(secret, []byte("topsecret-value"), 0o600)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  var evil = childLandlockTestFilepath.Join(outside, "evil.txt")
+  var script = "cat " + childLandlockTestFilepath.Join(project, "data.txt") + "; " +
+  "cat " + secret + " || echo read-denied; " +
+  "echo x > " + evil + " || echo write-denied; " +
+  "echo ok > " + childLandlockTestFilepath.Join(scratch, "result.txt") + " && echo scratch-write-ok"
+  var argv = []string{"/bin/sh", "-c", script}
+  var cmd = childLandlockTestExec.Command(argv[0], argv[1:]...)
+  cmd.Dir = project
+  var confinement = prepareChild(cmd, ChildSpec{argv: argv, readPaths: []string{project}, scratch: scratch, subject: "the test JVM", scope: "the test scratch"})
+  defer confinement.release()
+  var out, runErr = cmd.CombinedOutput()
+  if (runErr != null) {
+    t.Fatalf("test child did not run: %v (%s)", runErr, string(out))
+  }
+  if (childLandlockTestStrings.Contains(confinement.note, "unconfined")) {
+    println("landlock unavailable here, note names it: " + confinement.note)
+    return
+  }
+  var text = string(out)
+  if (!childLandlockTestStrings.Contains(text, "project-data")) {
+    t.Fatalf("project read refused: %q", text)
+  }
+  if (!childLandlockTestStrings.Contains(text, "read-denied") || childLandlockTestStrings.Contains(text, "topsecret-value")) {
+    t.Fatalf("outside read allowed: %q", text)
+  }
+  if (!childLandlockTestStrings.Contains(text, "write-denied")) {
+    t.Fatalf("outside write allowed: %q", text)
+  }
+  if (!childLandlockTestStrings.Contains(text, "scratch-write-ok")) {
+    t.Fatalf("scratch write refused: %q", text)
+  }
+  if (!childLandlockTestStrings.Contains(confinement.note, "the test scratch")) {
+    t.Fatalf("note scope wrong: %q", confinement.note)
+  }
+}

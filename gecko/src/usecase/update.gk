@@ -240,12 +240,36 @@ func (uc: *UpdateUseCase) verifyChecksum(ctx: updateContext.Context, info: *upda
 
 // verifyStagedVersion runs the staged binary before it replaces the
 // working one, so a truncated or wrong-platform download is caught
-// while the old binary is still in place.
+// while the old binary is still in place. The downloaded binary is
+// untrusted until it is installed, so the probe runs confined
+// where the platform supports it (Linux Landlock: read/execute on
+// the binary itself and the system, write only inside a scratch,
+// classic TCP refused, MPTCP not covered) and everywhere with the
+// allowlisted environment and a scratch home; a confinement
+// failure is fail-open and named in the log, never silent and
+// never a reason to break a legitimate update.
 func verifyStagedVersion(ctx: updateContext.Context, staging: string, latestVersion: string): error {
   var ctxNext4, cancel = updateContext.WithTimeout(ctx, 30*updateTime.Second)
   ctx = ctxNext4
   defer cancel()
-  var out, err = updateExec.CommandContext(ctx, staging, "version").CombinedOutput()
+  var tempDir, tempErr = updateConfig.TempDir()
+  if (tempErr != null) {
+    return error("cannot prepare the update probe", tempErr)
+  }
+  var scratch, scratchErr = updateOs.MkdirTemp(tempDir, "tamk-update-probe-*")
+  if (scratchErr != null) {
+    return error("cannot prepare the update probe", scratchErr)
+  }
+  defer updateOs.RemoveAll(scratch)
+  var argv = []string{staging, "version"}
+  var cmd = updateExec.CommandContext(ctx, argv[0], argv[1:]...)
+  cmd.Dir = scratch
+  var confinement = prepareChild(cmd, ChildSpec{argv: argv, readPaths: []string{staging}, scratch: scratch, subject: "the downloaded binary", scope: "a scratch directory"})
+  defer confinement.release()
+  if (confinement.note != "") {
+    updateLogger.Warn("Update probe" + confinement.note)
+  }
+  var out, err = cmd.CombinedOutput()
   if (err != null) {
     return error(`downloaded binary does not run (${updateStrings.TrimSpace(string(out))})`, err)
   }

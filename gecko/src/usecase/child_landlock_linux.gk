@@ -1,15 +1,15 @@
 //go:build linux
 package usecase
 
-import scanLandlockOs from "os"
-import scanLandlockExec from "os/exec"
-import scanLandlockFilepath from "path/filepath"
-import scanLandlockRuntime from "runtime"
-import scanLandlockStrings from "strings"
-import scanLandlockSyscall from "syscall"
-import scanLandlockUnsafe from "unsafe"
+import childLandlockOs from "os"
+import childLandlockExec from "os/exec"
+import childLandlockFilepath from "path/filepath"
+import childLandlockRuntime from "runtime"
+import childLandlockStrings from "strings"
+import childLandlockSyscall from "syscall"
+import childLandlockUnsafe from "unsafe"
 
-// Landlock confinement for deep-scan tools on Linux.
+// Landlock confinement for child processes on Linux.
 //
 // The Go 1.28 syscall.SysProcAttr Landlock fields (inherited by
 // the Gecko standard library from its go1.28rc1 pin) apply a
@@ -20,11 +20,11 @@ import scanLandlockUnsafe from "unsafe"
 // dependency for three calls.
 //
 // The policy is filesystem-first: read/execute on the system
-// directories and the tool's own directories, read on the package
-// being scanned, write only inside the scan scratch. Network
+// directories and the tool's own directories, read on the
+// declared read paths, write only inside the scratch. Network
 // rights are handled with no port granted, which refuses classic
 // TCP bind/connect (ABI 4+) and UDP (ABI 10+). Landlock's TCP
-// rights do not cover MPTCP sockets, so a confined tool can still
+// rights do not cover MPTCP sockets, so a confined child can still
 // open an MPTCP connection where the kernel and the peer allow
 // it; the report note says exactly that and nothing stronger.
 //
@@ -83,7 +83,7 @@ interface LandlockPathBeneathAttr {
 // Landlock is unsupported (ENOSYS) or disabled at boot
 // (EOPNOTSUPP); both are reported the same way to the caller.
 func landlockABIVersion(): int {
-  var r1, _, errno = scanLandlockSyscall.RawSyscall(landlockSysCreateRuleset, 0, 0, landlockCreateRulesetVersion)
+  var r1, _, errno = childLandlockSyscall.RawSyscall(landlockSysCreateRuleset, 0, 0, landlockCreateRulesetVersion)
   if (errno != 0) {
     return -1
   }
@@ -125,7 +125,7 @@ func landlockCreateRuleset(abi: int): int {
     attr.scoped = landlockScopedAbstractUnix | landlockScopedSignal
     size = 24
   }
-  var r1, _, errno = scanLandlockSyscall.RawSyscall(landlockSysCreateRuleset, uintptr(scanLandlockUnsafe.Pointer(&attr)), size, 0)
+  var r1, _, errno = childLandlockSyscall.RawSyscall(landlockSysCreateRuleset, uintptr(childLandlockUnsafe.Pointer(&attr)), size, 0)
   if (errno != 0) {
     return -1
   }
@@ -138,17 +138,17 @@ func landlockCreateRuleset(abi: int): int {
 // confinement, because a partial policy that cannot start the
 // tool is worse than a named unconfined run.
 func landlockAddPath(fd: int, path: string, access: uint64): bool {
-  var resolved, err = scanLandlockFilepath.EvalSymlinks(path)
+  var resolved, err = childLandlockFilepath.EvalSymlinks(path)
   if (err != null) {
     return true
   }
-  var file, openErr = scanLandlockOs.Open(resolved)
+  var file, openErr = childLandlockOs.Open(resolved)
   if (openErr != null) {
     return false
   }
   defer file.Close()
   var attr = LandlockPathBeneathAttr{allowedAccess: access, parentFD: int32(file.Fd())}
-  var _, _, errno = scanLandlockSyscall.RawSyscall(landlockSysAddRule, uintptr(fd), landlockRulePathBeneath, uintptr(scanLandlockUnsafe.Pointer(&attr)))
+  var _, _, errno = childLandlockSyscall.RawSyscall(landlockSysAddRule, uintptr(fd), landlockRulePathBeneath, uintptr(childLandlockUnsafe.Pointer(&attr)))
   return errno == 0
 }
 
@@ -158,7 +158,7 @@ func landlockAddPath(fd: int, path: string, access: uint64): bool {
 // arguments are the untrusted input and its output directory;
 // granting their parent would hand the child the whole folder the
 // package came from.
-func landlockToolDirs(argv: []string): []string {
+func landlockToolDirs(argv: []string, readPaths: []string): []string {
   var dirs: []string
   var seen = map[string]bool{}
   var add = func(dir: string) {
@@ -168,42 +168,59 @@ func landlockToolDirs(argv: []string): []string {
     }
   }
   for (var i, arg of argv) {
-    var isToolFile = i == 0 || scanLandlockStrings.HasSuffix(scanLandlockStrings.ToLower(arg), ".jar")
-    if (!isToolFile || !scanLandlockStrings.Contains(arg, "/")) {
+    // A declared read path that is the executable itself (the
+    // staged update binary) is granted as one file below; its
+    // directory must not come with it.
+    if (i == 0) {
+      var declared = false
+      for (var readPath of readPaths) {
+        if (readPath == arg) {
+          declared = true
+        }
+      }
+      if (declared) {
+        continue
+      }
+    }
+    var isToolFile = i == 0 || childLandlockStrings.HasSuffix(childLandlockStrings.ToLower(arg), ".jar")
+    if (!isToolFile || !childLandlockStrings.Contains(arg, "/")) {
       continue
     }
     var path = arg
     if (i == 0) {
-      var looked, err = scanLandlockExec.LookPath(arg)
+      var looked, err = childLandlockExec.LookPath(arg)
       if (err == null) {
         path = looked
       }
     }
-    var info, err = scanLandlockOs.Stat(path)
+    var info, err = childLandlockOs.Stat(path)
     if (err != null || info.IsDir()) {
       continue
     }
-    var dir = scanLandlockFilepath.Dir(path)
+    var dir = childLandlockFilepath.Dir(path)
     add(dir)
-    if (scanLandlockFilepath.Base(dir) == "bin") {
-      add(scanLandlockFilepath.Dir(dir))
+    // A bin directory's parent is the tool home (a JDK, the
+    // Kotlin distribution) — except /bin, whose parent is the
+    // filesystem root and must never be granted.
+    if (childLandlockFilepath.Base(dir) == "bin" && childLandlockFilepath.Dir(dir) != "/") {
+      add(childLandlockFilepath.Dir(dir))
     }
   }
   return dirs
 }
 
-func applyScanConfinement(cmd: *scanLandlockExec.Cmd, argv: []string, apkPath: string, scratch: string): (string, func()) {
+func applyChildConfinement(cmd: *childLandlockExec.Cmd, spec: ChildSpec): (string, func()) {
   var release = func() {}
-  if (scanLandlockRuntime.GOARCH != "amd64" && scanLandlockRuntime.GOARCH != "arm64") {
-    return `; Landlock confinement is not wired for ${scanLandlockRuntime.GOARCH}, so the tool ran unconfined`, release
+  if (childLandlockRuntime.GOARCH != "amd64" && childLandlockRuntime.GOARCH != "arm64") {
+    return `; Landlock confinement is not wired for ${childLandlockRuntime.GOARCH}, so ${spec.subject} ran unconfined`, release
   }
   var abi = landlockABIVersion()
   if (abi < 1) {
-    return "; Landlock is unavailable on this kernel, so the tool ran unconfined", release
+    return `; Landlock is unavailable on this kernel, so ${spec.subject} ran unconfined`, release
   }
   var fd = landlockCreateRuleset(abi)
   if (fd < 0) {
-    return "; Landlock ruleset could not be created, so the tool ran unconfined", release
+    return `; Landlock ruleset could not be created, so ${spec.subject} ran unconfined`, release
   }
   var readExec: uint64 = landlockFSExecute | landlockFSReadFile | landlockFSReadDir
   if (abi >= 5) {
@@ -213,26 +230,31 @@ func applyScanConfinement(cmd: *scanLandlockExec.Cmd, argv: []string, apkPath: s
   for (var dir of []string{"/usr", "/etc", "/lib", "/lib64"}) {
     ok = landlockAddPath(fd, dir, readExec) && ok
   }
-  for (var dir of landlockToolDirs(argv)) {
+  for (var dir of landlockToolDirs(spec.argv, spec.readPaths)) {
     ok = landlockAddPath(fd, dir, readExec) && ok
   }
-  if (apkPath != "") {
-    ok = landlockAddPath(fd, apkPath, landlockFSReadFile) && ok
+  for (var readPath of spec.readPaths) {
+    var access: uint64 = landlockFSReadFile | landlockFSExecute
+    var info, err = childLandlockOs.Stat(readPath)
+    if (err == null && info.IsDir()) {
+      access = landlockFSReadFile | landlockFSReadDir
+    }
+    ok = landlockAddPath(fd, readPath, access) && ok
   }
   ok = landlockAddPath(fd, "/dev/urandom", landlockFSReadFile) && ok
   ok = landlockAddPath(fd, "/dev/random", landlockFSReadFile) && ok
   ok = landlockAddPath(fd, "/dev/null", landlockFSReadFile|landlockFSWriteFile) && ok
-  ok = landlockAddPath(fd, scratch, landlockHandledFS(abi)) && ok
+  ok = landlockAddPath(fd, spec.scratch, landlockHandledFS(abi)) && ok
   if (!ok) {
-    _ = scanLandlockSyscall.Close(fd)
-    return "; Landlock policy could not be built, so the tool ran unconfined", release
+    _ = childLandlockSyscall.Close(fd)
+    return `; Landlock policy could not be built, so ${spec.subject} ran unconfined`, release
   }
-  cmd.SysProcAttr = &scanLandlockSyscall.SysProcAttr{
+  cmd.SysProcAttr = &childLandlockSyscall.SysProcAttr{
     NoNewPrivs: true,
     UseLandlock: true,
     LandlockFD: fd,
     LandlockFlags: 0,
   }
-  release = func() { _ = scanLandlockSyscall.Close(fd) }
-  return `; confined by Landlock ABI ${abi:d} to the scan scratch (filesystem and classic TCP; MPTCP is not covered by Landlock)`, release
+  release = func() { _ = childLandlockSyscall.Close(fd) }
+  return `; confined by Landlock ABI ${abi:d} to ${spec.scope} (filesystem and classic TCP; MPTCP is not covered by Landlock)`, release
 }

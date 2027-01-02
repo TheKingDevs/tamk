@@ -2153,18 +2153,23 @@ Reaching beta.6 from beta.2/beta.3 remains one last manual
 download. Windows/macOS beta artifacts remain cross-built
 only.
 
-## Deep-scan Landlock confinement (beta ahead of official)
+## Child-process Landlock confinement (beta ahead of official)
 
-The beta confines the deep-scan tools (jadx, apktool) with
-Landlock on Linux through the `syscall.SysProcAttr` fields the
+The beta confines its untrusted-input and project-code child
+processes — the deep-scan tools (jadx, apktool), the downloaded
+update binary probed before install, and the compilers/JVM
+behind `tamk test` — with Landlock on Linux through the `syscall.SysProcAttr` fields the
 Gecko standard library inherits from its go1.28rc1 pin
 (`UseLandlock`/`LandlockFD`/`LandlockFlags`/`NoNewPrivs`),
 building the ruleset with the raw Landlock syscalls. The
 official line builds with Go 1.26, which does not have the
 fields, so it ships the same allowlisted environment and
-scratch home and names the tool unconfined in the report until
-the Go 1.28 move. This is a deliberate beta-ahead capability,
+scratch home and names each child unconfined in the report,
+result or log until the Go 1.28 move. The update probe is
+granted read/execute on the staged binary itself, not its
+directory; the test children read the project and classpath
+and write only inside the test scratch. This is a deliberate beta-ahead capability,
 not a parity break: the surface, report shape and tool
 behavior are identical, only the kernel confinement differs.
 Landlock's TCP rights do not cover MPTCP, so neither line
-claims a network barrier for these tools.
+claims a network barrier for these children.

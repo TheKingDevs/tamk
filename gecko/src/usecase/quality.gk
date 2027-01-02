@@ -763,13 +763,23 @@ interface ProjectTestResult {
   Project: string `json:"project"`
   OK: bool `json:"ok"`
   Output: string `json:"output"`
+  // Confinement is the note naming how the test JVM ran:
+  // Landlock-confined on Linux, unconfined (and named as such)
+  // where confinement is unavailable. Empty when the platform
+  // makes no claim.
+  Confinement: string `json:"confinement,omitempty"`
 }
 
 /**
  * RunProjectTests compiles main and test sources (Kotlin, Java or
  * both) with the project classpath and runs JUnit 5 tests on the
- * JVM. Tests execute project code, the same trust level as building
- * it. Code that calls Android APIs at runtime hits the platform
+ * JVM. Tests execute project code, so the compilers and the test
+ * JVM run confined where the platform supports it (Linux
+ * Landlock: read the project and classpath, write only inside
+ * the test scratch, classic TCP refused, MPTCP not covered) and
+ * everywhere with the allowlisted environment and a scratch
+ * home; the result note names the confinement that applied.
+ * Code that calls Android APIs at runtime hits the platform
  * stubs and fails; instrumented tests need a device and are not
  * faked here.
  */
@@ -915,35 +925,53 @@ func RunProjectTests(ctx: qualityContext.Context, cfg: *qualityConfig.Config, ma
     }
   }
   var classpath = qualityStrings.Join(classpathParts, string(qualityOs.PathListSeparator))
+  // Every child below (compilers, then the test JVM) gets the
+  // same confinement spec: read the project and the classpath,
+  // write only inside the scratch.
+  var childReadPaths = append([]string{projectPath}, classpathParts...)
+  var prepareTestChild = func(cmd: *qualityExec.Cmd, argv: []string): ChildConfinement {
+    cmd.Dir = projectPath
+    return prepareChild(cmd, ChildSpec{argv: argv, readPaths: childReadPaths, scratch: scratch, subject: "the test JVM", scope: "the test scratch"})
+  }
   if (needsKotlin) {
     // Kotlin first with Java sources as symbol inputs, the
     // same order as the build, so cross-references resolve.
     var compileArgs = append(append([]string(null), kotlinFiles...), javaFiles...)
     compileArgs = append(compileArgs, "-cp", classpath, "-d", classes, "-jvm-target", "17")
     var compileArgv = kotlincArgv(kotlinc, cfg.ToolsDir)
-    var compileCmd = qualityExec.CommandContext(ctx, compileArgv[0], append(compileArgv[1:], compileArgs...)...) // #nosec G204 -- resolved compiler, fixed argv
+    var fullArgv = append(append([]string{}, compileArgv...), compileArgs...)
+    var compileCmd = qualityExec.CommandContext(ctx, fullArgv[0], fullArgv[1:]...) // #nosec G204 -- resolved compiler, fixed argv
+    var compileConfinement = prepareTestChild(compileCmd, fullArgv)
     var out, compileErr = compileCmd.CombinedOutput()
+    compileConfinement.release()
     if (compileErr != null) {
       result.Output = qualityStrings.TrimSpace(string(out))
       return result, error(`tests did not compile:\n${tailLines(result.Output, 30)}`)
     }
   }
   if (len(javaFiles) > 0) {
-    var run = func(cmd: *qualityExec.Cmd): ([]byte, error) { return cmd.CombinedOutput() }
+    var run = func(cmd: *qualityExec.Cmd): ([]byte, error) {
+      var confinement = prepareTestChild(cmd, append([]string{cmd.Path}, cmd.Args[1:]...))
+      defer confinement.release()
+      return cmd.CombinedOutput()
+    }
     var compileErr = compileJavaSources(ctx, javac, classpath, classes, javaFiles, true, run)
     if (compileErr != null) {
       result.Output = qualityStrings.TrimSpace(compileErr.Error())
       return result, error(`tests did not compile:\n${tailLines(result.Output, 30)}`)
     }
   }
-  var runArgs = []string{"-jar", junitJar, "execute",
-    "--class-path", classpath,
-    "--scan-class-path", classes,
-    "--details", "summary",
-    "--fail-if-no-tests",
-  }
-  var runCmd = qualityExec.CommandContext(ctx, java, runArgs...) // #nosec G204 -- resolved JDK, fixed argv
+  var runArgv = jvmScratchArgv([]string{java, "-jar", junitJar, "execute",
+      "--class-path", classpath,
+      "--scan-class-path", classes,
+      "--details", "summary",
+      "--fail-if-no-tests",
+    }, scratch)
+  var runCmd = qualityExec.CommandContext(ctx, runArgv[0], runArgv[1:]...) // #nosec G204 -- resolved JDK, fixed argv
+  var runConfinement = prepareTestChild(runCmd, runArgv)
+  result.Confinement = qualityStrings.TrimPrefix(runConfinement.note, "; ")
   var out, runErr = runCmd.CombinedOutput()
+  runConfinement.release()
   result.Output = qualityStrings.TrimSpace(string(out))
   result.OK = runErr == null
   if (runErr != null) {
