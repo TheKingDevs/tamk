@@ -16,13 +16,33 @@ the binary says `(experimental)`.
 
 ## What's new in this build
 
+> Draft for the next prerelease: everything in this section is on
+> the `beta` branch **after** the published v2.0.0-beta.6 and is
+> not in any published binary yet. Do not announce it as released
+> until the tag exists.
+
 - tamk expands to **Toolkit for Android Management and
   Compilation** (the K is a wildcard for the C), and the Java
   template is now **tasker** (app Tasker; `taker`/`javaLab` remain
   deprecated creation alias): true-black dark theme by default
-  with orange accent, one-tap Dark/Light/Auto selector, search,
-  categories, duration badges, visible and long-press delete
-  with undo.
+  with orange accent, one-tap Dark/Light/Auto selector (height
+  fixed so it cannot stretch full-screen), search,
+  categories, duration badges, edit mode with per-task icon and
+  color picker, visible and long-press delete with undo.
+- **Linux Landlock confinement for untrusted-code children**: the
+  deep-scan tools (jadx/apktool parsing an untrusted package), the
+  downloaded update binary probed before install, and the
+  compilers/JVM behind `tamk test` run under a Landlock ruleset —
+  read/execute on system and tool directories, read on the
+  package/project, write only inside a scratch, classic TCP
+  refused. Landlock TCP rights do **not** cover MPTCP and the
+  notes say so; where Landlock is unavailable the child runs
+  unconfined and the log/report names it (fail-open, never
+  silent). Every platform also gets the allowlisted environment
+  and scratch HOME/JVM temp directory. This is filesystem
+  confinement, not a network-confinement promise.
+- The dead `security` config block and write-only project fields
+  were removed (old configs still load; the next save drops them).
 
 ## What is new since v2.0.0-beta.5
 
@@ -74,7 +94,9 @@ fallback), the full security scan (`tamk scan <apk|aab>
   builds for the simple, counter (Compose) and webLab
   templates, with clean logs and the keystore password shown
   only as asterisks.
-- The test suite: 646 cases covering the migrated packages,
+- The test suite: 646/646 measured on the branch HEAD on
+  2027-01-02 (the published beta.6 suite was also 646; re-measure
+  for the release being cut), covering the migrated packages,
   including the MCP protocol, preview fidelity per
   environment, scan findings, the channel-aware update
   matrix, the 16 KB alignment gate and Java/mixed projects.
@@ -89,7 +111,7 @@ fallback), the full security scan (`tamk scan <apk|aab>
   then revalidated on the same device with a proof binary:
   honest `list_previews`, WebApp fallback wireframe and the
   footer fully inside the PNG.
-- Java proven end to end: the beta binary created javaLab,
+- Java proven end to end: the beta binary created the Java template (then javaLab, now tasker),
   ran its JUnit tests and lint, and built signed release APK
   and AAB with no kotlin-stdlib in the DEX; on a real Termux
   device javaLab was created, built and tested without

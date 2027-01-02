@@ -1,6 +1,6 @@
 # T.A.M.K — Toolkit for Android Management and Compilation
 
-> ## Beta experimental v2.0.0-beta.6 (Gecko) — para testar
+> ## Beta experimental (Gecko) — v2.0.0-beta.6 publicada; branch à frente, sem release nova
 >
 > **Esta branch (`beta`) é a versão experimental do tamk migrada
 > para a linguagem Gecko, publicada como prerelease. Ela não é a
@@ -23,6 +23,23 @@
 > chmod +x tamk-android-arm64
 > ./tamk-android-arm64 version
 > ```
+>
+> **Estado da branch:** a prerelease publicada mais recente é a
+> **v2.0.0-beta.6**. A branch `beta` já está à frente dela, **sem
+> release nova publicada**: o template Java virou `tasker` (app
+> Tasker, com modo de edição, ícone e seletor de cor; `taker` e
+> `javaLab` seguem como aliases depreciados só na criação), o
+> seletor de tema do Tasker foi corrigido, o bloco `security` morto
+> e campos de projeto só-de-escrita saíram, e no Linux os filhos
+> que executam código ou parseiam pacote não confiável rodam sob
+> confinamento Landlock de filesystem (deep scan jadx/apktool, a
+> sonda do binário de update antes de instalar e a JVM do
+> `tamk test`: leitura do necessário, escrita só no scratch, TCP
+> clássico recusado — os direitos TCP do Landlock **não** cobrem
+> MPTCP, e onde o Landlock não existe o processo roda sem
+> confinamento, nomeado no log/relatório, nunca em silêncio).
+> Quem baixa a beta.6 **não** recebe isso ainda; só clonando e
+> buildando a branch.
 >
 > **Clonar e buildar do código** (exige a toolchain Gecko, `gecko`
 > e `gpm`, no PATH):
@@ -68,7 +85,9 @@
 > para beta mais nova, quem está no estável nunca é empurrado
 > para prerelease, sem downgrade nem reinstalação. A beta.5
 > soma o Java como linguagem de projeto de primeira classe
-> (template `tasker`, `--language kotlin|java|mixed`, projeto
+> (template Java então chamado `javaLab`/`taker` — o nome
+> `tasker` é posterior à beta.6 e ainda não publicado —,
+> `--language kotlin|java|mixed`, projeto
 > só Java sem compilador Kotlin e sem kotlin-stdlib no APK;
 > referência em `documentation/JAVA.md`) e o gate duro de
 > alinhamento de 16 KB: build de distribuição mirando
@@ -86,7 +105,7 @@
 > comando diz isso nomeando a prerelease só como download
 > manual, em vez de falhar ao ler a própria versão.
 >
-> **O que funciona (provado):** 646 testes da suíte Gecko, jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas, inclusive decodificação de recursos do apktool com o `aapt2` nativo no Termux/arm64); no
+> **O que funciona (provado):** 646 testes da suíte Gecko (medidos no HEAD da branch em 2027-01-02; a beta.6 publicada também tinha 646), jornada MCP completa (criar, buildar assinado, analisar, preview em PNG e deep scan com as cópias pinadas, inclusive decodificação de recursos do apktool com o `aapt2` nativo no Termux/arm64); no
 > Termux de um aparelho Android real, varredura exaustiva de todos
 > os comandos e subcomandos, criação de projeto de cada família de
 > template e builds release assinados dos templates `simple`,

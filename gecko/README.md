@@ -1,4 +1,4 @@
-# tamk 2.0.0-beta.6 — experimental Gecko migration
+# tamk experimental Gecko migration (latest published: 2.0.0-beta.6)
 
 > **Experimental. Not the official tamk release.**
 >
@@ -17,8 +17,19 @@
 
 - `main` — official release line, in Go. Untouched by the migration.
 - `test` — where migration slices are attempted and proven.
-- `beta` — only slices that passed on `test` land here, as the base
-  of `tamk-2.0.0-beta.6`. Still experimental, still not official.
+- `beta` — only slices that passed on `test` land here. The latest
+  **published** prerelease from it is `v2.0.0-beta.6`; the branch is
+  ahead of that tag with **no new release published yet**: the Java
+  template renamed to `tasker` (edit mode, icon and color picker,
+  theme-selector height fix; `taker`/`javaLab` remain deprecated
+  creation aliases), the dead `security` config block and
+  write-only project fields removed, and Linux Landlock filesystem
+  confinement for the children that parse untrusted packages or run
+  downloaded code (deep-scan jadx/apktool, the update-probe binary,
+  the `tamk test` JVM — read what they need, write only in scratch,
+  classic TCP refused; Landlock TCP rights do not cover MPTCP, and
+  where Landlock is unavailable the child runs unconfined and the
+  log/report says so). Still experimental, still not official.
 
 ## What is migrated
 
@@ -75,8 +86,9 @@
   through `SetDetail`/`BytesDetail`, plain start/finish lines in
   a pipe with no escape codes, concurrent-safe, and a finish
   that joins the animation goroutine so nothing writes after it.
-  Its consumer in the beta is the `download` command below,
-  fed the real bytes the download writes.
+  Its consumers are the use cases that download (setup, libs,
+  update), fed the real bytes the download writes. There is no
+  `download` CLI command.
 - `src/terminal/` — terminal detection and size over
   `golang.org/x/term`, the leaf behind the logger, progress bar
   and wizard call sites. The masked password prompt stays with
@@ -88,8 +100,9 @@
   downgrade, embedded credentials refused, and files landed by
   temp file + rename so a failed download never leaves a
   truncated artifact or follows a symlink at the destination.
-  Measured progress feeds the spinner; the beta `download`
-  command is its consumer.
+  Measured progress feeds the spinner; its consumers are the
+  use cases that download (setup, libs, update). There is no
+  `download` CLI command.
 - `src/filesystem/` — the file-backed repositories
   (`internal/repository/filesystem/` in Go), extending the
   slice 3 contracts: project config read/validated/written
@@ -100,9 +113,8 @@
   type and named template). Writes are atomic, destinations
   escaping the project — lexically or through a symlinked
   directory — are refused, and a symlinked destination is
-  replaced, never followed. The beta `project` command reads a
-  `tamk.config` through it; the build and template repositories'
-  consumers are the test suite until the use-case slice.
+  replaced, never followed. Its consumers are the use cases
+  (create/build/dev/...). There is no `project` CLI command.
 - `src/tools/` — the build-tools layer (`internal/tools/` in
   Go), whole: the one tool catalog, JDK resolution (PATH, then
   `JAVA_HOME`, then the Termux JVM tree, then the managed copy,
@@ -116,8 +128,8 @@
   The Android platform (21,500,314 bytes) is embedded in every
   build; the Windows set (101,785,972 bytes) is embedded only
   in the Windows build through a build-tagged file, proven by
-  the cross-build sizes. Its consumer in the beta is the
-  `tools` command below. Devices/adb and the per-RAM Java heap
+  the cross-build sizes. Its consumers are the build/setup use
+  cases. There is no `tools` CLI command. Devices/adb and the per-RAM Java heap
   do not live in this package in either line; they stay with
   the use-case slice.
 - `src/usecase/` — every use case (`internal/usecase/` in Go):
@@ -133,7 +145,7 @@
   version and completions for bash/zsh/fish/powershell, with the
   experimental notice on every version surface.
 
-The migration is complete (11 of 11 slices, 631 tests passing)
+The migration is complete (11 of 11 slices; 631 tests passing at that point; 646/646 measured on the current branch HEAD on 2027-01-02, the same count as the published beta.6 suite)
 and was proven on a real Android phone under Termux: an
 exhaustive sweep of every command and subcommand, project
 creation from every template family, and signed release builds
@@ -161,8 +173,9 @@ Chromium, the wireframe footer fits the PNG, the opencode
 MCP setup is documented, and `tamk update` is channel-aware
 (beta builds update to the next beta; reaching beta.6 from
 beta.2/beta.3 is one last manual download). v2.0.0-beta.5
-adds Java as a first-class project language (the `javaLab`/`taker`, now `tasker`,
-template, `--language kotlin|java|mixed`, pure-Java projects
+adds Java as a first-class project language (the Java template
+then named `javaLab`/`taker` — renamed `tasker` only after
+beta.6, still unpublished —, `--language kotlin|java|mixed`, pure-Java projects
 with no Kotlin compiler and no kotlin-stdlib shipped) and the
 hard 16 KB page-alignment gate for distribution builds
 targeting API 35+ with native libraries. v2.0.0-beta.6 is
