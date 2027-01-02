@@ -228,11 +228,30 @@ func (uc *UpdateUseCase) verifyChecksum(ctx context.Context, info *entity.Update
 
 // verifyStagedVersion runs the staged binary before it replaces the
 // working one, so a truncated or wrong-platform download is caught
-// while the old binary is still in place.
+// while the old binary is still in place. The downloaded binary is
+// untrusted until it is installed, so the probe runs with the
+// allowlisted environment and a scratch home (see child_run.go);
+// on Linux the Gecko line also Landlock-confines it, and here the
+// note names the unconfined run instead of implying a barrier.
 func verifyStagedVersion(ctx context.Context, staging, latestVersion string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, staging, "version").CombinedOutput()
+	tempDir, err := config.TempDir()
+	if err != nil {
+		return fmt.Errorf("cannot prepare the update probe: %w", err)
+	}
+	scratch, err := os.MkdirTemp(tempDir, "tamk-update-probe-*")
+	if err != nil {
+		return fmt.Errorf("cannot prepare the update probe: %w", err)
+	}
+	defer os.RemoveAll(scratch)
+	argv := []string{staging, "version"}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- staged update binary, fixed argv
+	cmd.Dir = scratch
+	if note := prepareChild(cmd, childSpec{argv: argv, readPaths: []string{staging}, scratch: scratch, subject: "the downloaded binary"}); note != "" {
+		logger.Warn("Update probe" + note)
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("downloaded binary does not run: %w (%s)", err, strings.TrimSpace(string(out)))
 	}

@@ -21,6 +21,18 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   barrier. The experimental Gecko line already confines the
   same tools with Landlock. Landlock's TCP rights do not cover
   MPTCP on any line, so no network barrier is claimed.
+- **The update probe and `tamk test` get the same child
+  hardening.** The downloaded update binary probed before
+  install and the compilers/JVM that compile and run project
+  tests now run with the allowlisted environment (no caller
+  tokens, no keystore password) and a scratch HOME/temp
+  directory; the test result carries a `confinement` note. On
+  Linux this line still cannot Landlock-confine the child (Go
+  1.26 lacks the `SysProcAttr` fields), so the note and the
+  update log name the unconfined run; the experimental Gecko
+  line confines both children to their scratch (the test JVM
+  also reads the project and classpath), with classic TCP
+  refused and MPTCP explicitly not covered.
 
 ### Fixed
 

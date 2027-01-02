@@ -156,3 +156,28 @@ func TestUpdateCheckChannelMatrix(t *testing.T) {
 		}
 	}
 }
+
+// The staged-binary probe runs with the allowlisted environment:
+// a caller secret must not reach the downloaded binary, and a
+// legitimate version report still passes.
+func TestVerifyStagedVersionProbeEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script probe")
+	}
+	t.Setenv("TAMK_KEYSTORE_PASSWORD", "must-not-leak")
+	dir := t.TempDir()
+	staging := filepath.Join(dir, ".tamk-update-new")
+	script := "#!/bin/sh\necho \"v1.2.3 secret=[$TAMK_KEYSTORE_PASSWORD] home=$HOME\"\n"
+	if err := os.WriteFile(staging, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The probe output is internal; success here plus the env
+	// allowlist unit test cover the contract. A wrong version
+	// must still be refused.
+	if err := verifyStagedVersion(context.Background(), staging, "1.2.3"); err != nil {
+		t.Fatalf("legitimate probe refused: %v", err)
+	}
+	if err := verifyStagedVersion(context.Background(), staging, "9.9.9"); err == nil {
+		t.Fatal("wrong-version probe accepted")
+	}
+}

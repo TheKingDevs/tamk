@@ -706,14 +706,22 @@ type ProjectTestResult struct {
 	Project       string `json:"project"`
 	OK            bool   `json:"ok"`
 	Output        string `json:"output"`
+	// Confinement is the note naming how the test JVM ran:
+	// Landlock-confined on the Gecko line's Linux, unconfined
+	// (and named as such) where confinement is unavailable.
+	// Empty when the platform makes no claim.
+	Confinement string `json:"confinement,omitempty"`
 }
 
 // RunProjectTests compiles main and test sources (Kotlin, Java or
 // both) with the project classpath and runs JUnit 5 tests on the
-// JVM. Tests execute project code, the same trust level as building
-// it. Code that calls Android APIs at runtime hits the platform
-// stubs and fails; instrumented tests need a device and are not
-// faked here.
+// JVM. Tests execute project code, so the compilers and the test
+// JVM run with the allowlisted environment and a scratch home
+// (see child_run.go); on Linux the Gecko line also
+// Landlock-confines them to the project and the scratch, and the
+// result note names the confinement that actually applied. Code
+// that calls Android APIs at runtime hits the platform stubs and
+// fails; instrumented tests need a device and are not faked here.
 func RunProjectTests(ctx context.Context, cfg *config.Config, manager tools.ToolManager, projectPath string) (ProjectTestResult, error) {
 	repo := filesystem.NewProjectRepository()
 	project, err := repo.Load(ctx, projectPath)
@@ -841,32 +849,46 @@ func RunProjectTests(ctx context.Context, cfg *config.Config, manager tools.Tool
 		}
 	}
 	classpath := strings.Join(classpathParts, string(os.PathListSeparator))
+	// Every child below (compilers, then the test JVM) gets the
+	// same confinement spec: read the project and the classpath,
+	// write only inside the scratch.
+	childReadPaths := append([]string{projectPath}, classpathParts...)
+	prepareTestChild := func(cmd *exec.Cmd, argv []string) string {
+		cmd.Dir = projectPath
+		return prepareChild(cmd, childSpec{argv: argv, readPaths: childReadPaths, scratch: scratch, subject: "the test JVM"})
+	}
 	if needsKotlin {
 		// Kotlin first with Java sources as symbol inputs, the
 		// same order as the build, so cross-references resolve.
 		compileArgs := append(append([]string(nil), kotlinFiles...), javaFiles...)
 		compileArgs = append(compileArgs, "-cp", classpath, "-d", classes, "-jvm-target", "17")
 		compileArgv := kotlincArgv(kotlinc, cfg.ToolsDir)
-		compileCmd := exec.CommandContext(ctx, compileArgv[0], append(compileArgv[1:], compileArgs...)...) // #nosec G204 -- resolved compiler, fixed argv
+		fullArgv := append(append([]string(nil), compileArgv...), compileArgs...)
+		compileCmd := exec.CommandContext(ctx, fullArgv[0], fullArgv[1:]...) // #nosec G204 -- resolved compiler, fixed argv
+		prepareTestChild(compileCmd, fullArgv)
 		if out, err := compileCmd.CombinedOutput(); err != nil {
 			result.Output = strings.TrimSpace(string(out))
 			return result, fmt.Errorf("tests did not compile:\n%s", tailLines(result.Output, 30))
 		}
 	}
 	if len(javaFiles) > 0 {
-		run := func(cmd *exec.Cmd) ([]byte, error) { return cmd.CombinedOutput() }
+		run := func(cmd *exec.Cmd) ([]byte, error) {
+			prepareTestChild(cmd, append([]string{cmd.Path}, cmd.Args[1:]...))
+			return cmd.CombinedOutput()
+		}
 		if err := compileJavaSources(ctx, javac, classpath, classes, javaFiles, true, run); err != nil {
 			result.Output = strings.TrimSpace(err.Error())
 			return result, fmt.Errorf("tests did not compile:\n%s", tailLines(result.Output, 30))
 		}
 	}
-	runArgs := []string{"-jar", junitJar, "execute",
+	runArgv := jvmScratchArgv([]string{java, "-jar", junitJar, "execute",
 		"--class-path", classpath,
 		"--scan-class-path", classes,
 		"--details", "summary",
 		"--fail-if-no-tests",
-	}
-	runCmd := exec.CommandContext(ctx, java, runArgs...) // #nosec G204 -- resolved JDK, fixed argv
+	}, scratch)
+	runCmd := exec.CommandContext(ctx, runArgv[0], runArgv[1:]...) // #nosec G204 -- resolved JDK, fixed argv
+	result.Confinement = strings.TrimPrefix(prepareTestChild(runCmd, runArgv), "; ")
 	out, runErr := runCmd.CombinedOutput()
 	result.Output = strings.TrimSpace(string(out))
 	result.OK = runErr == nil
