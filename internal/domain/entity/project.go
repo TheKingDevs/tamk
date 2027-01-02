@@ -78,9 +78,8 @@ type Project struct {
 	// web_url edits. Which web_url the current icon belongs to is
 	// local build state (a hash in the project's cache directory),
 	// not config: it would only duplicate web_url here.
-	IconSource   string
-	UIFramework  UIFramework
-	KeystorePath string
+	IconSource  string
+	UIFramework UIFramework
 	// LegacyIconSourceURL is the icon origin URL older configs
 	// recorded next to icon_source. It is read on load so the
 	// origin can migrate into the local state file, and it is
@@ -89,11 +88,6 @@ type Project struct {
 
 	MinSDK    int
 	TargetSDK int
-
-	Security SecurityConfig `json:"security,omitempty"`
-
-	CreatedAt string
-	UpdatedAt string
 }
 
 // Launcher icon origins recorded in tamk.config (external WebApp

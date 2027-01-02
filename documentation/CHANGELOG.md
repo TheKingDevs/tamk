@@ -24,6 +24,17 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 
+- **Dead config surface removed.** The documented `security`
+  block in `tamk.config` (enabled/level/guardian toggles) was
+  loaded and re-saved but no consumer ever read it: Guardian is
+  switched on by `--guardian` or a build profile, and the module
+  always carries the full check set. The block, its entity types
+  and the write-only `KeystorePath`/`CreatedAt`/`UpdatedAt`
+  project fields are gone. An old config carrying `security` (or
+  stray keys such as `debug_password` from the removed
+  `configs/config.yaml` sample) still loads, and the next save
+  drops the dead fields.
+
 - **Tasker theme selector no longer stretches over the whole
   screen.** The sliding indicator is `match_parent` tall, and
   inside a `wrap_content` frame that stretched the selector to
