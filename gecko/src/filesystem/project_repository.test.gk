@@ -141,22 +141,18 @@ func TestProjectConfigFieldsPerType() {
           expect(loaded.Language == projTestEntity.LanguageJava).toBe(true)
           expect(loaded.Template).toBe("tasker")
         })
-      it("round-trips the security config only when enabled", () => {
+      it("loads dead fields and drops them on save", () => {
           var repo = new ProjectRepository()
           var dir = projTempDir()
           defer projTestOs.RemoveAll(dir)
-          var project = &projTestEntity.Project{
-            Type: projTestEntity.ProjectTypeUIAPK, Name: "MyApp", Version: "1.0.0",
-            Company: "Dev", PackageName: "com.dev.myapp",
-            Security: projTestEntity.SecurityConfigForLevel(projTestEntity.SecurityLevelStandard),
-          }
-          expect(repo.Save(projTestContext.Background(), project, dir)).toBeNull()
-          expect(projTestStrings.Contains(readConfig(dir), "\"security\"")).toBe(true)
+          writeConfig(dir, "{\"type\":\"ui_apk\",\"name\":\"MyApp\",\"version\":\"1.0.0\",\"company\":\"Dev\",\"package\":\"com.dev.myapp\",\"ui_framework\":\"xml\",\"min_sdk\":24,\"target_sdk\":36,\"debug_password\":\"not-a-real-secret\",\"security\":{\"enabled\":true,\"level\":\"maximum\",\"guardian\":{\"anti_debug\":true}}}")
           var loaded, err = repo.Load(projTestContext.Background(), dir)
           expect(err).toBeNull()
-          expect(loaded.Security.Enabled).toBe(true)
-          expect(loaded.Security.Level == projTestEntity.SecurityLevelStandard).toBe(true)
-          expect(loaded.Security.Guardian.AntiFrida).toBe(true)
+          expect(repo.Save(projTestContext.Background(), loaded, dir)).toBeNull()
+          var saved = readConfig(dir)
+          expect(projTestStrings.Contains(saved, "\"debug_password\"")).toBe(false)
+          expect(projTestStrings.Contains(saved, "\"security\"")).toBe(false)
+          expect(projTestStrings.Contains(saved, "\"anti_debug\"")).toBe(false)
         })
     })
 }

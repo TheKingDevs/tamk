@@ -1,6 +1,5 @@
 package entity
 
-import json from "encoding/json"
 import { describe, expect, it } from "gecko/test"
 
 func TestBuild() {
@@ -145,66 +144,6 @@ func TestNormalizeTypeFields() {
           expect(`${project.UIFramework}`).toBe("")
           expect(project.MinSDK).toBe(0)
           expect(project.TargetSDK).toBe(0)
-        })
-    })
-}
-
-func TestSecurity() {
-  describe("security presets", () => {
-      it("keeps none disabled with every check off", () => {
-          var cfg = SecurityConfigForLevel(SecurityLevelNone)
-          expect(cfg.Enabled).toBe(false)
-          expect(cfg.Level).toBe(SecurityLevelNone)
-          expect(cfg.Guardian.AntiDebug).toBe(false)
-          expect(cfg.Guardian.AntiRoot).toBe(false)
-          expect(cfg.Guardian.AntiFrida).toBe(false)
-          expect(cfg.Guardian.AntiEmulator).toBe(false)
-          expect(cfg.Guardian.Integrity).toBe(false)
-          expect(cfg.Guardian.RASP).toBe(false)
-        })
-      it("enables only anti-debug on basic", () => {
-          var cfg = SecurityConfigForLevel(SecurityLevelBasic)
-          expect(cfg.Enabled).toBe(true)
-          expect(cfg.Guardian.AntiDebug).toBe(true)
-          expect(cfg.Guardian.AntiRoot).toBe(false)
-          expect(cfg.Guardian.AntiFrida).toBe(false)
-          expect(cfg.Guardian.Integrity).toBe(false)
-          expect(cfg.Guardian.RASP).toBe(false)
-        })
-      it("enables the standard guardian set", () => {
-          var cfg = SecurityConfigForLevel(SecurityLevelStandard)
-          expect(cfg.Enabled).toBe(true)
-          expect(cfg.Guardian.AntiDebug).toBe(true)
-          expect(cfg.Guardian.AntiRoot).toBe(true)
-          expect(cfg.Guardian.AntiFrida).toBe(true)
-          expect(cfg.Guardian.AntiEmulator).toBe(false)
-          expect(cfg.Guardian.Integrity).toBe(true)
-          expect(cfg.Guardian.RASP).toBe(false)
-        })
-      it("enables everything on maximum", () => {
-          var cfg = SecurityConfigForLevel(SecurityLevelMaximum)
-          expect(cfg.Enabled).toBe(true)
-          expect(cfg.Guardian.AntiDebug).toBe(true)
-          expect(cfg.Guardian.AntiRoot).toBe(true)
-          expect(cfg.Guardian.AntiFrida).toBe(true)
-          expect(cfg.Guardian.AntiEmulator).toBe(true)
-          expect(cfg.Guardian.Integrity).toBe(true)
-          expect(cfg.Guardian.RASP).toBe(true)
-        })
-      it("defaults to disabled none, also for an unknown level", () => {
-          var cfg = DefaultSecurityConfig()
-          expect(cfg.Enabled).toBe(false)
-          expect(cfg.Level).toBe(SecurityLevelNone)
-          var unknown = SecurityConfigForLevel("bogus")
-          expect(unknown.Enabled).toBe(false)
-          expect(unknown.Level).toBe(SecurityLevelNone)
-        })
-      it("keeps the tamk.config JSON field names", () => {
-          var raw, err = json.Marshal(SecurityConfigForLevel(SecurityLevelBasic))
-          expect(err).toBeNull()
-          expect(string(raw)).toBe(
-            `{"enabled":true,"level":"basic","guardian":{"anti_debug":true,"anti_root":false,"anti_frida":false,"anti_emulator":false,"integrity":false,"rasp":false}}`,
-          )
         })
     })
 }
