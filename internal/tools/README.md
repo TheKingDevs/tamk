@@ -25,28 +25,25 @@ The ToolManager implements a "Lazy Extraction" pattern for embedded tools:
             ┌─────────────────┼─────────────────┐
             ▼                 ▼                 ▼
 ┌───────────────┐   ┌───────────────┐   ┌───────────────┐
-│  SystemTools  │   │ EmbeddedTools │   │  CacheManager │
-│  (Unix-like)  │   │  (Windows)    │   │  (temp dir)   │
+│  SystemTools  │   │ EmbeddedTools │   │ PinnedCatalog │
+│  (Unix-like)  │   │  (Windows)    │   │  (downloads)  │
 └───────────────┘   └───────────────┘   └───────────────┘
 ```
 
 ## Directory Structure
 
 ```
-internal/
-├── tools/
-│   ├── manager.go          # ToolManager interface + implementation
-│   ├── system.go           # SystemTools (Unix-like platforms)
-│   ├── embedded.go         # EmbeddedTools (Windows extraction)
-│   ├── cache.go            # CacheManager for extracted tools
-│   └── embed.go            # go:embed directives (Windows only)
-├── binaries/
-│   └── windows/
-│       ├── aapt2.exe
-│       ├── apksigner
-│       ├── zipalign
-│       ├── d8.jar
-│       └── kotlinc/
+internal/tools/
+├── manager.go          # ToolManager interface + Inspect (read-only)
+├── system.go           # System tools (Linux/macOS/Android)
+├── embedded.go         # Embedded Windows payloads (go:embed)
+├── sdk_embed.go        # go:embed for the base android.jar (all platforms)
+├── catalog.go, pins.go, versions.go  # Pinned tool catalog + versions
+├── download_system.go  # Pinned downloads from official sources
+├── scan_tools.go       # Optional jadx/apktool provisioning
+└── binaries/
+    ├── sdk/android.jar          # embedded in every binary
+    └── windows/                 # apksigner.jar, d8.jar, kotlinc.zip only
 ```
 
 ## ToolManager Interface
@@ -87,17 +84,19 @@ type ToolManager interface {
 
 2. **Subsequent Calls**: Return cached path immediately
 
-3. **Cleanup**: On `tamk clean` or exit
+3. **Cleanup**: extracted tools live in the state directory (`~/.tamk/tools`); there is no `tamk clean` command
 
 ## Platform Behavior
 
-| Platform | Strategy | Binary Size |
-|----------|----------|-------------|
-| Linux amd64 | System tools | ~25MB |
-| Linux arm64 | System tools | ~25MB |
-| macOS arm64 | System tools | ~25MB |
-| Android arm64 | System tools (pkg) | ~25MB |
-| Windows amd64 | Embedded tools | ~280MB |
+| Platform | Strategy |
+|----------|----------|
+| Linux amd64/arm64 | System tools + pinned downloads via `tamk setup` |
+| macOS arm64 | System tools + pinned downloads via `tamk setup` |
+| Android arm64 (Termux) | System tools (pkg) + pinned downloads via `tamk setup` |
+| Windows amd64 | Embedded apksigner/d8/kotlinc payloads |
+
+Binary sizes are not promised here; measure the release asset
+(`SHA256SUMS.txt` accompanies it).
 
 ## Build Tags
 

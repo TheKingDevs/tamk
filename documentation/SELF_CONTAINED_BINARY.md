@@ -38,18 +38,19 @@ leaf; it imports nothing from the rest of tamk):
 
 | Asset | Source | Size |
 | :--- | :--- | ---: |
-| 32 project/security templates | `internal/bundled/templates/` | 65,199 B |
-| Library catalog (19 libraries) | `internal/bundled/libraries.json` | 9,582 B |
+| 94 project/security templates (`.tmpl`) + 60 launcher icon PNGs | `internal/bundled/templates/` | 652,972 B |
+| Install page assets | `internal/bundled/pages/` | 11,594 B |
+| Gradle bridge assets | `internal/bundled/gradle/` | 43,504 B |
+| Library catalog (20 libraries) | `internal/bundled/libraries.json` | 10,136 B |
 
 These join the assets that were already embedded (`android.jar` in
-every binary; the Windows `apksigner`/`d8`/`kotlinc` payloads). The
-total added payload is about 75 KB against a ~33 MB binary.
+every binary; the Windows `apksigner`/`d8`/`kotlinc` payloads).
 
 `go:embed` only embeds files at or below the package directory and
 silently drops names starting with `.` or `_` unless the `all:`
 prefix is used, which is why the assets moved under
 `internal/bundled/` and the directive is
-`//go:embed all:templates libraries.json`
+`//go:embed all:templates all:pages all:gradle libraries.json`
 ([pkg.go.dev/embed](https://pkg.go.dev/embed)).
 
 ## Read precedence (the only two sources)

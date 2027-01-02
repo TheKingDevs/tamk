@@ -31,7 +31,7 @@
 | `newBuildCmd(uc, repo)` | `build` | Instantiates `BuildProjectUseCase` with password prompt |
 | `newDevCmd(uc, repo, cfg)` | `dev` | Starts `DevModeUseCase` for HMR |
 | `newSetupCmd(uc)` | `setup` | Executes `SetupEnvironmentUseCase` |
-| `newRunCmd()` | `run` | Kotlin/Java runner (stub) |
+| `newRunCmd()` | `run` | Kotlin/Java snippet and console-project runner (`RunUseCase`) |
 | `newInstallCmd(projRepo)` | `install` | APK installer via HTTP server + QR code |
 | `newUpdateCmd(uc)` | `update` | Executes `UpdateUseCase.Check()` |
 | `newShellCmd(cfg, createUC, buildUC, devUC, setupUC, updateUC, projRepo)` | `shell` | Interactive development REPL |
@@ -119,56 +119,62 @@ func zipDir(source, target string) error  // Archive helper (zipDir)
 
 | Method | Description |
 | :--- | :--- |
-| `Exists(path) bool` | Check if tamk.config exists |
-| `Create(project) error` | Create project directories and files |
-| `LoadConfig(path) (*entity.Project, error)` | Read and parse tamk.config |
-| `SaveConfig(project) error` | Write tamk.config |
+| `Exists(ctx, path) bool` | Check if tamk.config exists |
+| `Load(ctx, path) (*entity.Project, error)` | Read and parse tamk.config |
+| `Save(ctx, project, path) error` | Write tamk.config |
 
 ### `internal/repository/filesystem/build_repository.go`
 
 | Method | Description |
 | :--- | :--- |
-| `CalculateHash(projectPath) (string, error)` | SHA-256 recursive hash |
-| `MustRecompile(cachedHash string) bool` | Compare hash vs `.build_cache` |
-| `CompileResources(projectPath) error` | aapt2 compile + link |
-| `CompileKotlin(projectPath) error` | kotlinc -d obj/ |
-| `RunD8(projectPath) error` | d8 -> classes.dex |
-| `PackageDex(projectPath) error` | zip -j app.apk classes.dex |
-| `Zipalign(projectPath) error` | zipalign -f -P 16 4 with native libraries (16 KB pages), -f -p 4 without |
-| `Sign(projectPath, password) error` | apksigner sign |
+| `CalculateProjectHash(ctx, projectPath) (string, error)` | SHA-256 recursive source hash |
+| `LoadCache(ctx, projectPath) (*entity.BuildCache, error)` | Read `.build_cache` |
+| `SaveCache(ctx, projectPath, cache) error` | Write `.build_cache` |
+| `MustRecompile(ctx, projectPath, currentHash) (bool, error)` | Compare hash vs `.build_cache` |
+
+The build pipeline itself (aapt2, kotlinc/javac, R8/D8, packaging
+with Go `archive/zip`, zipalign, apksigner with
+`--ks-pass env:TAMK_KS_PASS`) lives in
+`internal/usecase/project_build.go`, not in the repository.
 
 ### `internal/repository/filesystem/template_repository.go`
 
 | Method | Description |
 | :--- | :--- |
-| `LoadTemplate(tmplDir, name) (string, error)` | Read .tmpl file |
-| `Render(tmpl, dest, replacements) error` | Apply replacements, write file |
-| `RenderAll(type, destDir, replacements) error` | Render all templates for type |
+| `LoadTemplateForType(ctx, projectType, name) (string, error)` | Load a `.tmpl` (override, then embedded) |
+| `ApplyPlaceholdersFor(destPath, content, placeholders) string` | Apply replacements with per-destination escaping |
+| `WriteTemplate(ctx, projectPath, destPath, content) error` | Write the rendered file |
+| `GetMappings(ctx, projectType, isInternal) ([]entity.TemplateMapping, error)` | Starter mappings for a type |
+| `GetMappingsForLanguage(ctx, projectType, isInternal, language)` | Language-aware mappings |
+| `GetNamedTemplateMappings(ctx, template, isInternal)` | Named-template mappings (simple/counter/tasker/webLab) |
 
 ### `internal/config/config.go`
 
 ```go
-const Version = "1.0.0"
+var Version = "1.0.0" // injected at build time via -ldflags -X
 
 type Config struct {
-    Version    string       // "1.0.0"
-    Env        Environment  // "termux" | "debian" | "ubuntu" | "arch" | "fedora" | "unknown"
-    EnvType    string       // TAMK_ENV env var
-    TAMKHome   string       // State root ($TAMK_HOME or $HOME/.tamk)
-    DevDir     string       // development/
-    ToolsDir   string       // tools/{os}/
-    SDKPath    string       // tools/{os}/android.jar (one managed copy)
-    Keystore   string       // development/secret/debug.keystore
-    PkgMgr     string       // Detected package manager
-    ProjectDir string       // Project base directory
+    Version         string
+    Env             Environment // "termux" | "debian" | "ubuntu" | "arch" | "fedora" | "unknown"
+    TAMKHome        string      // State root ($TAMK_HOME or $HOME/.tamk)
+    DevDir          string      // development/ (debug keystore only)
+    DevDirExplicit  bool
+    ToolsDir        string      // tools/{os}/
+    SDKPath         string      // tools/{os}/android.jar (one managed copy, embedded)
+    SDKPathExplicit bool
+    Keystore        string      // development/secret/debug.keystore
+    ProjectDir      string      // Project base directory
 }
 
 func New() *Config
+func Get() *Config // singleton for CLI entry points
 func DisplayVersion() string
 func (c *Config) GetProjectDir(name string) string
 func (c *Config) IsTermux() bool
-func (c *Config) Validate() error
 func (c *Config) DetectPackageName(company, name string) string
+func SecurePath(base string, parts ...string) string
+func DisplayPath(path string) string
+func HomeDir() string
 ```
 
 ---
@@ -187,7 +193,7 @@ func (c *Config) DetectPackageName(company, name string) string
 | `js/app.js.tmpl` | `src/main/assets/js/app.js` | Main JS (internal) |
 | `strings.xml.tmpl` | `res/values/strings.xml` | Resource strings |
 | `styles.xml.tmpl` | `res/values/styles.xml` | Material theme |
-| `icon.xml.tmpl` | `res/drawable/ic_launcher*.xml` | Vector icon |
+| `icon.xml.tmpl` | `res/drawable/` (generated launcher icons) | Vector icon |
 | `network_security_config.xml.tmpl` | `res/xml/network_security_config.xml` | Network traffic config |
 | `gitignore_root.tmpl` | `.gitignore` | Project root |
 | `gitignore_assets.tmpl` | `src/main/assets/.gitignore` | Assets (internal) |
@@ -201,7 +207,7 @@ func (c *Config) DetectPackageName(company, name string) string
 | `activity_main.xml.tmpl` | `res/layout/activity_main.xml` | XML layout |
 | `strings.xml.tmpl` | `res/values/strings.xml` | Strings |
 | `styles.xml.tmpl` | `res/values/styles.xml` | Theme |
-| `icon.xml.tmpl` | `res/drawable/ic_launcher*.xml` | Icon |
+| `icon.xml.tmpl` | `res/drawable/` (generated launcher icons) | Icon |
 
 ### Console (`internal/bundled/templates/console/`, embedded)
 
@@ -219,10 +225,10 @@ func (c *Config) DetectPackageName(company, name string) string
 | `{{PACKAGE}}` | WebApp, UI APK | `com.company.meuapp` |
 | `{{VERSION}}` | All | `1.0.0` |
 | `{{COMPANY}}` | All | `JoaoSilva` |
-| `{{WEB_URL}}` | WebApp | `file:///android_asset/index.html` |
+| `{{WEB_URL}}` | WebApp | `https://appassets.invalid/index.html` (internal) or the remote URL (external) |
 | `{{DEV_MODE}}` | WebApp | `false` |
-| `{{MIN_SDK}}` | WebApp | `21` |
-| `{{TARGET_SDK}}` | WebApp | `30` |
+| `{{MIN_SDK}}` | WebApp | `24` (`config.DefaultMinSDK`) |
+| `{{TARGET_SDK}}` | WebApp | `36` (`config.DefaultTargetSDK`) |
 | `{{TAMK_VERSION}}` | WebApp | `1.0.0` |
 | `{{DEV_PORT}}` | dev_bridge.js | `8765` |
 
@@ -234,13 +240,15 @@ func (c *Config) DetectPackageName(company, name string) string
 
 ```go
 // Custom slog levels
+type Level slog.Level
+
 const (
-    LevelDebug   = slog.Level(-4)
-    LevelInfo    = slog.Level(0)
-    LevelStep    = slog.Level(1)
-    LevelSuccess = slog.Level(2)
-    LevelWarning = slog.Level(4)
-    LevelError   = slog.Level(8)
+    LevelDebug   Level = Level(slog.LevelDebug) // -4
+    LevelInfo    Level = Level(slog.LevelInfo)  // 0
+    LevelStep    Level = Level(slog.Level(2))
+    LevelSuccess Level = Level(slog.Level(3))
+    LevelWarn    Level = Level(slog.LevelWarn)  // 4
+    LevelError   Level = Level(slog.LevelError) // 8
 )
 
 func Init(verbose bool)
@@ -260,7 +268,7 @@ type ExtSet map[string]bool
 
 type Watcher struct { /* ... */ }
 
-var WatchExtensions = ExtSet{".html": true, ".css": true, ".js": true, ".json": true, ".png": true, ".jpg": true, ".jpeg": true, ".svg": true, ".webp": true, ".xml": true, ".kt": true}
+var WatchExtensions = ExtSet{".html": true, ".css": true, ".js": true, ".json": true, ".png": true, ".jpg": true, ".jpeg": true, ".svg": true, ".webp": true, ".xml": true, ".kt": true, ".java": true, ".config": true}
 var IgnoreDirs = map[string]bool{".git": true, "node_modules": true, "secret": true, ".idea": true}
 
 func New(handler FileChangeHandler, debounce time.Duration) *Watcher
@@ -285,7 +293,7 @@ name=ProjectName
 version=1.0.0
 company=CompanyName
 package=com.company.name
-web_url=file:///android_asset/index.html
+web_url=https://appassets.invalid/index.html  # internal WebApp origin
 created_with=1.0.0
 ```
 
@@ -301,7 +309,7 @@ created_with=1.0.0
 
 | Context | Extensions |
 | :--- | :--- |
-| File Watcher | `.html`, `.css`, `.js`, `.json`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.webp`, `.xml`, `.kt` |
+| File Watcher | `.html`, `.css`, `.js`, `.json`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.webp`, `.xml`, `.kt`, `.java`, `.config` |
 | Build hash | Everything in `src/`, `res/`, `AndroidManifest.xml` |
 
 ---

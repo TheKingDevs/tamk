@@ -31,7 +31,8 @@ tamk/                                    # Project root
 │   ├── bundled/                        # Embedded assets (go:embed, leaf package)
 │   │   ├── bundled.go                  # Template/catalog access + override precedence
 │   │   ├── libraries.json              # Library catalog (embedded)
-│   │   └── templates/                  # 36 .tmpl files + 45 launcher icon PNGs (webapp, ui_apk, console, security)
+│   │   ├── pages/ + gradle/            # embedded install page + Gradle bridge assets
+│   │   └── templates/                  # 94 .tmpl files + 60 launcher icon PNGs (webapp, ui_apk, console, security)
 │   ├── config/                         # Config (config.go, env detection)
 │   ├── delivery/
 │   │   ├── cli/
@@ -42,9 +43,8 @@ tamk/                                    # Project root
 │   │   ├── entity/                     # Core domain types
 │   │   │   ├── project.go             # Project, ProjectType, WebContentMode
 │   │   │   ├── build.go               # BuildResult, build state
-│   │   │   ├── template.go            # Template definition
-│   │   │   ├── keystore.go            # Keystore metadata
-│   │   │   └── update.go              # VersionInfo, UpdateLevel
+│   │   │   ├── template.go            # Template, TemplateMapping, NamedTemplate
+│   │   │   └── update.go              # UpdateInfo, UpdateLevel
 │   │   ├── valueobject/               # Immutable value objects
 │   │   │   ├── project_name.go        # Sanitized project name
 │   │   │   ├── version.go             # SEMVER validation
@@ -61,14 +61,18 @@ tamk/                                    # Project root
 │   │   │   ├── build_repository.go    # Build pipeline (aapt2, kotlinc, d8, ...)
 │   │   │   └── template_repository.go # Template loading + rendering
 │   │   └── update_repository.go       # GitHub API client
-│   └── usecase/                       # Business logic
+│   ├── delivery/mcp/                  # MCP stdio server (21 typed tools)
+│   └── usecase/                       # Business logic (50 non-test files)
 │       ├── project_create.go          # Project creation orchestration
 │       ├── project_build.go           # Full + incremental APK build
 │       ├── development.go             # HMR dev mode orchestrator
 │       ├── install.go                 # HTTP server + QR code for APK install
 │       ├── environment_setup.go       # Build tools + embedded android.jar + debug keystore
 │       ├── update.go                  # Update check + apply
-│       └── zip.go                     # Archive helper (zipDir)
+│       ├── device*.go, logs.go        # Device connection + installed-app logs
+│       ├── preview.go, quality.go     # PNG preview; lint/test/analyze/scan
+│       ├── guardian/hardening         # hardening.go, dex_strip.go (Guardian injection in project_build.go)
+│       └── zip.go                     # Archive helper (zipDir, archive/zip)
 │
 ├── pkg/                               # Shared utilities
 │   ├── logger/
@@ -88,7 +92,7 @@ tamk/                                    # Project root
 │   └── tamk                           # Go binary
 │
 ├── PRD/                               # Product requirements (workflow.md)
-├── documentation/                     # Documentation (21 .md + 1 .txt)
+├── documentation/                     # Documentation (30 .md + VERSIONING.txt)
 │   ├── ARCHITECTURE.md                # Architecture and data flow
 │   ├── API_COMPONENTS.md              # Package/module reference
 │   ├── DEV_GUIDE.md                   # Development guide
@@ -111,11 +115,17 @@ tamk/                                    # Project root
 │   ├── FAQ.md                         # Frequently asked questions
 │   ├── CHANGELOG.md                   # Version history
 │   ├── CONTRIBUTING.md                # Contribution guide
+│   ├── TEMPLATES.md                   # Named templates
+│   ├── JAVA.md                        # Java first-class support
+│   ├── DEVICE_CONNECTION.md           # Device connection
+│   ├── APP_LOGS.md                    # Installed-app logs
+│   ├── SECURITY_HARDENING.md          # Hardened distribution build
+│   ├── GUARDIAN_SECURITY.md           # Guardian injected library
+│   ├── DOCTOR_PROFILES_QUALITY.md     # Doctor/profiles/quality
+│   ├── MCP.md                         # MCP server
 │   └── VERSIONING.txt                 # Versioning scheme
 │
-├── tests/                             # Test resources
-├── setup-install.sh                   # Termux installation script
-└── tamk                               # Shell launcher wrapper
+└── setup-install.sh                   # Platform-dispatching installer
 ```
 
 ---
@@ -134,7 +144,7 @@ MeuWebApp/
 ├── res/
 │   ├── values/strings.xml             # Name, version, company
 │   ├── values/styles.xml              # Material theme
-│   ├── drawable/ic_launcher.xml       # Icon
+│   ├── drawable/                      # Generated launcher icons
 │   └── xml/network_security_config.xml
 ├── src/main/
 │   ├── assets/                        # ⭐ WEB CONTENT
@@ -172,7 +182,7 @@ MeuApp/
 │   ├── layout/activity_main.xml
 │   ├── values/strings.xml
 │   ├── values/styles.xml
-│   └── drawable/ic_launcher*.xml
+│   └── drawable/                      # Generated launcher icons
 └── src/main/kotlin/.../MainActivity.kt  # Native Activity
 ```
 
@@ -189,7 +199,7 @@ MeuConsole/
 
 ## Important Notes
 
-- **`src/main/assets/`**: Most important folder for WebApps. All content is packaged in the APK and accessible via `file:///android_asset/`.
+- **`src/main/assets/`**: Most important folder for WebApps. Content is packaged in the APK and served by the WebApp runtime from the virtual `https://appassets.invalid/` origin (decrypted in release builds); the WebView has `allowFileAccess = false`.
 - **`.gitignore`**: Root ignores APKs, cache, keystore. `assets/.gitignore` ignores temp files.
 - **Keystore**: `secret/` contains sensitive data. **Never version.**
 - **Dev Mode**: Dev bridge JS is injected inline into `index.html`. `index.html.tamk_backup` preserves original.

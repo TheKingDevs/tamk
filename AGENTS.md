@@ -32,7 +32,7 @@ The project abandons rigid code generation in favor of a **template-oriented arc
 - **Template Engine:** Code generation via `.tmpl` files with placeholder injection (`{{NAME}}`, `{{PACKAGE}}`, etc.) in `internal/repository/filesystem/template_repository.go`.
 - **Tech Stack:** Go 1.26+ (core automation), Kotlin/Java (Android templates; Java is a first-class project language, see documentation/JAVA.md), OpenJDK 21, Android SDK tools.
 - **HMR System:** Hot Module Replacement for real-time WebApp development with inline JS bridge + file watcher.
-- **Update System:** Automatic update checker via GitHub API with priority levels.
+- **Update System:** Manual `tamk update` via the GitHub API with priority levels; only CRITICAL installs without asking, every other level prompts, and no command checks for updates at startup.
 - **Build Pipeline:** `go build ./cmd/tamk` → `bin/tamk` binary.
 - **Philosophy:** "Code for humans: simple, readable, and decoupled."
 - **Target:** Developers seeking hardware independence for Android development.
@@ -96,13 +96,13 @@ cmd/tamk/main.go
 │   ├── dex_strip.go               # DEX debug-info stripping
 │   └── zip.go                      # Archive helper (zipDir)
 ├── internal/domain/
-│   ├── entity/                        # Project, Build, Template, Keystore, Update, Security
+│   ├── entity/                        # Project, Build, Template, Update
 │   ├── valueobject/                   # ProjectName, Version, PackageName
 │   └── repository/                    # Interface contracts (ports)
 ├── internal/bundled/
 │   ├── bundled.go                    # Embedded templates + catalog (leaf package)
 │   ├── libraries.json                # Library catalog (embedded)
-│   └── templates/                    # 36 .tmpl files + 45 launcher icon PNGs (embedded)
+│   └── templates/                    # 94 .tmpl files + 60 launcher icon PNGs (embedded)
 ├── internal/config/
 │   └── config.go                     # Version, SDK, env, paths
 ├── internal/repository/
@@ -145,7 +145,7 @@ graph TD
     UR -->|GitHub API| REL([Releases])
 
     DUC --> FW[File Watcher]
-    DUC --> ADB[ADB Bridge]
+    DUC --> PV[Loopback preview + websocket]
 ```
 
 ---
@@ -178,7 +178,6 @@ tamk/
 │   │   │   ├── project.go           # Project, ProjectType, WebContentMode
 │   │   │   ├── build.go             # BuildResult, build state
 │   │   │   ├── template.go          # Template definition
-│   │   │   ├── keystore.go          # Keystore metadata
 │   │   │   └── update.go            # VersionInfo, UpdateLevel
 │   │   ├── valueobject/             # Value objects with validation
 │   │   │   ├── project_name.go      # Sanitized project name
@@ -253,7 +252,7 @@ tamk/
 | `tamk logs` | `newLogsCmd` | Installed app logs, app lines only by default (`--all` widens, `--device <id>`, `--method`, `--source file`) |
 | `tamk setup` | `newSetupCmd` | Download build tools, extract embedded android.jar, generate debug keystore; `--scan-tools` instead provisions only the optional pinned deep-scan tools (jadx 1.5.7 + apktool 3.0.3, ~90 MB, SHA-256 verified, atomic install under `$TAMK_HOME/tools/scan/`, jars run through the resolved JDK with no shell wrapper; `--force` re-downloads, healthy copies download nothing); the default setup and scans never download them |
 | `tamk update` | `newUpdateCmd` | Check and install updates |
-| `tamk shell` | `newShellCmd` | Interactive shell delegating to the same CLI commands (create/build/dev/install/logs/device/libs/templates/doctor/lock/lint/test/analyze/preview/scan/launch/export/import/ci/ota/template/setup/run) plus cd/pwd/history/help; `help <topic>` accepts hyphen form (`help device-use`) like the CLI |
+| `tamk shell` | `newShellCmd` | Interactive shell delegating to the same CLI commands (create/build/dev/install/logs/device/libs/templates/doctor/lock/lint/test/analyze/preview/scan/launch/export/import/ci/ota/template/setup/run) plus setup/update/run/version and cd/pwd/history/help; `help <topic>` accepts hyphen form (`help device-use`) like the CLI |
 | `tamk libs` | `newLibsCmd` | Manage Android libraries |
 | `tamk doctor [--json] [-p <project>]` | `newDoctorCmd` | Read-only machine/project diagnosis (tools, versions, disk, memory, devices); never provisions; non-zero exit on failure. Must use the pure `Inspect` tool API, never a resolver that downloads/extracts/repairs |
 | `tamk lock [--check]` / `tamk build --locked --report-json --profile <name>` | `newLockCmd`/`newBuildCmd` | `tamk.lock.json` SHA-256 pins + `.tamk/build-report.json`; profiles in `tamk.config` (development/staging/production + built-in debug/release, unknown fields refused) |
@@ -265,6 +264,8 @@ tamk/
 | `tamk ci generate [--play-internal]` | `newCICmd` | Generated GitHub Actions for the project; Play job experimental, never executed by tamk |
 | `tamk ota keygen|pack|verify` | `newOTACmd` | Signed OTA for internal WebApp assets only |
 | `tamk template keygen|pack|install|list` | `newTemplateCmd` | Signed community templates, TOFU fingerprint pin, no registry; create via `--template author/name@version` |
+| `tamk templates` | `newTemplatesCmd` | List the named templates (simple, counter, tasker, webLab) with default app name, type and description; same list as `tamk create --list-templates` |
+| `tamk completion bash\|fish\|powershell\|zsh` | Cobra built-in | Generate the shell autocompletion script for the named shell |
 | `tamk mcp [--workspace <dir>]` | `newMCPCmd` | MCP (Model Context Protocol) stdio server for AI clients, `internal/delivery/mcp`: revision 2026-07-28 stateless + legacy initialize handshake, 21 typed tools over the same use cases (including preview_app returning PNG image content and scan_app), confined to the workspace root after symlink resolution, password only from `TAMK_KEYSTORE_PASSWORD`, no pairing code, stdout JSON-RPC only; deliberately not in the shell. See documentation/MCP.md |
 
 ### Create Flags (Non-Interactive)
@@ -280,6 +281,10 @@ tamk/
 | `--framework` | UI framework: `xml`, `compose` | `--framework compose` |
 | `--icon` | External WebApp icon: `default`, `site` (favicon), `local` | `--icon site` |
 | `--icon-file` | Local icon image for `--icon local` (PNG/JPEG/WebP/ICO) | `--icon-file logo.png` |
+| `--template` | Named template: `simple`, `counter`, `tasker`, `webLab` (case-insensitive), or installed community `author/name@version`; implies type/framework/language and the default name | `--template tasker` |
+| `--language` | Primary source language: `kotlin`, `java`, `mixed` (implied by `--template`; Compose/WebApp java is recorded as mixed) | `--language java` |
+| `--auth-return-url` | External WebApp sign-in return link (deep link or https app link) for Custom Tab sign-in | `--auth-return-url myapp://auth/callback` |
+| `--list-templates` | List the named templates and exit | `--list-templates` |
 
 ### Libs Commands
 
@@ -301,15 +306,24 @@ tamk/
 | **JSON** | `gson`, `jackson-databind` |
 | **Logging** | `slf4j-api`, `logback-classic` |
 | **Utils** | `guava`, `apache-commons-lang3` |
+| **AndroidX / Compose** | `activity-compose`, `compose-material3`, `compose-ui`, `compose-foundation`, `lifecycle-runtime-ktx`, `browser` |
+
+20 catalog entries in total (`internal/bundled/libraries.json` is the
+single source; `tamk libs list` prints the live catalog).
 
 ### Global Flags
 
 | Flag | Description |
 | :--- | :--- |
-| `-p, --project <folder>` | Project folder for `build`/`dev`/`install` (name or path) |
 | `--password SENHA` | Keystore password (prompted if missing; no shorthand) |
 | `-V, --verbose` | Debug-level logging |
-| `--version` | Print version (root only; `tamk version` shows environment too) |
+| `-v, --version` | Print version (root only; `tamk version` shows environment too) |
+
+`-p, --project <folder>` is **not global**: each project command
+defines its own (`build`, `dev`, `install`, `logs`, `doctor`, `lint`,
+`test`, `preview`, `launch`, `lock`, `export`, `ci generate`,
+`ota ...`), always meaning the project folder by name or path,
+defaulting to the current folder.
 | `--guardian` / `--optimize` / `--parallel` / `--debug` / `--target` | Build-only flags, on `tamk build` (not global) |
 
 ---
@@ -345,7 +359,7 @@ MyWebApp/
 ├── res/
 │   ├── values/strings.xml
 │   ├── values/styles.xml
-│   ├── drawable/ic_launcher.xml
+│   ├── drawable/                     # generated launcher icons
 │   └── xml/network_security_config.xml
 ├── src/main/
 │   ├── assets/                 # Web content goes here
@@ -389,8 +403,8 @@ install tree. See `documentation/SELF_CONTAINED_BINARY.md`.
 
 ### MainActivity.kt.tmpl Key Features (WebApp)
 
-- `BroadcastReceiver` for `tamk.ACTION_REFRESH_ASSET` and `tamk.ACTION_REFRESH_ALL`
-- JavaScript bridge injection via `injectDevBridge()` after page load
+- A package-scoped `BroadcastReceiver` (`<package>.ACTION_REFRESH_ASSET` / `<package>.ACTION_REFRESH_ALL`) registered **not exported** on API 33+ — nothing in tamk sends those broadcasts (no ADB push/broadcast in dev mode; see documentation/HMR_SYSTEM.md), so do not document a manual `adb shell am broadcast` refresh: it does not reach the receiver
+- Local pages served by the WebApp runtime from the virtual `https://appassets.invalid/` origin (decrypted in release builds), not `file:///android_asset/`
 - `WebViewClient` + `WebChromeClient` with logging
 - `onBackPressed()` for WebView history navigation
 - Error handling with `Toast` notifications
@@ -402,10 +416,10 @@ install tree. See `documentation/SELF_CONTAINED_BINARY.md`.
 webView.settings.apply {
     javaScriptEnabled = true
     domStorageEnabled = true
-    allowFileAccess = true
+    allowFileAccess = false
     allowContentAccess = false
-    allowFileAccessFromFileURLs = true
-    allowUniversalAccessFromFileURLs = true
+    allowFileAccessFromFileURLs = false
+    allowUniversalAccessFromFileURLs = false
     cacheMode = WebSettings.LOAD_DEFAULT
     setSupportZoom(true)
     builtInZoomControls = true
@@ -426,35 +440,34 @@ webView.settings.apply {
 5. **AAPT2 Link**: `aapt2 link -I <tools/{os}/android.jar> --manifest AndroidManifest.xml -o app.apk [-A src/main/assets] res.zip --auto-add-overlay`
 6. **Kotlin Compile**: `kotlinc src/main/kotlin gen/ -cp <tools/{os}/android.jar> -d obj/`
 7. **D8 DEX**: `d8 --lib <tools/{os}/android.jar> --release --output . *.class`
-8. **Package DEX**: `zip -j app.apk classes.dex`
+8. **Package DEX**: the DEX (and native libraries) are written into the APK with Go `archive/zip` — there is no external `zip` dependency and no `zip -j` step
 9. **Zipalign**: `zipalign -f -P 16 4 app.apk app-unsigned.apk` when native libraries are packaged (`-f -p 4` without them); a distribution build targeting API 35+ then verifies the signed APK's 16 KB entry offsets and every 64-bit library's ELF/RELRO alignment, and the AAB carries an explicit `PAGE_ALIGNMENT_16K` bundle configuration — a tool without `-P` (pre-35 build-tools) stops such a build, never silently approves it
-10. **Sign**: `apksigner sign --ks keystore --ks-pass pass:xxx --out app-final.apk app-unsigned.apk`
+10. **Sign**: `apksigner sign --ks keystore --ks-pass env:TAMK_KS_PASS --out <name>-<version>-release.apk app-unsigned.apk` (password via environment, never argv)
 11. **Cleanup**: Remove temp files, save `.build_cache`
 
 ### Incremental Assets Build (`BuildProjectUseCase.AssetsOnlyBuild()`)
 
 Used by HMR dev mode for fast iteration:
 
-1. Extract existing APK (app-final.apk or app-dev.apk)
+1. Extract the existing base APK (the last full build's `<name>-<version>-release.apk` or `-debug.apk`)
 2. Remove old assets/ folder
 3. Copy current `src/main/assets/` into extracted APK
-4. Repackage and sign → `app-dev.apk`
-5. Auto-install via ADB if device connected
+4. Repackage and sign → `<name>-<version>-dev.apk` in the project folder
+5. Nothing installs it: no ADB push, broadcast or auto-install exists in dev mode — install with `tamk install` (see documentation/HMR_SYSTEM.md)
 
-### ADB Push (`BuildProjectUseCase.PushAssetToDevice()`)
+### No ADB push/broadcast in dev mode
 
-For HTML hot-reload without full rebuild:
-
-1. Verifies file is inside `src/main/assets/`
-2. Creates directory on device via `adb shell mkdir -p`
-3. Pushes file via `adb push`
-4. Broadcasts refresh intent via `adb shell am broadcast`
+There is no asset-push method, no `adb push` of assets, no refresh
+broadcast and no auto-install: `tamk dev` serves the preview on
+loopback and, without a connected page, repackages the dev APK in
+the project folder. `documentation/HMR_SYSTEM.md` is the truth;
+keep every other doc aligned with it.
 
 ### Security Measures
 
 - `SanitizePath()` blocks path traversal (`[;&|`$]`, `..`)
 - Commands use `exec.Command()` (list-based, no shell=True equivalent)
-- Passwords redacted in logs (`--ks-pass [REDACTED]`)
+- Passwords never in argv: apksigner reads `--ks-pass env:TAMK_KS_PASS`; logs redact secrets
 - Password validated inline (min 6 chars) before build
 - 10-minute timeout on full build, 5-minute on assets build
 
@@ -468,8 +481,8 @@ For HTML hot-reload without full rebuild:
 DevModeUseCase
 ├── FileWatcher (fsnotify)        — File system monitoring
 │   ├── onFileChanged             — Debounced callback (500ms)
-│   └── Watch extensions: .html, .css, .js, .json, .png, .jpg, .jpeg, .svg, .webp, .xml, .kt
-├── ADB Bridge                    — Auto-install + push + broadcast
+│   └── Watch extensions: .html, .css, .js, .json, .png, .jpg, .jpeg, .svg, .webp, .xml, .kt, .java, .config
+├── Preview server (loopback)     — Serves src/main/assets/ on 127.0.0.1:8765 (or a free port)
 └── HMR Bridge (inline JS)       — Injected into index.html as WebSocket client
     ├── Connects to ws://localhost:8765
     ├── Handles reload, css-update messages
@@ -502,19 +515,26 @@ A WebSocket client is injected into `index.html` before `</body>`:
 
 ```
 Start (tamk dev):
-1. Validate project is WebApp (check tamk.config via ProjectRepository)
-2. Check prerequisites (assets dir exists, APK base exists)
-3. Inject dev bridge (inline JS into index.html, backup saved)
+1. Validate project is WebApp (check tamk.config via ProjectRepository);
+   ui_apk/console get the command that works instead (build/run)
+2. Serve the preview on loopback; no base APK is required to start —
+   without one the preview still works and only the dev-APK
+   repackage is unavailable
+3. Inject dev bridge (inline JS into index.html, backup saved;
+   nothing injected with --no-ws)
 4. Start file watcher on src/main/assets/
-5. Show instructions banner
+5. Show the preview address in the log
 
 Change detected:
-1. .css/.js files → log (HMR-ready, server-side WS pending)
-2. Other files → quick assets build via AssetsOnlyBuild()
+1. Page connected: .css swaps the stylesheet without reload;
+   .js and everything else reloads the page
+2. No page connected: non-.css/.js changes repackage the dev APK
+   via AssetsOnlyBuild() (password asked once at session start)
 
 Stop (Ctrl+C):
 1. Stop file watcher
-2. Restore index.html from .tamk_backup
+2. Restore index.html from .tamk_backup (an edit made during the
+   session is kept, only the bridge is removed)
 ```
 
 ---
@@ -537,7 +557,7 @@ delivery/cli/  (wires dependencies, handles CLI input)
 
 | Package | Types | Purpose |
 | :--- | :--- | :--- |
-| `entity/` | `Project`, `ProjectType`, `WebContentMode`, `BuildResult`, `BuildPhase`, `BuildCache`, `Template`, `TemplateMapping`, `Keystore`, `UpdateInfo`, `UpdateLevel` | Core domain types with no external dependencies |
+| `entity/` | `Project`, `ProjectType`, `WebContentMode`, `UIFramework`, `Language`, `BuildResult`, `BuildPhase`, `BuildTarget`, `BuildCache`, `BuildProfile`, `Template`, `TemplateMapping`, `NamedTemplate`, `UpdateInfo`, `UpdateLevel` | Core domain types with no external dependencies |
 | `valueobject/` | `ProjectName`, `Version`, `PackageName`, validation errors | Immutable value objects with built-in validation |
 | `repository/` | `ProjectRepository`, `BuildRepository`, `TemplateRepository`, `UpdateRepository` | Interface contracts (Go interfaces) |
 
@@ -550,7 +570,7 @@ delivery/cli/  (wires dependencies, handles CLI input)
 | `DevModeUseCase` | `Start(ctx, projectPath, password)`, `Stop(ctx)`, `GetStatus()` | HMR dev mode orchestrator |
 | `SetupEnvironmentUseCase` | `Execute()` | Build tools + embedded android.jar + keystore generation |
 | `InstallUseCase` | `Serve(ctx, projectPath, port)`, `FindAPK(projectPath)`, `FindAPKs(projectPath)` | HTTP server + QR code for APK download |
-| `UpdateUseCase` | `Check(ctx)`, `Install(ctx, info)`, `ShouldAutoInstall(info)`, `ShouldPrompt(info)`, `PrintUpdateInfo(info)` | GitHub release check + auto-install |
+| `UpdateUseCase` | `Check(ctx)`, `Install(ctx, info)`, `ShouldAutoInstall(info)`, `ShouldPrompt(info)`, `PrintUpdateInfo(info)` | GitHub release check; only CRITICAL auto-installs, the rest prompt |
 | `LibraryManager` | `ListLibraries()`, `InstallLibrary(ctx, artifact)`, `RemoveLibrary(artifact)`, `GetClasspath()`, `GetInstalledLibraries()` | Library management |
 | `RunUseCase` | `Execute(ctx, filePath)` | Native Kotlin execution |
 | `HMRServer` | `Start()`, `Stop()`, `OnFileChanged(path)` | WebSocket server for HMR |
@@ -581,17 +601,22 @@ delivery/cli/  (wires dependencies, handles CLI input)
 | Package | Type | Responsibility |
 | :--- | :--- | :--- |
 | `internal/repository/update_repository.go` | `UpdateRepository` | HTTP client for GitHub releases API + 6h cache |
-| `internal/usecase/update.go` | `UpdateUseCase` | Orchestrates check, print, auto-install logic |
+| `internal/usecase/update.go` | `UpdateUseCase` | Orchestrates check, print, prompt/auto-install decision |
 
 ### Update Priority Levels
 
 | Level | Detection | Behavior |
 | :--- | :--- | :--- |
-| **CRITICAL** | Keywords: `critical`, `security`, `urgent` | Auto-install immediately |
-| **PATCH** | Keywords: `patch`, `bugfix`, `fix` | Auto-install silently |
+| **CRITICAL** | Keywords `critical`/`security`/`urgent` in the release notes | Auto-install without asking (inside an explicit `tamk update`) |
+| **PATCH** | patch version bump | Prompt user |
 | **MAJOR** | major version bump | Prompt user |
 | **MINOR** | minor version bump | Prompt user |
-| **OPTIONAL** | Cosmetic/docs only | Notify only |
+| **OPTIONAL** | same version line, no bump | Prompt user |
+
+The level comes from the semver difference; only the
+critical/security/urgent keywords raise it to CRITICAL. There is no
+update check at startup of any command — checking happens only when
+the user runs `tamk update`.
 
 ### Update Methods (auto-detected)
 
@@ -642,7 +667,7 @@ ASCII art logo from embedded `assets/logo.ascii`, rendered during `tamk create`,
 | `Start(watchPath string)` | Begin watching directory recursively (returns error) |
 | `Stop()` | Stop watcher gracefully |
 | `IsRunning()` | Check if watcher is active |
-| Watch extensions | `.html`, `.css`, `.js`, `.json`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.webp`, `.xml`, `.kt` |
+| Watch extensions | `.html`, `.css`, `.js`, `.json`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.webp`, `.xml`, `.kt`, `.java`, `.config` |
 | Ignore patterns | `.git`, `node_modules`, `secret`, `.idea` |
 
 ### Config (`internal/config/config.go`)
@@ -665,21 +690,15 @@ ASCII art logo from embedded `assets/logo.ascii`, rendered during `tamk create`,
 
 | Sentinel | Description |
 | :--- | :--- |
-| `ErrInvalidURL` | Invalid URL (must be http/https) |
 | `ErrProjectNotFound` | No project in current directory |
-| `ErrSDKNotFound` | SDK not configured (run `tamk setup`) |
 | `ErrKeystoreNotFound` | Keystore file not found |
 | `ErrKeystoreInvalidPass` | Wrong keystore password |
-| `ErrBuildFailed` | Generic build failure |
-| `ErrTemplateNotFound` | Template file not found |
-| `ErrPathTraversal` | Path traversal detected |
 | `ErrNotAWebAppProject` | Dev mode only supports WebApp |
 | `ErrAPKBaseNotFound` | APK base not found (build project first) |
-| `ErrUpdateCheckFailed` | Update check failed |
-| `ErrDeviceNotConnected` | No device connected |
-| `ErrWatchdogNotAvailable` | fsnotify unavailable |
-| `ErrWebSocketNotAvailable` | WebSocket server unavailable |
 | `BuildError` | Structured build error with Phase field |
+
+That is the whole sentinel set in `pkg/errors/errors.go` — do not
+document sentinels that do not exist there.
 
 ---
 
@@ -710,6 +729,16 @@ ASCII art logo from embedded `assets/logo.ascii`, rendered during `tamk create`,
 | `CONTRIBUTING.md` | Contribution guidelines |
 | `VERSIONING.txt` | Version scheme reference |
 | `GUARDIAN_SECURITY.md` | Guardian security system documentation |
+| `TEMPLATES.md` | Named templates and starters |
+| `JAVA.md` | Java as a first-class project language |
+| `DEVICE_CONNECTION.md` | Device connection (USB, Wi-Fi pairing, emulator, LAN, same-phone) |
+| `APP_LOGS.md` | Installed-app logs |
+| `SECURITY_HARDENING.md` | Hardened distribution build and its honest limits |
+| `DOCTOR_PROFILES_QUALITY.md` | Doctor, build profiles, lint/test/analyze quality surface |
+| `MCP.md` | MCP stdio server for AI clients |
+| `ANDROID_APK_INSTALL.md` | Installing APKs (QR page, ADB, root pm) |
+
+30 markdown docs + `VERSIONING.txt` in `documentation/`.
 
 ---
 
@@ -739,7 +768,7 @@ make setup  # Includes: git config core.hooksPath .githooks
 ### Security Measures
 
 - **Path sanitization**: All user-supplied paths are sanitized (`SanitizePath()` blocks special chars `[;&|`$]` + path traversal via `filepath.Clean()`)
-- **Password handling**: Never logged, redacted in error output (`--ks-pass [REDACTED]`)
+- **Password handling**: Never logged and never in argv (apksigner reads `--ks-pass env:TAMK_KS_PASS`)
 - **Subprocess safety**: `exec.Command()` list-based (no shell interpolation), shell=True equivalent never used
 - **File permissions**: Project keystore files set to `0o600` (owner read/write only); debug keystore uses `0o644`
 - **SDK validation**: The base android.jar is embedded and extracted to the one managed copy at `~/.tamk/tools/{os}/android.jar` (never downloaded; the legacy `development/sdk/` duplicate is removed only after a SHA-256 identity proof); SHA-256 also used for source change detection (build cache)
@@ -763,7 +792,7 @@ make setup  # Includes: git config core.hooksPath .githooks
 | `SDK not configured` | SDK path not set | `tamk setup` |
 | `Build failed: D8 error` | Kotlin syntax error | Check generated Kotlin files |
 | `no project found in current directory` | No tamk.config | Run from project directory |
-| `APK base not found` | No prior build for dev mode | `tamk build` first |
+| Dev APK not repackaged | No base APK yet (preview still works) | `tamk build` once, then dev repackages on asset changes |
 
 ---
 
@@ -771,7 +800,14 @@ make setup  # Includes: git config core.hooksPath .githooks
 
 ### Overview
 
-The Guardian Security System provides multi-layered APK protection without requiring NDK/native code. It uses pure Kotlin security checks combined with the build hardening.
+`--guardian` injects the Guardian Kotlin sources into the project
+sources for that build. It is a **library the app must initialize
+itself** (`GuardianBridge.initialize(context)` /
+`RASPSecurityModule.start(...)` from your own Activity code):
+nothing calls it automatically, so a `--guardian` build whose app
+never initializes Guardian has **no runtime protection at all** —
+no automatic anti-debug, anti-root, anti-Frida or RASP. There are
+no security levels and no per-check toggles.
 
 ### Quick Start
 
@@ -788,21 +824,17 @@ find decompiled -name "*.java" | grep -E "(Guardian|RASP)"
 
 | Feature | Description |
 | :--- | :--- |
-| Anti-Debug | 5 detection methods (API, TracerPid, Timing, Props, JDWP) |
-| Anti-Root | 4 layers (Files, /data/data, Apps, Magisk) |
-| Anti-Frida | 5 methods (Process, Maps, Ports, TCP, Files) |
-| Anti-Emulator | Build props, files, QEMU, CPU info |
-| Asset Encryption | WebApp local assets only, staged copy + runtime decryption; Guardian never rewrites project assets |
-| RASP | Periodic runtime checks with threat callbacks |
+| Anti-Debug | Detection methods (API, TracerPid, Timing, Props, JDWP) — only when the app calls them |
+| Anti-Root | Checks (Files, /data/data, Apps, Magisk) — only when the app calls them |
+| Anti-Frida | Detection methods (Process, Maps, Ports, TCP, Files) — only when the app calls them |
+| Anti-Emulator | Build props, files, QEMU, CPU info — only when the app calls them |
+| RASP | Periodic runtime checks with threat callbacks — only after the app starts it |
 
-### Security Levels
-
-| Level | Features | Use Case |
-| :--- | :--- | :--- |
-| `none` | No security | Development |
-| `basic` | Anti-debug only | Testing |
-| `standard` | + Anti-root, Anti-Frida, Integrity | Internal apps |
-| `maximum` | + Anti-emulator, RASP | Production |
+Asset encryption is **not** a Guardian capability: ui_apk/console
+assets are packaged as-is (the build log says so). The one asset
+encryption that ships is WebApp local assets in a distribution
+build (staged copy + runtime decryption), with or without
+`--guardian`; project sources are never rewritten.
 
 ### Key Files
 
@@ -814,8 +846,11 @@ find decompiled -name "*.java" | grep -E "(Guardian|RASP)"
 
 ### Usage in Code
 
+The app must wire this itself — tamk injects the sources and
+compiles them, it does not insert these calls:
+
 ```kotlin
-// Initialize Guardian
+// Initialize Guardian (your code, e.g. in MainActivity.onCreate)
 GuardianBridge.initialize(context)
 
 // Check for threats
@@ -851,7 +886,7 @@ RASPSecurityModule.start(context, 5000L) { threat ->
 8. **Never expose credentials** (Keystore passwords, paths).
 9. **Understand HMR system** — Review `HMR_SYSTEM.md` for WebApp dev workflows.
 10. **Incremental builds** — `AssetsOnlyBuild()` is key for HMR; do not break it.
-11. **File Watcher** depends on `fsnotify` library — ensure import fallback.
+11. **File Watcher** depends on the `fsnotify` library (a required module dependency, no fallback).
 12. **Async cleanup** — Dev server has complex goroutine lifecycle; preserve proper shutdown.
 13. **Version updates** — Update `config.Version` constant in `internal/config/config.go` for new releases.
 14. **Build cache** — APK existence is verified (`os.Stat`) alongside hash comparison; do not remove this check.
@@ -872,16 +907,20 @@ Every agent MUST validate the following before marking a task as done:
 # Rebuild tamk binary
 go build -o bin/tamk ./cmd/tamk && cp bin/tamk "$PREFIX/bin/tamk"  # or ~/.local/bin/tamk on Linux/macOS
 
-# Create and build ALL 3 project types using flags (non-interactive)
-cd "$(mktemp -d)"
-tamk create -n RegTestUIAPK -t ui_apk -v 1.0.0 -a Agent
-tamk create -n RegTestWebLocal -t webapp -v 1.0.0 -a Agent --web-mode internal
-tamk create -n RegTestWebExtern -t webapp -v 1.0.0 -a Agent --web-mode external --url https://example.com
+# Create and build ALL 3 project types using flags (non-interactive).
+# One scratch dir for the whole script: a fresh $(mktemp -d) per line
+# would create each project in a different directory and the builds
+# below would not find them.
+SCRATCH="$(mktemp -d)"
+cd "$SCRATCH"
+tamk create -n RegTestUIAPK -t ui_apk -v 1.0.0 -c Agent
+tamk create -n RegTestWebLocal -t webapp -v 1.0.0 -c Agent --web-mode internal
+tamk create -n RegTestWebExtern -t webapp -v 1.0.0 -c Agent --web-mode external --url https://example.com
 
-# Build all 3
-cd "$(mktemp -d)"/RegTestUIAPK && tamk build
-cd "$(mktemp -d)"/RegTestWebLocal && tamk build
-cd "$(mktemp -d)"/RegTestWebExtern && tamk build
+# Build all 3 (password via TAMK_KEYSTORE_PASSWORD or the prompt)
+cd "$SCRATCH/RegTestUIAPK" && tamk build
+cd "$SCRATCH/RegTestWebLocal" && tamk build
+cd "$SCRATCH/RegTestWebExtern" && tamk build
 ```
 
 **ALL 3 builds MUST succeed. If any fails, the change has a regression.**
@@ -944,7 +983,7 @@ rm -rf RegTest*
 - **Dev Bridge**: Inline JS injected/removed by dev mode; `index.html.tamk_backup` preserved.
 - **Config Singleton**: `config.New()` instantiates fresh config per call — paths derive from the one state root (`$TAMK_HOME` or `$HOME/.tamk`).
 - **Async Lifecycle**: Dev server runs goroutines; proper shutdown via context cancellation + WaitGroup.
-- **fsnotify**: Optional dependency; dev mode fails gracefully if not available.
+- **fsnotify**: A real, required dependency (`go.mod`); the watcher is built on it, there is no optional/fallback path.
 - **Libraries Registry**: `internal/bundled/libraries.json` is the shipped library catalog, embedded in the binary; there is no second copy to keep in sync. `$TAMK_HOME/libs/libraries.json` is a user override, never auto-created.
 - **Self-contained binary**: Copying the executable alone to a global location (`$PREFIX/bin`, `~/.local/bin`, `%LocalAppData%\Programs\tamk`) is a complete install. Never reintroduce filesystem asset lookup outside the documented `TAMK_HOME` overrides. See `documentation/SELF_CONTAINED_BINARY.md`.
 - **Clean Architecture**: Never break the Dependency Rule — `internal/` packages must only import inward.

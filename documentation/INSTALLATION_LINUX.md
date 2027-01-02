@@ -8,9 +8,11 @@ arquivos de shell. O estado do usuário fica em `~/.tamk`. Veja
 
 ## Dependências
 
-Go 1.26+ para compilar; OpenJDK 21, Kotlin, `aapt2`, `apksigner` e
-`zip` para compilar APKs (ou deixe o `tamk setup` baixar as
-ferramentas de build para `~/.tamk/tools`).
+Go 1.26+ para compilar o tamk; OpenJDK 21 e as ferramentas de build
+para compilar APKs (ou deixe o `tamk setup` baixar as versões
+fixadas para `~/.tamk/tools`; o `android.jar` da plataforma vai
+embutido no binário). Não é preciso `zip` nem `wget`: o
+empacotamento é feito pelo próprio binário.
 
 ## Instalação
 

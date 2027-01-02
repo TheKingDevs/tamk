@@ -45,7 +45,7 @@ Novos layouts em `internal/bundled/templates/` (embutidos no binario; todo mappi
 ### 2. Use Cases
 
 - `BuildProjectUseCase`: Compilacao incremental, cache SHA-256, build paralelo
-- `SetupEnvironmentUseCase`: Download paralelo, checksum SHA-256, mirrors
+- `SetupEnvironmentUseCase`: ferramentas fixadas baixadas das fontes oficiais com checksum SHA-256 (sem mirrors); o `android.jar` da plataforma vai embutido no binário
 
 ### 3. Utilitarios
 
@@ -58,7 +58,7 @@ Novos layouts em `internal/bundled/templates/` (embutidos no binario; todo mappi
 go test ./...
 ```
 
-- Unitarios para Template Repository (`ApplyPlaceholders`)
+- Unitarios para Template Repository (`ApplyPlaceholdersFor`)
 - Integracao para Build Pipeline
 - Benchmarks de performance
 
@@ -86,7 +86,7 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 ## Pull Request
 
 1. Fork e clone
-2. Branch descritiva (`feature/`, `fix/`, `docs/`)
+2. Branch semântica **sem sufixo**: `fix`, `feat`, `styles`, `docs`, `refactor` (nunca `feature/alguma-coisa`); commits no mesmo tipo da branch
 3. Commits atomicos com mensagens claras
 4. Rebase com `upstream/main`
 5. Push e PR detalhando mudancas

@@ -13,11 +13,11 @@ T.A.M.K (Toolkit for Android Management and Compilation) v1.0.0 — framework pa
 - **Console Kotlin CLI** — boilerplate com Calculator e StringUtils
 - Validação: nome, autor, versão (SEMVER), package name Android
 - Geração de keystore RSA 2048 por projeto (`secret/project.keystore`)
-- 18 templates `.tmpl` organizados em `xml/`, `kotlin/`, `css/`, `js/`
+- 94 templates `.tmpl` (+ 60 PNGs de ícone) embutidos no binário (`internal/bundled/templates/`)
 - Projetos console não incluem campos web (web_url, web_mode)
 
 ### 2. Build de APKs
-- Pipeline completo via ToolManager: AAPT2 → kotlinc → D8 → zipalign → apksigner
+- Pipeline completo via ToolManager: AAPT2 → kotlinc/javac → R8 (D8 só com `--debug`) → zipalign → apksigner (senha via ambiente, empacotamento com `archive/zip`)
 - Build incremental (assets only) para modo dev
 - Cache SHA-256 (pular se nada mudou)
 - Validação de keystore **antes** do build (keytool -list)
@@ -33,15 +33,15 @@ T.A.M.K (Toolkit for Android Management and Compilation) v1.0.0 — framework pa
 - File watcher (fsnotify) em `src/main/assets/`
 - Bridge JS inline injetada no index.html
 - **WebSocket server em `:8765`** para push de atualizações em tempo real
-- **Mensagens HMR**: `reload`, `css-update`, `js-update` via WebSocket
+- **Mensagens HMR**: `reload` e `css-update` via WebSocket (não há API JS `TAMK_HMR.*`)
 - Assets build rápido via `AssetsOnlyBuild()`
-- ADB push para HTML/CSS/JS + broadcast `ACTION_REFRESH`
-- Extensões: `.html`, `.css`, `.js`, `.json`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.webp`, `.xml`, `.kt`
-- **Fallback**: Sem clientes HMR conectados → rebuild completo dos assets
+- Sem ADB push, sem broadcast e sem instalação automática: o APK de dev fica na pasta do projeto (`tamk install` instala)
+- Extensões: `.html`, `.css`, `.js`, `.json`, `.png`, `.jpg`, `.jpeg`, `.svg`, `.webp`, `.xml`, `.kt`, `.java`, `.config`
+- **Fallback**: Sem página conectada, mudança que não é `.css`/`.js` reempacota o APK de dev; sem APK base o preview funciona mesmo assim
 
 ### 5. Setup de Ambiente (`tamk setup`)
 - Extração de ferramentas embutidas para `~/.tamk/tools/{os}/`
-- Extração do android.jar embutido (platform-30) para a cópia única em `~/.tamk/tools/{os}/android.jar`; nenhum download da plataforma
+- Extração do android.jar embutido para a cópia única em `~/.tamk/tools/{os}/android.jar`; nenhum download da plataforma (SDK alvo 36, mínimo 24)
 - Geração de debug keystore
 - Version marker (`.version`) para re-extração apenas na atualização do TAMK
 
@@ -50,14 +50,12 @@ T.A.M.K (Toolkit for Android Management and Compilation) v1.0.0 — framework pa
 - side-load por ADB
 
 ### 7. Sistema de Atualização (`tamk update`)
-- GitHub API release checker (cache 6h)
-- Prioridades: CRITICAL/PATCH (auto-install), MAJOR/MINOR (prompt), OPTIONAL (notify)
-- **Auto-install via `git pull --rebase --autostash`** (se `.git` em TAMK_HOME)
-- **Auto-install via `go install @latest`** (fallback)
-- Detecção automática do método de atualização
+- GitHub API release checker (cache 6h), só no `tamk update` manual — sem checagem na inicialização
+- Prioridades: só CRITICAL instala sem perguntar; PATCH/MAJOR/MINOR/OPTIONAL perguntam
+- O update substitui o executável instalado no lugar, com o asset exato da plataforma conferido contra o `SHA256SUMS.txt` quando publicado; não há `git pull` nem `go install` no caminho
 
 ### 8. Shell Interativo (`tamk shell`)
-- Comandos: `create`, `build`, `dev`, `setup`, `install`, `update`, `run`, `version`
+- Comandos: os mesmos da CLI (create, build, dev, install, logs, device, libs, templates, doctor, lock, lint, test, analyze, preview, scan, launch, export, import, ci, ota, template, setup, update, run, version) mais `cd`/`pwd`/`history`/`help`
 - **`run <arquivo>` agora executa Kotlin/Java via RunUseCase** (não mais stub)
 
 ---
@@ -76,14 +74,12 @@ Sistema de gerenciamento de ferramentas com suporte multiplataforma:
 4. Re-extração: apenas quando versão do TAMK muda
 
 ### Ferramentas Embutidas (Windows)
-| Arquivo | Tamanho | Fonte |
-|:--|:--|:--|
-| aapt2.exe | 4.4MB | Android SDK Build-Tools r34 |
-| apksigner.jar | 1MB | Android SDK Build-Tools r34 |
-| zipalign.exe | 799KB | Android SDK Build-Tools r34 |
-| d8.jar | 15MB | Android SDK Build-Tools r34 |
-| kotlinc.zip | 82MB | Kotlin Compiler 2.0.21 |
-| android.jar | 21MB | Android SDK platform-30 |
+
+Só três payloads vão embutidos para Windows (`internal/tools/embedded.go`):
+`apksigner.jar`, `d8.jar` e `kotlinc.zip` (juntos ~103 MB no
+repositório). `aapt2`/`zipalign` não vão embutidos. O `android.jar`
+(~21 MB) vai embutido em todas as plataformas
+(`internal/tools/sdk_embed.go`).
 
 ---
 
@@ -122,13 +118,12 @@ Sistema de gerenciamento de ferramentas com suporte multiplataforma:
 | `security.yml` | push/PR + diário | govulncheck + staticcheck + golangci-lint |
 | `maintenance.yml` | semanal | Auto dependency updates |
 | `test-windows.yml` | push/PR (tools) | Cross-compile + teste Windows runner |
-| `tests-tt.yml` | push/PR + semanal | T2T doc-code audit |
 
 ---
 
 ## Requisitos Não-Funcionais
 
-- **Performance**: Build completo < 2min, incremental < 10s
+- **Performance**: sem números prometidos sem medição no aparelho (o antigo PRD/performance.md, com métricas não medidas, foi removido)
 - **Segurança**: Validação keystore antes do build, caminhos sanitizados, `exec.Command` (sem shell=True)
 - **Portabilidade**: Termux, Linux (5 distros), macOS, Windows
 - **Observabilidade**: Logs estruturados (slog) com níveis DEBUG → ERROR + ANSI colors
@@ -139,7 +134,7 @@ Sistema de gerenciamento de ferramentas com suporte multiplataforma:
 ## Stack
 
 - **Linguagem**: Go 1.26+
-- **Android**: Kotlin, OpenJDK 21, Android SDK (platform-30)
+- **Android**: Kotlin/Java, OpenJDK 21, android.jar embutido (minSdk 24, targetSdk 36)
 - **Ferramentas**: AAPT2, D8, zipalign, apksigner (via ToolManager)
 - **CLI**: Cobra
 - **Logger**: slog + ANSI colors
@@ -156,7 +151,7 @@ Sistema de gerenciamento de ferramentas com suporte multiplataforma:
 - Domain entities + value objects + repository interfaces
 - Use cases: CreateProject, BuildProject, DevMode, Setup, Install, Update, Run
 - CLI com Cobra + wizard interativo + REPL
-- 18 templates `.tmpl` organizados por tipo
+- Templates `.tmpl` embutidos, organizados por tipo
 - Build pipeline completo via ToolManager
 
 ### ✅ Fase 2 — Dev Mode
@@ -164,23 +159,22 @@ Sistema de gerenciamento de ferramentas com suporte multiplataforma:
 - Assets incremental build
 - HMR bridge inline JS
 - **WebSocket server (:8765) para push de atualizações**
-- ADB push + broadcast
+- Preview loopback + reempacotamento do APK de dev (sem ADB push/broadcast)
 
 ### ✅ Fase 3 — Plataforma & CI/CD
 - ToolManager "Setup Once, Run Forever"
 - Windows embedded tools (go:embed)
-- 8 GitHub Actions workflows
+- 7 GitHub Actions workflows
 - Platform-specific installers
-- T2T doc-code audit
 - Security scanning (govulncheck, staticcheck, golangci-lint)
 
 ### 🔄 Fase 4 — Qualidade (Em andamento)
-- Cobertura de testes ≥ 70% (atual: 13.8% usecase, 100% errors, 85.7% entity, 97.1% valueobject)
+- Cobertura de testes (92 arquivos de teste, 528 funções `Test`; percentuais antigos removidos por não serem medidos aqui)
 - Benchmarks + regression guard
 - Docker multi-stage build
-- Documentação completa (23 docs + AGENTS.md)
+- Documentação completa (30 docs + VERSIONING.txt + AGENTS.md)
 - **HMR WebSocket server com gorilla/websocket**
-- **Update auto-install (git/go)**
+- **Update manual com prompt (só CRITICAL sem perguntar)**
 - **Shell run command funcional**
 
 ---
@@ -198,3 +192,7 @@ Sistema de gerenciamento de ferramentas com suporte multiplataforma:
 | `tamk install [porta]` | Serve APK via HTTP + QR | ✅ |
 | `tamk update` | Verifica atualizações | ✅ |
 | `tamk shell` | REPL interativo | ✅ |
+| `tamk templates` / `tamk libs` / `tamk completion` | Templates nomeados, catálogo de bibliotecas, autocompletar | ✅ |
+| `tamk device` / `tamk logs` / `tamk launch` | Aparelhos, logs do app, build+install+open+logs | ✅ |
+| `tamk doctor` / `lock` / `lint` / `test` / `analyze` / `preview` / `scan` | Diagnóstico, lockfile, qualidade, preview PNG, auditoria | ✅ |
+| `tamk export` / `import` / `ci generate` / `ota` / `template` / `mcp` | Gradle, CI, OTA assinado, templates da comunidade, MCP | ✅ |

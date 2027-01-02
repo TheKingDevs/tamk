@@ -37,7 +37,7 @@ graph TD
     B -->|create| C[CreateProjectUseCase]
     B -->|build| D[BuildProjectUseCase]
     B -->|dev| E[DevModeUseCase]
-    B -->|run| F[Run (stub)]
+    B -->|run| F[RunUseCase]
     B -->|setup| G[SetupEnvironmentUseCase]
     B -->|install| H[InstallUseCase]
     B -->|update| I[UpdateUseCase]
@@ -55,7 +55,7 @@ graph TD
     N --> P[GitHub API]
     
     E --> S[File Watcher]
-    E --> T[ADB Bridge]
+    E --> T[Loopback preview + websocket]
 ```
 
 ---
@@ -117,7 +117,7 @@ sequenceDiagram
         KT-->>BR: .class files
         BR->>D8: r8 --release --pg-conf rules --android-resources linked-proto shrunk-proto *.class
         D8-->>BR: classes.dex
-        BR->>BR: zip -j app.apk classes.dex
+        BR->>BR: archive/zip writes classes.dex into app.apk (no external zip)
         BR->>ZIP: zipalign -f -P 16 4 app.apk app-unsigned.apk (native libraries; -p 4 without)
         BR->>AS: apksigner sign --out {name}-{version}-release.apk
         AS-->>BR: {name}-{version}-release.apk
@@ -130,38 +130,38 @@ sequenceDiagram
 
 ## 🔄 HMR (Dev Mode) Flow
 
+The truth is in [HMR_SYSTEM.md](HMR_SYSTEM.md); in short:
+
 ```mermaid
 sequenceDiagram
     participant Dev as Developer
     participant DUC as DevModeUseCase
     participant FW as FileWatcher
     participant BUC as BuildProjectUseCase
-    participant ADB as ADB Bridge
-    participant App as WebView
-    
+    participant Page as Connected page
+
     Dev->>DUC: tamk dev
-    DUC->>DUC: Validate project
-    DUC->>DUC: Inject dev bridge
+    DUC->>DUC: Validate WebApp, serve preview on 127.0.0.1:8765 (or a free port)
+    DUC->>DUC: Inject dev bridge (unless --no-ws)
     DUC->>FW: Start(assets/)
-    DUC->>BUC: AssetsOnlyBuild() (initial)
-    
+
     loop File Changes
         FW->>DUC: onChange(path)
-        
-        alt CSS/JS/JSON
-            Note over DUC: Hot-swap ready (logs only)
-        else HTML/Images
-            DUC->>BUC: AssetsOnlyBuild()
-            BUC->>ADB: adb install -r {name}-{version}-dev.apk
-            ADB->>App: Install APK
-            App->>App: Reload
+        alt Page connected
+            DUC->>Page: css-update (.css, no reload) or reload (everything else)
+        else No page connected, non-.css/.js change
+            DUC->>BUC: AssetsOnlyBuild() repackages the dev APK in the project folder
         end
     end
-    
+
     Dev->>DUC: Ctrl+C
     DUC->>FW: Stop()
-    DUC->>DUC: Remove bridge, restore index.html
+    DUC->>DUC: Remove bridge, restore index.html (session edits kept)
 ```
+
+There is no ADB push, no refresh broadcast and no auto-install in
+dev mode; the dev APK is installed with `tamk install`. No base APK
+is required to start the preview.
 
 ---
 
@@ -171,7 +171,7 @@ sequenceDiagram
 
 | Package | Types | Purpose |
 | :--- | :--- | :--- |
-| `entity/` | `Project`, `ProjectType`, `WebContentMode`, `BuildResult`, `BuildPhase`, `BuildCache`, `Template`, `TemplateMapping`, `Keystore`, `UpdateInfo`, `UpdateLevel` | Core domain types, zero external dependencies |
+| `entity/` | `Project`, `ProjectType`, `WebContentMode`, `UIFramework`, `Language`, `BuildResult`, `BuildPhase`, `BuildTarget`, `BuildCache`, `BuildProfile`, `Template`, `TemplateMapping`, `NamedTemplate`, `UpdateInfo`, `UpdateLevel` | Core domain types, zero external dependencies |
 | `valueobject/` | `ProjectName`, `Version`, `PackageName` | Immutable value objects with built-in validation |
 | `repository/` | `ProjectRepository`, `BuildRepository`, `TemplateRepository`, `UpdateRepository` | Interface contracts (ports) |
 
@@ -211,15 +211,19 @@ sequenceDiagram
 ### `Config` (`internal/config/config.go`)
 
 ```go
-const Version = "1.0.0"
+var Version = "1.0.0" // injected at build time via -ldflags -X
 
 type Config struct {
-    Version  string
-    Env      Environment  // "termux" | "smartide" | "unknown"
-    TAMKHome string       // State root ($TAMK_HOME or $HOME/.tamk)
-    DevDir   string       // development/
-    SDKPath  string       // tools/{os}/android.jar (one managed copy)
-    Keystore string       // development/secret/debug.keystore
+    Version        string
+    Env            Environment // "termux" | "debian" | "ubuntu" | "arch" | "fedora" | "unknown"
+    TAMKHome       string      // State root ($TAMK_HOME or $HOME/.tamk)
+    DevDir         string      // development/ (debug keystore only)
+    DevDirExplicit bool
+    ToolsDir       string      // tools/{os}/
+    SDKPath        string      // tools/{os}/android.jar (one managed copy, embedded)
+    SDKPathExplicit bool
+    Keystore       string      // development/secret/debug.keystore
+    ProjectDir     string
 }
 ```
 
@@ -248,9 +252,12 @@ Nothing is read from the working directory or an install tree. See
 | `zipalign` | APK alignment | ✅ (for build) |
 | `d8` | DEX compiler | ✅ (for build) |
 | `keytool` | Keystore generation | ✅ |
-| `zip` | APK packaging | ✅ |
-| `toilet` | ASCII art banners | Optional |
-| `adb` | Device bridge | Optional (for auto-install) |
+| `adb` | Device install/logs (`tamk install --adb`, `tamk logs`) | Optional |
+
+No external `zip` (APK packaging is Go `archive/zip`), no `wget`,
+no banner tool: the logo art is embedded text. `fsnotify` and
+`gorilla/websocket` are required Go module dependencies, not
+optional system tools.
 
 ---
 
@@ -259,7 +266,7 @@ Nothing is read from the working directory or an install tree. See
 ### Implemented Measures
 
 1. **Path sanitization** — `SanitizePath()` removes `[;&|\`$]` and blocks path traversal
-2. **Password handling** — Zeroed after use (`clear` byte slice), redacted in logs
+2. **Password handling** — Never in argv (apksigner reads `--ks-pass env:TAMK_KS_PASS`), redacted in logs
 3. **Subprocess safety** — `exec.Command()` list-based (no shell interpolation)
 4. **File permissions** — Keystore at `0o600`
 5. **SDK validation** — SHA-256 hash verification
@@ -270,12 +277,12 @@ Nothing is read from the working directory or an install tree. See
 
 ## 📈 Metrics
 
-- **Go source files**: 33 modules
-- **Test files**: 11 (`*_test.go`)
-- **Templates**: 19 `.tmpl` files
-- **Documentation**: 21 `.md` files + VERSIONING.txt
-- **Lines of code**: ~3,500 Go, ~300 Kotlin (templates)
-- **Go version**: 1.26.12
+- **Go source files**: 113 non-test + 92 test files (`cmd/`, `internal/`, `pkg/`, `assets/`)
+- **Test functions**: 528 `func Test...`
+- **Templates**: 94 `.tmpl` files + 60 launcher icon PNGs (embedded)
+- **Documentation**: 30 `.md` files + VERSIONING.txt
+- **Lines of code**: ~42,800 Go (non-test), ~19,300 Go tests
+- **Go version**: 1.26.12 (`go.mod`)
 
 ---
 

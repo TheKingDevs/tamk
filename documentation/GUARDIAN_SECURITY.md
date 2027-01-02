@@ -21,16 +21,28 @@
 
 ## Overview
 
-The T.A.M.K Guardian Security System provides **multi-layered APK protection** without requiring NDK/native code compilation. It uses pure Kotlin security checks combined with the build hardening to create a comprehensive defense-in-depth strategy.
+`tamk build --guardian` injects the Guardian Kotlin sources into
+the project sources for that build and compiles them in. Guardian
+is a **library the app must initialize itself** — tamk does not
+insert the initialization calls, and nothing runs automatically.
+Plainly: **a `--guardian` build whose app never calls
+`GuardianBridge.initialize(context)` / `RASPSecurityModule.start(...)`
+has no runtime protection at all** — no automatic anti-debug,
+anti-root, anti-Frida, anti-emulator or RASP. There are no
+security levels (no none/basic/standard/maximum) and no per-check
+toggles: the injected module always carries the full check set,
+and every check runs only when your code calls it.
 
-### Key Features
+### What the injected library offers (when your app calls it)
 
 - **Anti-Debug**: Detects debugger attachment via multiple methods
 - **Anti-Root**: Identifies rooted devices and root management apps
 - **Anti-Frida**: Detects Frida hooking framework and similar tools
 - **Anti-Emulator**: Identifies virtual/emulated environments
-- **Asset Encryption**: WebApp local assets in distribution builds (staged copy, runtime decryption); not applied to ui_apk/console assets
-- **RASP**: Runtime Application Self-Protection with periodic checks
+- **RASP**: Runtime Application Self-Protection with periodic checks, after your app starts it
+
+Asset encryption is **not** a Guardian capability (see
+[Asset Encryption](#asset-encryption) below).
 
 ### Architecture Decision
 
@@ -38,8 +50,8 @@ T.A.M.K uses **direct kotlinc compilation** (no Gradle), which means:
 - ✅ R8 full-mode obfuscation, shrinking and runtime signature check on every distribution build (see SECURITY_HARDENING.md)
 - ❌ NDK/native code compilation not supported
 - ✅ Pure Kotlin security checks (reversible but layered)
-- ✅ WebApp asset encryption in distribution builds
-- ✅ Template-based injection (automatic at build time)
+- ✅ WebApp asset encryption in distribution builds (not a Guardian feature; happens with or without `--guardian`)
+- ✅ Template-based injection at build time (sources only — your app initializes them)
 
 ---
 
@@ -58,14 +70,17 @@ T.A.M.K uses **direct kotlinc compilation** (no Gradle), which means:
 │                    ┌─────────────┴─────────────┐            │
 │                    │                           │            │
 │                    ▼                           ▼            │
-│  ┌─────────────────────────┐  ┌─────────────────────────┐  │
-│  │  Asset Encryption       │  │  Template Injection     │  │
-│  │  (AES-256-GCM)          │  │  (Kotlin classes)       │  │
-│  │                         │  │                         │  │
-│  │  - Encrypts assets/     │  │  - GuardianBridge.kt    │  │
-│  │  - Magic header         │  │  - RASPSecurityModule.kt│  │
-│  │  - Key from password    │  │  - Package injection    │  │
-│  └─────────────────────────┘  └─────────────────────────┘  │
+│                    ┌─────────────────────────┐               │
+│                    │  Template Injection     │               │
+│                    │  (Kotlin sources)       │               │
+│                    │                         │               │
+│                    │  - GuardianBridge.kt    │               │
+│                    │  - RASPSecurityModule.kt│               │
+│                    │  - CertificatePinner.kt │               │
+│                    │  - IntegrityVerifier.kt │               │
+│                    │  - StringObfuscator.kt  │               │
+│                    │  (app must initialize)  │               │
+│                    └─────────────────────────┘               │
 │                                                             │
 │  ┌─────────────────────────────────────────────────────┐   │
 │  │  Runtime Protection (Kotlin)                        │   │
@@ -166,10 +181,15 @@ T.A.M.K uses **direct kotlinc compilation** (no Gradle), which means:
 
 ## Usage
 
-### Build with Guardian Protection
+### Build with Guardian sources injected
+
+Building with `--guardian` only injects and compiles the sources.
+Your app must initialize them (see
+[RASPSecurityModule.kt](#raspsecuritymodulekt) usage below);
+without that wiring there is no protection to verify.
 
 ```bash
-# Basic build with security
+# Build with the Guardian sources injected (app must initialize them)
 tamk build --guardian
 
 # Verbose output to see security steps
@@ -179,8 +199,7 @@ tamk build --guardian -V
 ### Build Output
 
 ```
-[STEP] Applying Guardian security protection...
-[INFO] Encrypted assets count=3
+[STEP] Applying extra protection...
 [STEP] Compiling resources (AAPT2)...
 [STEP] Linking resources (AAPT2)...
 [DEBUG] Security templates injected dir=...
@@ -200,9 +219,6 @@ jadx -d decompiled app.apk
 
 # Check for security classes
 find decompiled -name "*.java" | grep -E "(Guardian|RASP)"
-
-# Check for encrypted assets
-ls decompiled/resources/assets/*.enc
 
 # Check for API key exposure
 grep -r "api_key\|secret\|password" decompiled/
@@ -374,18 +390,19 @@ fun onSecurityThreat(threat: SecurityThreat) {
 ### 1. Always Use --guardian for Production
 
 ```bash
-# Development (fast, no security)
+# Development
 tamk build
 
-# Production (secure)
+# Production: inject Guardian AND initialize it in the app
 tamk build --guardian
 ```
 
 ### 2. Protect Sensitive Data
 
 - Never hardcode API keys in source code
-- Store secrets in encrypted assets
-- Use the encryption system for sensitive configs
+- Guardian does not encrypt ui_apk/console assets (see Asset
+  Encryption above): do not put secrets in assets expecting
+  encryption — keep secrets server-side or in the Android Keystore
 
 ### 3. Implement Proper Response
 
@@ -433,9 +450,11 @@ tamk build --guardian
 - ✅ Detect rooted devices
 - ✅ Detect Frida and similar frameworks
 - ✅ Detect emulators
-- ✅ Encrypt sensitive assets
 - ✅ Verify app integrity
-- ✅ Provide runtime protection
+- ✅ Provide runtime checks — only in an app that initializes it
+
+Guardian does **not** encrypt ui_apk/console assets, and provides
+no protection at all in an app that never initializes it.
 
 ### What Guardian CANNOT Do
 
@@ -485,9 +504,9 @@ internal/usecase/project_build.go   # Guardian build integration
 
 - Initial Guardian security system implementation
 - Kotlin-based security checks (no NDK required)
-- AES-256-GCM asset encryption
+- AES-256-GCM asset encryption was claimed here; it never shipped for ui_apk/console (see Asset Encryption)
 - `--guardian` CLI flag
-- Security levels: none, basic, standard, maximum
+- (Historical note: early docs described none/basic/standard/maximum levels; they never existed in code and were removed from this page.)
 - RASP module with periodic checks
 - Anti-debug, anti-root, anti-frida, anti-emulator detection
 - Timing anomaly detection
