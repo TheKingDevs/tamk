@@ -755,7 +755,6 @@ func (uc *BuildProjectUseCase) FullBuild(ctx context.Context, input BuildInput) 
 // applyGuardian turns on the Guardian security configuration for
 // one build. It never writes to the project tree.
 func applyGuardian(project *entity.Project, projectPath string) {
-	project.Security = entity.SecurityConfigForLevel(entity.SecurityLevelStandard)
 	logger.Step("Applying extra protection...")
 
 	// Guardian does not encrypt project assets. The previous

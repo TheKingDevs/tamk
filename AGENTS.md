@@ -179,7 +179,6 @@ tamk/
 │   │   │   ├── build.go             # BuildResult, build state
 │   │   │   ├── template.go          # Template definition
 │   │   │   ├── keystore.go          # Keystore metadata
-│   │   │   ├── security.go          # SecurityConfig, SecurityLevel, GuardianConfig
 │   │   │   └── update.go            # VersionInfo, UpdateLevel
 │   │   ├── valueobject/             # Value objects with validation
 │   │   │   ├── project_name.go      # Sanitized project name
@@ -538,7 +537,7 @@ delivery/cli/  (wires dependencies, handles CLI input)
 
 | Package | Types | Purpose |
 | :--- | :--- | :--- |
-| `entity/` | `Project`, `ProjectType`, `WebContentMode`, `BuildResult`, `BuildPhase`, `BuildCache`, `Template`, `TemplateMapping`, `Keystore`, `UpdateInfo`, `UpdateLevel`, `SecurityConfig`, `SecurityLevel`, `GuardianConfig` | Core domain types with no external dependencies |
+| `entity/` | `Project`, `ProjectType`, `WebContentMode`, `BuildResult`, `BuildPhase`, `BuildCache`, `Template`, `TemplateMapping`, `Keystore`, `UpdateInfo`, `UpdateLevel` | Core domain types with no external dependencies |
 | `valueobject/` | `ProjectName`, `Version`, `PackageName`, validation errors | Immutable value objects with built-in validation |
 | `repository/` | `ProjectRepository`, `BuildRepository`, `TemplateRepository`, `UpdateRepository` | Interface contracts (Go interfaces) |
 
@@ -811,7 +810,6 @@ find decompiled -name "*.java" | grep -E "(Guardian|RASP)"
 | :--- | :--- |
 | `internal/bundled/templates/security/kotlin/GuardianBridge.kt.tmpl` | Main security class |
 | `internal/bundled/templates/security/kotlin/RASPSecurityModule.kt.tmpl` | Runtime protection |
-| `internal/domain/entity/security.go` | SecurityConfig entity |
 | `documentation/GUARDIAN_SECURITY.md` | Full documentation |
 
 ### Usage in Code

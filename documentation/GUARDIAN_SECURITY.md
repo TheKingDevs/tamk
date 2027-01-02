@@ -212,36 +212,14 @@ grep -r "api_key\|secret\|password" decompiled/
 
 ## Configuration
 
-### Security Levels
-
-| Level | Features Enabled | Use Case |
-|-------|------------------|----------|
-| `none` | No security | Development |
-| `basic` | Anti-debug only | Testing |
-| `standard` | + Anti-root, Anti-Frida, Integrity | Internal apps |
-| `maximum` | + Anti-emulator, RASP | Production |
-
-### tamk.config Security Section
-
-```json
-{
-  "type": "webapp",
-  "name": "MyApp",
-  "version": "1.0.0",
-  "security": {
-    "enabled": true,
-    "level": "maximum",
-    "guardian": {
-      "anti_debug": true,
-      "anti_root": true,
-      "anti_frida": true,
-      "anti_emulator": true,
-      "integrity": true,
-      "rasp": true
-    }
-  }
-}
-```
+Guardian is switched on per build, not in `tamk.config`: pass
+`--guardian` to `tamk build`, or set `"guardian": true` in a build
+profile. There is no `security` section in `tamk.config` — an older
+config that still carries one loads unchanged and the next save
+drops it, because no consumer ever read it. The injected module
+always carries the full check set (anti-debug, anti-root,
+anti-frida, anti-emulator, integrity and RASP); there are no
+per-check toggles or levels to configure.
 
 ---
 
@@ -496,13 +474,7 @@ internal/bundled/templates/security/
     ├── IntegrityVerifier.kt.tmpl
     └── StringObfuscator.kt.tmpl
 
-internal/
-├── domain/entity/
-│   └── security.go                 # SecurityConfig entity
-├── usecase/
-│   ├── project_build.go           # Guardian build integration
-└── repository/filesystem/
-    └── project_repository.go       # Security config persistence
+internal/usecase/project_build.go   # Guardian build integration
 ```
 
 ---

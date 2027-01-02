@@ -47,7 +47,6 @@ type projectConfig struct {
 	Capabilities   []entity.WebCapability         `json:"capabilities,omitempty"`
 	OTA            *entity.OTAConfig              `json:"ota,omitempty"`
 	TemplateOrigin *entity.TemplateOrigin         `json:"template_origin,omitempty"`
-	Security       *entity.SecurityConfig         `json:"security,omitempty"`
 	// LegacyIconSourceURL is read-only compatibility, like
 	// LegacyAuthor: configs written before the icon origin moved
 	// to local state carry "icon_source_url" duplicating web_url.
@@ -80,11 +79,6 @@ func (r *ProjectRepository) Save(ctx context.Context, project *entity.Project, p
 		Capabilities:   project.Capabilities,
 		OTA:            project.OTA,
 		TemplateOrigin: project.TemplateOrigin,
-	}
-
-	// Only include security config if enabled
-	if project.Security.Enabled {
-		cfg.Security = &project.Security
 	}
 
 	tamkConfigPath := filepath.Join(path, "tamk.config")
@@ -171,11 +165,6 @@ func (r *ProjectRepository) Load(ctx context.Context, path string) (*entity.Proj
 	// Drop fields from another engine (older configs leaked web_url
 	// into ui_apk/console projects) instead of failing the build.
 	project.NormalizeTypeFields()
-
-	// Load security config if present
-	if cfg.Security != nil {
-		project.Security = *cfg.Security
-	}
 
 	return project, nil
 }
