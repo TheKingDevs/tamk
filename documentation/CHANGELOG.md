@@ -24,6 +24,22 @@ All notable changes. Format based on [Keep a Changelog](https://keepachangelog.c
   directory. The official Go line gets the environment and
   scratch home now and the confinement when it moves to
   Go 1.28.
+- **The update probe and `tamk test` are confined the same
+  way.** The downloaded update binary probed before install
+  runs on Linux under Landlock with read/execute on itself and
+  the system and write only inside a scratch directory; the
+  compilers and JVM behind `tamk test` read the project and
+  classpath and write only inside the test scratch, and the
+  test result carries a `confinement` note. Classic TCP is
+  refused; MPTCP is not covered by Landlock and no network
+  barrier is claimed. A confinement failure is fail-open and
+  named in the log or result, never silent and never a reason
+  to break a legitimate update or test run. Every platform
+  also gets the allowlisted environment and scratch home, so
+  neither child inherits caller tokens or the keystore
+  password. The official Go line ships the environment and
+  scratch home now and names both children unconfined on Linux
+  until the Go 1.28 move.
 
 ### Fixed
 

@@ -1,0 +1,12 @@
+//go:build !linux
+package usecase
+
+import childLandlockOtherExec from "os/exec"
+
+// Landlock is a Linux kernel feature; on every other platform
+// (Android/Termux, Windows, macOS) children run with the
+// allowlisted environment and scratch home only, and the report
+// makes no confinement claim.
+func applyChildConfinement(cmd: *childLandlockOtherExec.Cmd, spec: ChildSpec): (string, func()) {
+  return "", func() {}
+}

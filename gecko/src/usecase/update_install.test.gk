@@ -7,6 +7,7 @@ import updateInstallTestContext from "context"
 import updateInstallTestSha256 from "crypto/sha256"
 import updateInstallTestHex from "encoding/hex"
 import updateInstallTestOs from "os"
+import updateInstallTestExec from "os/exec"
 import updateInstallTestFilepath from "path/filepath"
 import updateInstallTestRuntime from "runtime"
 import updateInstallTestStrings from "strings"
@@ -203,5 +204,46 @@ func TestUpdateCheckChannelMatrix() {
     if (err != null || (info != null) != wants[i]) {
       t.Errorf("Check %s -> %s = %v, %v; want offered=%v", currents[i], latests[i], info, err, wants[i])
     }
+  }
+}
+
+// The staged-binary probe runs confined on Linux and with the
+// allowlisted environment everywhere: a caller secret must not
+// reach the downloaded binary, a neighbour write is refused
+// where Landlock applies, and a legitimate version report
+// still passes.
+func TestVerifyStagedVersionProbe() {
+  var t = newTestT()
+  defer t.finish()
+  if (updateInstallTestRuntime.GOOS == "windows") {
+    return
+  }
+  t.Setenv("TAMK_KEYSTORE_PASSWORD", "must-not-leak")
+  var dir = t.TempDir()
+  var staging = updateInstallTestFilepath.Join(dir, ".tamk-update-new")
+  var neighbour = updateInstallTestFilepath.Join(dir, "evil.txt")
+  var script = "#!/bin/sh\necho \"v1.2.3 secret=[$TAMK_KEYSTORE_PASSWORD]\"\necho x > " + neighbour + " || echo neighbour-write-denied\n"
+  var err = updateInstallTestOs.WriteFile(staging, []byte(script), 0o700)
+  if (err != null) {
+    t.Fatal(err)
+  }
+  err = verifyStagedVersion(updateInstallTestContext.Background(), staging, "1.2.3")
+  if (err != null) {
+    t.Fatalf("legitimate probe refused: %v", err)
+  }
+  if (updateInstallTestRuntime.GOOS == "linux" && fileExists(neighbour)) {
+    // Tolerated only where Landlock itself is unavailable and
+    // the probe note named the unconfined run.
+    var probeArgv = []string{"/usr/bin/cat", staging}
+    var probeCmd = updateInstallTestExec.Command(probeArgv[0], probeArgv[1:]...)
+    var confinement = prepareChild(probeCmd, ChildSpec{argv: probeArgv, readPaths: []string{staging}, scratch: dir, subject: "the downloaded binary", scope: "a scratch directory"})
+    confinement.release()
+    if (!updateInstallTestStrings.Contains(confinement.note, "unconfined")) {
+      t.Fatal("confined probe wrote next to the staged binary")
+    }
+  }
+  err = verifyStagedVersion(updateInstallTestContext.Background(), staging, "9.9.9")
+  if (err == null) {
+    t.Fatal("wrong-version probe accepted")
   }
 }

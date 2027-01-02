@@ -1015,7 +1015,7 @@ func (s: *PackageScan) scanObfuscation(dexStrings: []string) {
 func scanToolVersion(ctx: scanContext.Context, argv: []string, scratch: string): string {
   var runCtx, cancel = scanContext.WithTimeout(ctx, 30*scanTime.Second)
   defer cancel()
-  argv = scanToolArgv(argv, scratch)
+  argv = jvmScratchArgv(argv, scratch)
   var cmd = scanExec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved analysis tool
   var confinement = prepareScanTool(cmd, argv, "", scratch)
   defer confinement.release()
@@ -1070,7 +1070,7 @@ func (s: *PackageScan) deep(ctx: scanContext.Context, cfg: *scanConfig.Config, p
 
 func (s: *PackageScan) runJadx(ctx: scanContext.Context, jadx: scanTools.ScanToolResolution, apkPath: string, outDir: string, timeout: scanTime.Duration) {
   var scratch = scanFilepath.Dir(outDir)
-  var argv = scanToolArgv(append(append([]string{}, jadx.Argv...), "--no-res", "--no-imports", "-d", outDir, apkPath), scratch)
+  var argv = jvmScratchArgv(append(append([]string{}, jadx.Argv...), "--no-res", "--no-imports", "-d", outDir, apkPath), scratch)
   var runCtx, cancel = scanContext.WithTimeout(ctx, timeout)
   defer cancel()
   var cmd = scanExec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved jadx, fixed argv
@@ -1096,7 +1096,7 @@ func (s: *PackageScan) runJadx(ctx: scanContext.Context, jadx: scanTools.ScanToo
 
 func (s: *PackageScan) runApktool(ctx: scanContext.Context, apktool: scanTools.ScanToolResolution, apkPath: string, outDir: string, timeout: scanTime.Duration) {
   var scratch = scanFilepath.Dir(outDir)
-  var argv = scanToolArgv(append(append([]string{}, apktool.Argv...), "d", "-f", "-o", outDir, apkPath), scratch)
+  var argv = jvmScratchArgv(append(append([]string{}, apktool.Argv...), "d", "-f", "-o", outDir, apkPath), scratch)
   var runCtx, cancel = scanContext.WithTimeout(ctx, timeout)
   defer cancel()
   var cmd = scanExec.CommandContext(runCtx, argv[0], argv[1:]...) // #nosec G204 -- resolved apktool, fixed argv
