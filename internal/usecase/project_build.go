@@ -795,6 +795,10 @@ func guardianWired(projectPath string) bool {
 			break
 		}
 		dir := filepath.Join(projectPath, "src", "main", root)
+		srcRoot, err := os.OpenRoot(dir)
+		if err != nil {
+			continue
+		}
 		_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
 				return nil
@@ -807,7 +811,11 @@ func guardianWired(projectPath string) bool {
 			if injected[filepath.Base(path)] {
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return nil
+			}
+			data, err := srcRoot.ReadFile(rel)
 			if err != nil {
 				return nil
 			}
@@ -818,6 +826,7 @@ func guardianWired(projectPath string) bool {
 			}
 			return nil
 		})
+		_ = srcRoot.Close()
 	}
 	return wired
 }
