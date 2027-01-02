@@ -31,7 +31,7 @@ interface AnonShapeB089ed {
 // plain jars, and the compile SDK level the libraries require.
 //
 // Sources, in priority order:
-//   - Compose projects: the pinned Compose graph (compose.go),
+//   - Compose projects: the pinned Compose graph (compose.gk),
 //     resolved and downloaded on first build, cached afterwards.
 //   - Libraries installed with 'tamk libs install': jars and AARs
 //     under TAMK_HOME/libs, for every project type. An installed AAR
@@ -229,13 +229,10 @@ func (env: *BuildEnvironment) classesJars(): []string {
   return jars
 }
 
-// mergedManifestTree returns the app manifest merged with library
-// manifests as a node tree, ready for the hardening policy in
-// hardening.go. The caller serializes it into the scratch directory.
-func (env: *BuildEnvironment) mergedManifestTree(projectPath: string): (*ManifestNode, error) {
-  return env.mergedManifestTreeFor(projectPath, "")
-}
-
+// mergedManifestTreeFor returns the app manifest merged with
+// library manifests as a node tree, ready for the hardening
+// policy in hardening.gk. The caller serializes it into the
+// scratch directory.
 func (env: *BuildEnvironment) mergedManifestTreeFor(projectPath: string, applicationPackage: string): (*ManifestNode, error) {
   var manifestPath = buildEnvFilepath.Join(projectPath, "AndroidManifest.xml")
   var appData, err = buildEnvOs.ReadFile(manifestPath)

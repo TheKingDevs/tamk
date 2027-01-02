@@ -122,7 +122,7 @@ interface AnonShape737e1a {
 //     artifact itself is fetched from the same origin.
 //
 // Version ranges and dependency constraints are intentionally not
-// supported: tamk pins its root coordinates (see compose.go) and the
+// supported: tamk pins its root coordinates (see compose.gk) and the
 // transitive graph is resolved deterministically from them. A range in
 // metadata fails loudly instead of silently picking something.
 const (

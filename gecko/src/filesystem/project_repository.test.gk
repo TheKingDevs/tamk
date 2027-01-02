@@ -141,6 +141,15 @@ func TestProjectConfigFieldsPerType() {
           expect(loaded.Language == projTestEntity.LanguageJava).toBe(true)
           expect(loaded.Template).toBe("tasker")
         })
+      it("refuses an unknown top-level field by name", () => {
+          var repo = new ProjectRepository()
+          var dir = projTempDir()
+          defer projTestOs.RemoveAll(dir)
+          writeConfig(dir, "{\"type\":\"ui_apk\",\"name\":\"MyApp\",\"version\":\"1.0.0\",\"company\":\"Dev\",\"package\":\"com.dev.myapp\",\"bogus_field\":true}")
+          var _, err = repo.Load(projTestContext.Background(), dir)
+          expect(err).not.toBeNull()
+          expect(projTestStrings.Contains(`${err}`, `unknown field "bogus_field" in tamk.config`)).toBe(true)
+        })
       it("loads dead fields and drops them on save", () => {
           var repo = new ProjectRepository()
           var dir = projTempDir()

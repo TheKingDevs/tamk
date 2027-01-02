@@ -31,10 +31,6 @@ class StubSystemManager extends ToolManager {
     return error("system tools not available on Windows; use embedded tools")
   }
 
-  IsSetup(): bool {
-    return false
-  }
-
   AAPT2(ctx: stubSystemContext.Context): (string, error) {
     return "", error("system tools not available on Windows; use embedded tools")
   }

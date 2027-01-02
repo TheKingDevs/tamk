@@ -268,7 +268,7 @@ func TestBundledEmbedded() {
             })
           expect(diskErr).toBeNull()
           expect(embeddedCount).toBe(diskCount)
-          expect(embeddedCount).toBe(159)
+          expect(embeddedCount).toBe(157)
         })
     })
 }

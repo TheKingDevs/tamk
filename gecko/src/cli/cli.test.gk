@@ -496,6 +496,15 @@ func TestNewCommandSurface() {
           var _, conflictErr = runCLI([]string{"create", "--template", "author/name@1.0.0", "--name", "MyApp", "--type", "ui_apk"})
           expect(conflictErr).not.toBeNull()
           expect(conflictErr.Error()).toContain("does not apply to a community template")
+          for (var flag of []string{"--version", "--language"}) {
+            var value = "2.0.0"
+            if (flag == "--language") {
+              value = "java"
+            }
+            var _, flagErr = runCLI([]string{"create", "--template", "author/name@1.0.0", "--name", "MyApp", flag, value})
+            expect(flagErr).not.toBeNull()
+            expect(flagErr.Error()).toContain(flag + " does not apply to a community template")
+          }
         })
       it("lists no community templates in a fresh home", () => {
           var out, err = runCLI([]string{"template", "list"})

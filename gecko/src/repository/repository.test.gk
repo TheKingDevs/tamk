@@ -96,16 +96,12 @@ class MemoryTemplateRepository extends TemplateRepository {
     return null
   }
 
-  GetMappings(ctx: testContext.Context, projectType: string, isInternal: bool): ([]testEntity.TemplateMapping, error) {
-    return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: projectType, Internal: isInternal}}, null
-  }
-
   GetMappingsForLanguage(ctx: testContext.Context, projectType: string, isInternal: bool, language: testEntity.Language): ([]testEntity.TemplateMapping, error) {
-    return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: `${language}`, Internal: isInternal}}, null
+    return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: `${language}`}}, null
   }
 
   GetNamedTemplateMappings(ctx: testContext.Context, template: string, isInternal: bool): ([]testEntity.TemplateMapping, error) {
-    return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: template, Internal: isInternal}}, null
+    return []testEntity.TemplateMapping{testEntity.TemplateMapping{Dest: "main", Template: template}}, null
   }
 }
 
@@ -187,10 +183,6 @@ func TestTemplateRepositoryContract() {
           var filled = repo.ApplyPlaceholdersFor("main", content, map[string]string{"name": "App"})
           expect(filled).toBe("template webapp/main name=App")
           expect(repo.WriteTemplate(ctx, "/tmp/app", "main", filled)).toBeNull()
-          var mappings, mapErr = repo.GetMappings(ctx, "webapp", true)
-          expect(mapErr).toBeNull()
-          expect(len(mappings)).toBe(1)
-          expect(mappings[0].Internal).toBe(true)
           var byLanguage, languageErr = repo.GetMappingsForLanguage(ctx, "ui_apk", false, testEntity.LanguageJava)
           expect(languageErr).toBeNull()
           expect(byLanguage[0].Template).toBe("java")

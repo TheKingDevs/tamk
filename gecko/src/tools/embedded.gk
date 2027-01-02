@@ -73,10 +73,6 @@ class EmbeddedToolManager extends ToolManager {
     return this.state.setup()
   }
 
-  IsSetup(): bool {
-    return this.state.isSetup()
-  }
-
   AAPT2(ctx: embeddedContext.Context): (string, error) {
     return this.state.aapt2()
   }

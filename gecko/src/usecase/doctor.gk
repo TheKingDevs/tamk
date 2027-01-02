@@ -442,6 +442,16 @@ func (uc: *DoctorUseCase) projectChecks(projectPath: string): []DoctorCheck {
         Detail: doctorStrings.Join(names, ", "),
       })
   }
+  if (project.TemplateOrigin != null) {
+    // The recorded origin is the only proof of which signed
+    // community template this project came from; surface it so
+    // it can be checked against the pinned author fingerprint
+    // instead of sitting unread in tamk.config.
+    checks = append(checks, DoctorCheck{
+        ID: "project.template-origin", Name: "template origin", Status: "info",
+        Detail: `community template ${project.TemplateOrigin.Name}@${project.TemplateOrigin.Version}, author fingerprint ${project.TemplateOrigin.Fingerprint}`,
+      })
+  }
   if (project.OTA != null) {
     checks = append(checks, DoctorCheck{
         ID: "project.ota", Name: "WebApp OTA", Status: "info",

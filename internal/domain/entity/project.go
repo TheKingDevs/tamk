@@ -16,6 +16,17 @@ const (
 	WebContentExternal WebContentMode = "external"
 )
 
+// Language is the primary source language a template implies.
+// The beta Go tree is the reference copy of the official line;
+// this is the minimum surface its template catalog uses.
+type Language string
+
+const (
+	LanguageKotlin Language = "kotlin"
+	LanguageJava   Language = "java"
+	LanguageMixed  Language = "mixed"
+)
+
 type UIFramework string
 
 const (

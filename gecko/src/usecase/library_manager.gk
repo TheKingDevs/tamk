@@ -19,14 +19,6 @@ import libraryManagerDownload from "tamk/download"
 import libraryManagerLogger from "tamk/logger"
 import libraryManagerProgress from "tamk/progress"
 
-// AnonShape1de84e is a record shape transcribed from an anonymous
-// struct type in the Go original.
-interface AnonShape1de84e {
-  key: string
-  lib: *LibraryInfo
-
-}
-
 interface LibraryInfo {
   Name: string `json:"name"`
   Group: string `json:"group"`
@@ -43,7 +35,6 @@ interface LibraryInfo {
 }
 
 interface LibraryRegistry {
-  Version: string `json:"version"`
   Libraries: map[string]*LibraryInfo `json:"libraries"`
   Categories: map[string]string `json:"categories"`
 }
@@ -102,7 +93,7 @@ func validateRegistry(reg: *LibraryRegistry): error {
 //
 //  1. a user override at $TAMK_HOME/libs/libraries.json, when that
 //     file exists;
-//  2. the catalog embedded in the binary (internal/bundled).
+//  2. the catalog embedded in the binary (the bundled package).
 //
 // The embedded catalog is never written to disk. Persisting it (the
 // old behavior) froze the catalog at first run: upgrading only the
@@ -149,7 +140,27 @@ func (m: *LibraryManager) loadRegistry(): error {
   }
 }
 
+// libraryCatalogFields is every top-level key libraries.json
+// may carry, plus the legacy catalog "version" older files
+// still load with (nothing ever read it; it is ignored).
+var libraryCatalogFields = map[string]bool{
+  "libraries": true, "categories": true, "version": true,
+}
+
 func parseRegistry(data: []byte): (*LibraryRegistry, error) {
+  var fields: map[string]libraryManagerJson.RawMessage
+  if (libraryManagerJson.Unmarshal(data, &fields) == null) {
+    var names: []string
+    for (name in fields) {
+      names = append(names, name)
+    }
+    libraryManagerSort.Strings(names)
+    for (var name of names) {
+      if (!libraryCatalogFields[name]) {
+        return null, error(`unknown field ${quote(name)} in libraries.json`)
+      }
+    }
+  }
   var registry: LibraryRegistry
   {
     var err = libraryManagerJson.Unmarshal(data, &registry)
@@ -188,9 +199,12 @@ func paintLib(code: string, text: string): string {
 interface LibraryCatalogEntry {
   Key: string `json:"key"`
   Name: string `json:"name"`
-  Category: string `json:"category"`
-  CategoryName: string `json:"categoryName"`
+  Group: string `json:"group"`
+  Artifact: string `json:"artifact"`
   Version: string `json:"version"`
+  // Category is the display name ("Networking"), the same
+  // heading the human listing prints.
+  Category: string `json:"category"`
   Description: string `json:"description"`
   // Languages names the project languages the library is meant
   // for: plain Java libraries work from Kotlin too; Kotlin and
@@ -226,8 +240,9 @@ func (m: *LibraryManager) Catalog(): ([]LibraryCatalogEntry, error) {
       catName = lib.Category
     }
     entries = append(entries, LibraryCatalogEntry{
-        Key: key, Name: lib.Name, Category: lib.Category,
-        CategoryName: catName, Version: lib.Version,
+        Key: key, Name: lib.Name, Group: lib.Group,
+        Artifact: lib.Artifact, Version: lib.Version,
+        Category: catName,
         Description: lib.Description,
         Languages: libraryLanguages(key, lib),
         Installed: m.isInstalled(lib.Artifact),
@@ -257,7 +272,7 @@ func (m: *LibraryManager) ListLibraries(): error {
         println()
       }
       currentCategory = entry.Category
-      print(`  ${paintLib(libraryManagerLogger.AnsiYellow+libraryManagerLogger.AnsiBold, entry.CategoryName)}\n`)
+      print(`  ${paintLib(libraryManagerLogger.AnsiYellow+libraryManagerLogger.AnsiBold, entry.Category)}\n`)
     }
     var status = paintLib(libraryManagerLogger.AnsiGray, "[not installed]")
     if (entry.Installed) {

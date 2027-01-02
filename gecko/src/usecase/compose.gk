@@ -25,7 +25,7 @@ interface AnonShape0be0d6 { artifact: ResolvedArtifact
 // Jetpack Compose support.
 //
 // Version set (pinned roots; transitive dependencies are resolved by
-// maven_resolver.go with highest-version-wins):
+// maven_resolver.gk with highest-version-wins):
 //
 //   - Compose BOM 2026.12.00 pins ui/foundation/animation/runtime to
 //     1.13.1 and material3 to 1.5.0. The roots below name the BOM
@@ -61,7 +61,6 @@ const (
   coreKtxVersion          = "1.20.0"
   composeMinSDK           = composeConfig.DefaultMinSDK
   composeTargetSDK        = composeConfig.DefaultTargetSDK
-  composeCompilerPluginID = "androidx.compose.compiler.plugins.kotlin"
 )
 
 func composeRoots(): []MavenCoordinate {

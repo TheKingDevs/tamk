@@ -2,17 +2,9 @@ package entity
 
 import templateStrings from "strings"
 
-export interface Template {
-  Name: string
-  SourcePath: string
-  DestPath: string
-  Placeholders: map[string]string
-}
-
 export interface TemplateMapping {
   Dest: string
   Template: string
-  Internal: bool
   // Binary marks a template whose bytes ship as-is (launcher icon
   // PNGs): placeholder substitution never runs over binary content.
   Binary: bool

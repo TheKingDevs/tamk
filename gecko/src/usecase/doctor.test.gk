@@ -135,6 +135,20 @@ func TestDoctorProjectChecks() {
   if (doctorCheckByID(report, "project.lock").Status != "info") {
     t.Errorf("lock check = %+v, want info before the first build", doctorCheckByID(report, "project.lock"))
   }
+  // A project created from a signed community template reports
+  // its recorded origin, fingerprint included.
+  var originDir = writeExtProject(t, `{"type":"ui_apk","name":"MyApp","version":"1.2.3","company":"acme","package":"com.acme.myapp","ui_framework":"xml","min_sdk":24,"target_sdk":36,"template_origin":{"name":"acme/starter","version":"1.0.0","fingerprint":"abc123"}}`)
+  var originReport = uc.RunWithOptions(doctorTestContext.Background(),
+    DoctorOptions{NoProbe: true, ProjectPath: originDir})
+  var originCheck = doctorCheckByID(originReport, "project.template-origin")
+  if (originCheck.Status != "info" ||
+  !doctorTestStrings.Contains(originCheck.Detail, "acme/starter@1.0.0") ||
+  !doctorTestStrings.Contains(originCheck.Detail, "abc123")) {
+    t.Errorf("template origin check = %+v, want the recorded origin", originCheck)
+  }
+  if (doctorCheckByID(report, "project.template-origin").ID != "") {
+    t.Errorf("template origin check present without a recorded origin")
+  }
   writeExtFile(t, dir, "AndroidManifest.xml", extCleanManifest)
   writeExtFile(t, dir, "secret/project.keystore", "key")
   writeExtFile(t, dir, LockFileName, "{}")

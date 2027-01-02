@@ -876,9 +876,9 @@ refused. Create from an installed template with:
 // The package is re-verified against the pinned author
 // fingerprint before any file is written.
 func createFromCommunityTemplate(cmd: *commandsCobra.Command, cfg: *commandsConfig.Config, createUC: *commandsUsecase.CreateProjectUseCase, ref: string, name: string, company: string, changed: map[string]bool): error {
-  for (flag of []string{"type", "url", "web-mode", "framework", "icon", "icon-file", "auth-return-url"}) {
+  for (flag of []string{"type", "version", "language", "url", "web-mode", "framework", "icon", "icon-file", "auth-return-url"}) {
     if (changed[flag]) {
-      return error(`--${flag} does not apply to a community template; the template declares its own type`)
+      return error(`--${flag} does not apply to a community template; the template declares its own type, version and language`)
     }
   }
   if (name == "") {

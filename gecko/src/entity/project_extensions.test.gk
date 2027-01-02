@@ -63,6 +63,21 @@ func TestBuildProfiles() {
           extExpect(emptyDebug.Name).toBe("debug")
           extExpect(emptyDebug.Debug).toBe(true)
         })
+      extIt("refuses redefining the built-in debug and release profiles", () => {
+          for (var name of []string{"debug", "release", "Debug"}) {
+            var profiles = map[string]BuildProfile{}
+            profiles[name] = BuildProfile{PackageSuffix: ".custom"}
+            var project = &Project{Profiles: profiles}
+            var msg = resolveErr(project, "production", false)
+            extExpect(extTestStrings.Contains(msg, "built in")).toBe(true)
+            extExpect(extTestStrings.Contains(msg, "cannot be redefined")).toBe(true)
+          }
+          // Extending a built-in from another name still works.
+          var ok = &Project{Profiles: map[string]BuildProfile{
+              "mine": BuildProfile{Extends: "debug", PackageSuffix: ".mine"},
+            }}
+          extExpect(resolveErr(ok, "mine", false)).toBe("")
+        })
       extIt("inherits unset fields and lets explicit values win", () => {
           var project = &Project{Profiles: map[string]BuildProfile{
               "base": BuildProfile{

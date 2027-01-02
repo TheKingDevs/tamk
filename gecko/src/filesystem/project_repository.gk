@@ -46,7 +46,6 @@ export class ProjectRepository extends ProjectContract {
       OTA: project.OTA,
       TemplateOrigin: project.TemplateOrigin,
     }
-    // Only include the security config when it is enabled.
     var data, marshalErr = projectJson.MarshalIndent(cfg, "", "  ")
     if (marshalErr != null) {
       return error("failed to marshal config", marshalErr)
@@ -59,6 +58,10 @@ export class ProjectRepository extends ProjectContract {
     var data, readErr = projectOs.ReadFile(tamkConfigPath)
     if (readErr != null) {
       return null, error(`failed to read ${tamkConfigPath}`, readErr)
+    }
+    var unknownErr = rejectUnknownTopLevelFields(data, tamkConfigFields, "tamk.config")
+    if (unknownErr != null) {
+      return null, error("invalid project config", unknownErr)
     }
     var cfg: ProjectConfig
     var parseErr = projectJson.Unmarshal(data, &cfg)
@@ -191,6 +194,50 @@ export interface ProjectConfig {
   // It is never written back (omitempty and Save leaves it
   // empty), so the next save migrates the config without it.
   LegacyIconSourceURL: string `json:"icon_source_url,omitempty"`
+}
+
+// tamkConfigFields is every top-level key tamk.config may carry:
+// the ProjectConfig fields plus the legacy keys older configs
+// still load with (author, icon_source_url, and the removed
+// security block and debug_password, which are dropped on the
+// next save). Anything else is a typo or a field from another
+// tool and is refused by name instead of silently ignored.
+var tamkConfigFields = map[string]bool{
+  "type": true, "template": true, "language": true,
+  "name": true, "version": true, "version_code": true,
+  "company": true, "package": true, "web_url": true,
+  "web_mode": true, "auth_return_url": true,
+  "icon_source": true, "ui_framework": true,
+  "min_sdk": true, "target_sdk": true,
+  "dependencies": true, "profiles": true,
+  "capabilities": true, "ota": true,
+  "template_origin": true,
+  // Legacy keys, loaded and dropped on save.
+  "author": true, "icon_source_url": true,
+  "security": true, "debug_password": true,
+}
+
+// rejectUnknownTopLevelFields refuses a JSON object carrying a
+// top-level key outside the allowlist. Only the top level is
+// checked here; nested shapes keep their own decoders.
+func rejectUnknownTopLevelFields(data: []byte, allowed: map[string]bool, what: string): error {
+  var fields: map[string]projectJson.RawMessage
+  var err = projectJson.Unmarshal(data, &fields)
+  if (err != null) {
+    return null // the typed decode right after reports it
+  }
+  // Report the alphabetically first unknown field so the
+  // refusal is deterministic despite map iteration order.
+  var unknown = ""
+  for (name in fields) {
+    if (!allowed[name] && (unknown == "" || name < unknown)) {
+      unknown = name
+    }
+  }
+  if (unknown != "") {
+    return error(`unknown field ${quote(unknown)} in ${what}`)
+  }
+  return null
 }
 
 export { Save, Load, Exists }

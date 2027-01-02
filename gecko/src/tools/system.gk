@@ -48,10 +48,6 @@ class SystemToolManager extends ToolManager {
     return this.state.setup()
   }
 
-  IsSetup(): bool {
-    return this.state.isSetup()
-  }
-
   AAPT2(ctx: systemContext.Context): (string, error) {
     return this.state.aapt2()
   }
@@ -508,10 +504,6 @@ func (m: *SystemState) javaTool(jarName: string): (string, error) {
     return "", error(`${jarName} found but java is not available`, javaErr)
   }
   return `${java} -jar ${jar}`, null
-}
-
-func (m: *SystemState) isSetup(): bool {
-  return readVersion(m.toolsDir) == systemConfig.DisplayVersion()
 }
 
 func (m: *SystemState) bundletool(): (string, error) {
